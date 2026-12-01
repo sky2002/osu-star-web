@@ -12,7 +12,7 @@ const CHART_CHANGING = {
 const IGNORED = new Set(['NF', 'SD', 'PF', 'HD', 'FI', 'FL', 'CO', 'MR', 'TD', 'SV2', 'V2', 'CL', 'TC', 'BL', 'MU', 'CS', 'SO', 'AT', 'CN',
   'AP', 'RX', 'ST', 'SG', 'BR', 'FR', 'SI', 'GR', 'DF', 'TR', 'WG', 'NS', 'BM', 'AL', 'SR', 'BU', 'DP', 'CM', 'MF', 'FF']);
 
-const r2 = x => Math.round(x * 100) / 100;
+const roundHundredths = x => Math.round(x * 100) / 100;
 
 export function readMods(mods) {
   const arr = Array.isArray(mods && mods.array) ? mods.array : [];
@@ -40,11 +40,11 @@ export function readMods(mods) {
   const parts = [];
   if (rate === 1.5) parts.push('DT');
   else if (rate === 0.75) parts.push('HT');
-  else if (rate !== 1) parts.push(`${r2(rate)}x`);
+  else if (rate !== 1) parts.push(`${roundHundredths(rate)}x`);
   if (hit) parts.push(hit.toUpperCase());
-  if (od !== null) parts.push(`OD${r2(od)}`);
+  if (od !== null) parts.push(`OD${roundHundredths(od)}`);
   // what the tree has answers for: NoMod and 1.5x (file OD, no HR / EZ); HT has none (same as the web page)
-  if (rate !== 1 && rate !== 1.5) untested.push(rate === 0.75 ? 'HT 读数未经检验' : `${r2(rate)} 倍速未经检验（只检验过 1.0 / 1.5 倍）`);
+  if (rate !== 1 && rate !== 1.5) untested.push(rate === 0.75 ? 'HT 读数未经检验' : `${roundHundredths(rate)} 倍速未经检验（只检验过 1.0 / 1.5 倍）`);
   if (hit) untested.push(`${hit.toUpperCase()} 未经检验（按 stable 规则：判定区间 ${hit === 'hr' ? '÷' : '×'}1.4）`);
   if (od !== null) untested.push('改 OD 未经检验（按改后的 OD 判定）');
   if (ignored.length) notes.push(`未计入：${ignored.join(' ')}`);

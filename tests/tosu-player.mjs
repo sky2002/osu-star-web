@@ -1,11 +1,10 @@
-// Unit tests for tosu/player.js (level from finished plays, expected acc), run on the built counter folder:
-//   node tools/build-tosu.mjs && node --test tests/tosu-player.mjs
+// Unit tests for level from finished plays and expected accuracy.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { validateLadder, ladderStar } from '../docs/js/acc-ladder.js';
-import { scoreV1Acc, playLevel, expectedAcc, usableAcc, estimateLevel, fmtExpectedAcc, predictView, LEVEL_BAND, TOO_HARD }
-  from '../dist/osu-star-tosu/player.js';
+import { player } from './tosu-source.mjs';
+const { scoreV1Acc, playLevel, expectedAcc, estimateLevel, fmtExpectedAcc, predictView, TOO_HARD, kmReadings, historyCutoff } = player;
 
 const P = validateLadder(JSON.parse(fs.readFileSync(new URL('../docs/model/acc-ladder.json', import.meta.url), 'utf8')));
 
@@ -33,26 +32,32 @@ test('higher level -> higher expected acc; harder chart -> lower expected acc', 
   assert.ok(expectedAcc(P, 6, 6) < expectedAcc(P, 6, 5));
 });
 
-test('usable plays, window and mean', () => {
-  assert.equal(usableAcc(P, 84.9), false);
-  assert.equal(usableAcc(P, 85), true);
-  assert.equal(usableAcc(P, 99), false);
-  const plays = [
-    { acc: 95, star: 5, reliable: true },
-    { acc: 99.5, star: 4, reliable: true },    // too high to read back
-    { acc: 94, star: null, reliable: true },   // no reading yet
-    { acc: 92, star: 5.5, reliable: false },   // unreliable star
-    { acc: 93, star: 5.2, reliable: true },
-    { acc: 97, star: 4.8, reliable: true, rate: 1.5 },
-  ];
-  const few = estimateLevel(P, plays, 5);
-  assert.equal(few.used.length, 3);
-  assert.equal(few.level, null);
-  const e = estimateLevel(P, plays, 3);
-  const want = [playLevel(P, 5, 95), playLevel(P, 5.2, 93), playLevel(P, 4.8, 97, 1.5)];
-  assert.ok(Math.abs(e.level - want.reduce((a, b) => a + b) / 3) < 1e-12);
-  assert.equal(e.lo, Math.min(...want));
-  assert.equal(e.hi, Math.max(...want));
+test('ties, all censored, exact half, and missing upper tail', () => {
+  const km = pairs => kmReadings(pairs.map(([level, censored]) => ({level, censored})));
+  const mix = km([[3,false],[3,true],[4,false],[5,true]]);
+  assert.deepEqual(mix, [{value:3,bound:false},{value:4,bound:false},{value:5,bound:true}]);
+  assert.deepEqual(km([[2,true],[8,true]])[1], {value:8,bound:true});
+  assert.equal(km([[2,false],[3,false]])[1].value, 2);
+});
+
+test('full precision at 99.8%, poor runs, 60 days, 20-play extension, minimum 3, and shared timestamp', () => {
+  const day = 86400000;
+  const row = (n, acc=96) => ({at:n*day, star:5, acc});
+  const played = Array.from({length:40}, (_, i) => row(i));
+  assert.equal(historyCutoff(played), -21*day);
+  assert.equal(estimateLevel(P, played, 2*day).level, null);
+  assert.equal(estimateLevel(P, [...played,row(25,100),row(26,100)], 25*day).used.length, 25);
+  const distant = [...played.slice(0,26),row(200),row(7,99.7999)];
+  const e = estimateLevel(P, distant);
+  assert.equal(e.used.length, 21);
+  assert.equal(e.used.filter(p => p.at === 7*day).length, 2);
+  assert.equal(e.used.find(p => p.acc === 99.7999).censored, false);
+  assert.equal(estimateLevel(P, [...played,row(45,99.8)]).used.find(p => p.acc === 99.8).censored, true);
+  assert.equal(estimateLevel(P, [row(8,82),row(9,99.2)]).used.length, 2);
+  assert.equal(estimateLevel(P, [{star:5, acc:96}, {...row(1),reliable:false},row(1,101)]).used.length, 0);
+  const capped = estimateLevel(P, played.map(p => ({...p,acc:100})));
+  assert.equal(capped.lowerBound, true);
+  assert.equal(capped.hi, null);
 });
 
 test('expected acc text', () => {
@@ -61,21 +66,17 @@ test('expected acc text', () => {
   assert.equal(fmtExpectedAcc(P, 99.9), '高于 99.5%');
 });
 
-test('8-in-10 interval and the too-hard rule', () => {
-  const v = predictView(P, 5.5, 5.5);
-  assert.equal(v.tooHard, false);
-  assert.ok(v.lo < v.acc && v.acc < v.hi && v.hi <= 100);
-  assert.ok(Math.abs(v.lo - expectedAcc(P, 5.5 + LEVEL_BAND.lo, 5.5)) < 1e-12);
-  assert.ok(Math.abs(v.hi - expectedAcc(P, 5.5 + LEVEL_BAND.hi, 5.5)) < 1e-12);
-  // backtest example (level 5.5): 4.5-star chart 98.4 % (97.1-99.2), 5.5-star chart 96.0 % (92.5-98.0)
-  const easy = predictView(P, 5.5, 4.5);
-  assert.equal(easy.acc.toFixed(1), '98.4');
-  assert.equal(easy.lo.toFixed(1), '97.1');
-  assert.equal(easy.hi.toFixed(1), '99.2');
-  assert.equal(v.acc.toFixed(1), '96.0');
-  assert.equal(v.lo.toFixed(1), '92.5');
-  assert.equal(v.hi.toFixed(1), '98.0');
-  assert.equal(predictView(P, 5.5, 5.5 + TOO_HARD).tooHard, false);
-  assert.equal(predictView(P, 5.5, 5.5 + TOO_HARD + 0.01).tooHard, true);
-  assert.ok(predictView(P, 9, 2).hi <= 100);
+test('uneven histories retain two different radii and give the same point as before', () => {
+  const history = [4, 4, 4.1, 4.2, 4.3, 4.4, 6, 6].map((star, i) => ({star, acc: 96, at: 1000*i}));
+  const band = estimateLevel(P, history);
+  const previous = estimateLevel(P, history, Infinity, 'C2');
+  assert.equal(band.level, previous.level);
+  assert.ok(band.hi - band.level > band.level - band.lo);
+  assert.ok(band.hi - band.lo < previous.hi - previous.lo);
+});
+
+test('gap guard includes exact equality and omits all numeric accuracy fields', () => {
+  const est = { level: 5.5, lo: 4.8, hi: null };
+  assert.equal(predictView(P, est, 5.5+TOO_HARD-.001).hi, 100);
+  assert.deepEqual(predictView(P, est, 6.5), { gap: 1, tooHard: true });
 });

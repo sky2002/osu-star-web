@@ -7,7 +7,7 @@ import { danEstimate } from './js/dan-estimate.js';
 import { validateDanReferences, referencesForModel } from './js/dan-reference.js';
 import { buildSegmentsSvg, fmtTime } from './js/ui-lib.js';
 import { validateLadder } from './js/acc-ladder.js';
-import { scoreV1Acc, playLevel, usableAcc, estimateLevel, fmtExpectedAcc, predictView, WIDE_SPREAD, NOVICE_BELOW } from './player.js';
+import { scoreV1Acc, playLevel, CENSOR_AT, historyCutoff, estimateLevel, fmtExpectedAcc, predictView } from './player.js';
 
 const qs = new URLSearchParams(location.search);
 const clampHelpers = v => Math.max(0, Math.min(8, Math.round(Number(v)) || 0));
@@ -20,7 +20,7 @@ const STATE_PLAY = 2;            // tosu GameState.play
 const STATE_RESULTS = 7;         // tosu GameState.resultScreen
 const RESULTS_SETTLE_MS = 1500;  // read the results screen once tosu has filled it in
 const HISTORY_KEY = 'osu-star-tosu|plays|1';
-const HISTORY_MAX = 50;
+
 const DEBOUNCE_MS = 400;         // song select scrolling: wait until the selection settles
 const CACHE_KEY = `osu-star-tosu|${FROZEN}|3|`;   // 3: results keep the 97 % ScoreV2 reading and the segment curve
 const CACHE_MAX = 300;
@@ -33,10 +33,10 @@ const S = {
   cache: loadCache(), dans: null,
   // settings.json (tosu settings page); the URL parameters ?hint=0 / ?helpers=N only set the starting values
   settings: { hideWhilePlaying: false, bottom: qs.get('hint') === '0' ? BOTTOM.none : qs.get('curve') === '1' ? BOTTOM.curve : BOTTOM.hint,
-    helpers: clampHelpers(qs.get('helpers') || 0), playerLevel: true, playerWindow: 5 },
+    helpers: clampHelpers(qs.get('helpers') || 0), playerLevel: true },
   curveKey: null, curveEnd: 0, live: null,
   // finished plays (newest first) for the player level; state / results bookkeeping
-  history: loadHistory(), ladder: null, state: null, resultsMsg: null, resultsTimer: null, lastPlay: null,
+  history: loadHistory(), profile: '', lastEstimate: null, ladder: null, state: null, resultsMsg: null, resultsTimer: null, lastPlay: null,
 };
 
 connect();
@@ -68,7 +68,6 @@ function applySettings(v) {
   if ('bottomPanel' in v && Object.values(BOTTOM).includes(v.bottomPanel)) S.settings.bottom = v.bottomPanel;
   if ('helpers' in v) S.settings.helpers = clampHelpers(v.helpers);
   if ('playerLevel' in v) S.settings.playerLevel = bool(v.playerLevel);
-  if ('playerWindow' in v) S.settings.playerWindow = Math.max(1, Math.min(20, Math.round(Number(v.playerWindow)) || 5));
   render();
 }
 
@@ -121,13 +120,20 @@ function onTosu(d) {
   const t = bm.time || {};
   S.live = playing && Number.isFinite(t.live) && Number.isFinite(t.firstObject) && mods.ok ? (t.live - t.firstObject) / mods.rate / 1000 : null;
   movePlayhead();
+  const profile = d.profile?.name || '';
+  const switched = profile !== S.profile;
+  if (switched) {
+    S.profile = profile;
+    S.lastPlay = null;
+    S.lastEstimate = null;
+  }
   trackResults(d, info);
   const wasPlaying = S.playing;
   S.playing = playing;
   if (playing && wasPlaying !== true) enterPlay();
   if (key !== S.key) { S.key = key; S.info = info; S.retries = 0; render(); schedule(); }
   else if (!playing && wasPlaying === true) { render(); schedule(); }
-  else if (wasPlaying !== playing) render();
+  else if (switched || wasPlaying !== playing) render();
 }
 
 // ---------------------------------------------------------------- gameplay guard
@@ -251,18 +257,23 @@ function takeResults() {
   const { d, info } = m;
   const rs = d.resultsScreen || {};
   const me = d.profile && d.profile.name;
-  if (me && rs.playerName && rs.playerName !== me) return;
+  if (!me || (rs.playerName && rs.playerName !== me)) return;
   if (rs.mode && rs.mode.number !== 3) return;
   const mods = readMods(rs.mods || (d.play && d.play.mods));
   const acc = scoreV1Acc(rs.hits);
   if (!info.checksum || !mods.ok || acc === null) return;
-  const rec = { at: Date.now(), checksum: info.checksum, title: info.title, version: info.version, key: `${info.checksum}#${mods.key}`,
-    rate: mods.rate, label: mods.label, acc: Math.round(acc * 100) / 100, created: rs.createdAt || '', score: rs.score || 0 };
+  const received = Date.now();
+  const stamp = rs.createdAt;
+  const parsed = typeof stamp === 'number' ? (stamp < 1e11 ? stamp*1000 : stamp)
+    : typeof stamp === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(stamp) ? Date.parse(stamp) : NaN;
+  const at = Number.isFinite(parsed) && parsed > 0 && parsed <= received ? parsed : received;
+  const rec = { at, owner: me, checksum: info.checksum, title: info.title, version: info.version, key: `${info.checksum}#${mods.key}`,
+    rate: mods.rate, label: mods.label, acc, created: rs.createdAt || '', score: rs.score || 0 };
   const last = S.history[0];
-  if (last && last.key === rec.key && last.created === rec.created && last.score === rec.score && last.acc === rec.acc) { S.lastPlay = last; return render(); }
+  if (last && last.owner === me && last.key === rec.key && last.created === rec.created && last.score === rec.score && last.acc === rec.acc) { S.lastPlay = last; return render(); }
   S.history.unshift(rec);
-  S.history.length = Math.min(S.history.length, HISTORY_MAX);
-  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(S.history)); } catch (e) { /* no storage: this session only */ }
+  persistHistory();
+
   S.lastPlay = rec;
   render();
 }
@@ -270,16 +281,49 @@ function takeResults() {
 function loadHistory() {
   try {
     const h = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
-    return Array.isArray(h) ? h : [];
+    return Array.isArray(h) ? h.filter(p => p && Number.isFinite(p.at) && Number.isFinite(p.acc)) : [];
   } catch (e) { return []; }
 }
 
-// the star reading of a recorded play comes from the reading cache (map + mods), filled at song select or after the play
-function playsWithStars() {
-  return S.history.map(p => {
-    const c = S.cache.get(p.key);
-    return { ...p, star: c && c.ok ? c.star : null, reliable: c && c.ok ? c.reliable : null };
-  });
+// v1 records have a timestamp and rounded acc but no owner. Keep them on disk;
+// only an explicit local opt-in can attach legacy browser history to the active profile.
+function claimLegacyHistory() {
+  if (!S.profile) return;
+  for (const row of S.history) if (!row.owner) row.owner = S.profile;
+  persistHistory();
+  render();
+}
+
+function snap(row) {
+  const cached = S.cache.get(row.key);
+  if (cached?.ok) {
+    row.star = cached.star;
+    row.reliable = cached.reliable;
+    row.readingVersion = FROZEN;
+  } else if (row.readingVersion !== FROZEN) {
+    row.star = null;
+  }
+  return row;
+}
+
+function persistHistory() {
+  S.lastEstimate = null;
+  S.history.forEach(snap);
+  const mine = S.history.filter(p => p.owner === S.profile);
+  // Keep the preceding window too: on the results screen an idle gap or the
+  // arrival of play 20 must not discard history used to predict this very play.
+  const newest = mine.reduce((t, p) => Math.max(t, p.at), -Infinity);
+  const cutoff = historyCutoff(mine.filter(p => p.at < Math.floor(newest/1000)*1000));
+  S.history = S.history.filter(p => p.owner !== S.profile || p.at >= cutoff);
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(S.history)); } catch (e) { /* session remains available */ }
+}
+
+function currentEstimate(P, before) {
+  if (!S.lastEstimate || S.lastEstimate.before !== before) {
+    const owned = S.profile ? S.history.filter(p => p.owner === S.profile).map(snap) : [];
+    S.lastEstimate = { before, estimate: estimateLevel(P, owned, before) };
+  }
+  return S.lastEstimate.estimate;
 }
 
 function renderPlayer(res) {
@@ -289,32 +333,39 @@ function renderPlayer(res) {
   box.hidden = !S.settings.playerLevel || !P;
   if (box.hidden) return;
   const line = (text, cls = '') => { const el = document.createElement('div'); el.className = 'pl-line ' + cls; el.textContent = text; box.append(el); };
-  const plays = playsWithStars();
-  if (S.state === STATE_RESULTS && S.lastPlay) {
-    const p = plays.find(x => x.at === S.lastPlay.at) || S.lastPlay;
-    if (!Number.isFinite(p.star)) line(`这局 ${p.acc.toFixed(2)}%（ScoreV1）· 等星数算好后换算水平`, 'muted');
-    else if (!usableAcc(P, p.acc)) line(`这局 ${p.acc.toFixed(2)}%（ScoreV1）· acc 太高或太低，不用来估水平`, 'muted');
-    else line(`这局 ${p.acc.toFixed(2)}%（ScoreV1）≈ ${playLevel(P, p.star, p.acc, p.rate).toFixed(2)} 星水平${p.reliable === false ? '（星数不可靠，不计入）' : ''}`);
+  if (S.profile && S.history.some(p => !p.owner)) {
+    const adopt = document.createElement('button');
+    adopt.textContent = '将本浏览器旧版记录归入当前账号';
+    adopt.onclick = claimLegacyHistory;
+    box.append(adopt);
   }
-  const est = estimateLevel(P, plays, S.settings.playerWindow);
+  const finished = S.state === STATE_RESULTS && S.lastPlay;
+  if (finished) {
+    const p = snap(S.lastPlay);
+    if (!Number.isFinite(p.star)) line(`这局 ${p.acc.toFixed(2)}% · 等待读取谱面星数`, 'muted');
+    else if (p.reliable === false) line(`这局 ${p.acc.toFixed(2)}% · 谱面星数可靠度不足`, 'muted');
+    else line(`这局 ${p.acc.toFixed(2)}%（ScoreV1），水平${p.acc >= CENSOR_AT ? '至少为' : '约为'} ${playLevel(P, p.star, p.acc, p.rate).toFixed(2)} 星`);
+  }
+  // The results page can show an estimate for this chart only from earlier results.
+  const est = currentEstimate(P, finished ? finished.at : Math.floor(Date.now()/1000)*1000);
   if (est.level === null) {
-    line(`我的水平：已有 ${est.used.length}/${est.needed} 局可用成绩（完整打完的 4K 谱，acc 85%–99%）`, 'muted');
+    line(`需有 ${est.needed} 局星数可靠的完整成绩，目前有 ${est.used.length} 局。`, 'muted');
     return;
   }
-  if (res && res.ok) {
-    const m = S.info && S.info.mods.ok ? S.info.mods : { rate: 1, hit: '', od: null };
-    const v = predictView(P, est.level, res.star, m.rate);
-    if (v.tooHard) line(`比你最近的水平难 ${v.gap.toFixed(1)} 星：回测里这种谱打完的局多半比公式高很多，预计不可靠`, 'warn');
-    else line(`预计 acc ${fmtExpectedAcc(P, v.acc)}（十局约八局在 ${fmtExpectedAcc(P, v.lo)} ～ ${fmtExpectedAcc(P, v.hi)}）`, 'strong');
-    const tested = m.rate === 1 && !m.hit && m.od === null;
-    line(`按最近 ${est.used.length} 局估的水平 ${est.level.toFixed(2)} 星（单局 ${est.lo.toFixed(1)}–${est.hi.toFixed(1)}）· `
-      + (tested ? '区间按回测给出，只测过 NoMod 排名谱、打完的局' : '开了 Mod：区间未经检验（回测只有 NoMod）'), 'muted');
-  } else {
-    line(`我的水平 ≈ ${est.level.toFixed(2)} 星（近 ${est.used.length} 局，单局 ${est.lo.toFixed(1)}–${est.hi.toFixed(1)}）`);
+  const reading = `按近期 ${est.used.length} 局估计，水平${est.lowerBound ? '至少为' : '约为'} ${est.level.toFixed(2)} 星。`;
+  line(reading);
+  if (res?.ok && res.reliable !== false) {
+    const m = S.info?.mods?.ok ? S.info.mods : { rate: 1, hit: '', od: null };
+    const v = predictView(P, est, res.star, m.rate);
+    if (v.tooHard) line('这张谱比近期水平至少难 1 星，暂不估准确率。', 'warn');
+    else {
+      line(`${est.lowerBound ? '按水平下限估计' : '预计'} acc ${fmtExpectedAcc(P, v.acc)}（目标 85% 区间：${fmtExpectedAcc(P, v.lo)} ～ ${est.hi === null ? '100%' : fmtExpectedAcc(P, v.hi)}）`, 'strong');
+      if (est.hi === null) line('近期高准成绩只给出水平下限，区间上端取满分。', 'muted');
+      if (m.rate !== 1 || m.hit || m.od !== null) line('这组 Mod 的区间覆盖率待验证。', 'muted');
+    }
   }
-  if (est.hi - est.lo >= WIDE_SPREAD) line('最近几局起伏大，区间可能偏窄', 'warn');
-  if (est.level < NOVICE_BELOW) line('3 星以下实测更宽：十局约八局在 −3 / +9 个百分点内', 'warn');
 }
+
 
 // ---------------------------------------------------------------- cache (per browser, survives restarts)
 function loadCache() {
@@ -330,12 +381,13 @@ function saveResult(key, res) {
     ? { ok: true, star: res.star, reliable: res.reliable, thetaFlag: res.thetaFlag, md5: res.md5, rate: res.rate,
         v2: res.v2 ? { star: res.v2.star } : null, lnFrac: res.lnFrac,
         // segment curve, rounded to keep the browser cache small
-        segments: (res.segments || []).map(g => ({ startS: r1(g.startS), endS: r1(g.endS), star: g.star === null ? null : r2(g.star), sparse: g.sparse })),
-        hardest: res.hardest ? { startS: r1(res.hardest.startS), endS: r1(res.hardest.endS), star: r2(res.hardest.star) } : null,
+        segments: (res.segments || []).map(g => ({ startS: r1(g.startS), endS: r1(g.endS), star: g.star === null ? null : roundHundredths(g.star), sparse: g.sparse })),
+        hardest: res.hardest ? { startS: r1(res.hardest.startS), endS: r1(res.hardest.endS), star: roundHundredths(res.hardest.star) } : null,
         flags: { sv: res.flags.sv, storyboard: res.flags.storyboard, outOfRangeReasons: res.flags.outOfRangeReasons, jackHeavy: res.flags.jackHeavy } }
     : { ok: false, reason: res.reason, message: res.message };
   S.cache.delete(key);
   S.cache.set(key, keep);
+  if (S.history.some(p => p.key === key)) persistHistory();
   while (S.cache.size > CACHE_MAX) S.cache.delete(S.cache.keys().next().value);
   try { localStorage.setItem(CACHE_KEY + 'results', JSON.stringify([...S.cache])); } catch (e) { /* full or blocked */ }
 }
@@ -407,7 +459,7 @@ function renderDan(est, info) {
   }
 }
 
-const r1 = x => Math.round(x * 10) / 10, r2 = x => Math.round(x * 100) / 100;
+const r1 = x => Math.round(x * 10) / 10, roundHundredths = x => Math.round(x * 100) / 100;
 
 // 难度曲线 (setting): the web page's segment curve (10 s windows, old public-star scale, only for the shape)
 function renderCurve(res) {

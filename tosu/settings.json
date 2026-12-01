@@ -22,15 +22,8 @@
     "uniqueID": "playerLevel",
     "type": "checkbox",
     "title": "显示我的水平与预计 acc",
-    "description": "插件会记下每次完整打完（进入结算界面）的 4K 谱成绩，用最近几局估出你的水平（和总星数同一刻度），再估你在当前谱面上的 acc（stable ScoreV1）和十局约八局会落在的区间。只记打谱时插件开着的局，不记失败、退出、别人的回放。区间按 72 名玩家的回测给出，只测过 NoMod 排名谱、打完的局；谱面比你的水平难 1 星以上时不给数字。",
+    "description": "插件在三局有可靠谱星的成绩后估计水平。它使用近期成绩，并按高准成绩比例处理接近满分的读数。样本少时会放宽区间。",
     "value": true
-  },
-  {
-    "uniqueID": "playerWindow",
-    "type": "number",
-    "title": "用最近几局估水平",
-    "description": "默认 5 局（1–20）。只算 acc 在 85%–99% 之间、星数读数可靠的局。局数越多越稳，但跟不上进步。",
-    "value": 5
   },
   {
     "uniqueID": "helpers",
