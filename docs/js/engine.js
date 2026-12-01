@@ -6,6 +6,7 @@ import { buildTable } from './tdist.js';
 import { prepareFeatureNotes, feats } from './features.js';
 import { predictTree } from './tree.js';
 import { Reader, RATE_MIN, RATE_MAX } from './reader.js';
+import { canDeferLegacy } from './legacy-phase.js';
 import { CancelledError, checkpoint, untilCancelled } from './task-control.js';
 import { md5Hex } from './md5.js';
 import { classifyNotes, calibInputs, itemReadouts } from './pattern-items.js';
@@ -46,26 +47,37 @@ const FEATURE_LABEL = {
   gap_any_med: '间隔中位数', col_imbalance: '列分布不均',
 };
 
-export async function createEngine({ ort, loadBytes, loadJson, makePool = null, loadRuntime = null }) {
-  const t0 = performance.now();
+function legacyFiles(loadJson, loadBytes) {
   const files = Promise.all([loadJson('model/reader.json'), loadJson('model/tree.json'),
     loadJson('model/support.json'), loadJson('model/support-dt.json'), loadBytes('model/encoder.onnx'), loadJson('model/pattern-items.json')]);
-  const [[R, tree, support, supportDt, onnx, patternItems], runtime] = await Promise.all([files, loadRuntime?.()]);
-  let session;
-  if (runtime) ort.env.wasm.wasmBinary = runtime;
-  try {
-    session = await ort.InferenceSession.create(onnx, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
-  } finally {
-    if (runtime) delete ort.env.wasm.wasmBinary;
-  }
-  const table = buildTable(R.t_nus, R.t_grid, R.t_c);
-  const reader = new Reader(R, table, session, ort);
-  const pool = makePool ? await makePool(R) : null;
-  const eng = new Engine(R, tree, support, reader, performance.now() - t0);
-  eng.supportDt = supportDt;
-  eng.patternItems = patternItems;
-  eng.pool = pool;
-  eng.assets = { ort, loadBytes, loadJson };   // the new-star model loads on first use (cnn36.onnx is about 11 MB)
+  return files;
+}
+
+export async function createEngine({ ort, getOrt = null, loadBytes, loadJson, makePool = null, loadRuntime = null }) {
+  const t0 = performance.now();
+  const eng = new Engine(null, null, null, null, 0);
+  let ortReady;
+  const runtime = () => {
+    if (!ortReady) {
+      ortReady = Promise.all([getOrt ? getOrt() : ort, loadRuntime?.()]).then(([api, binary]) => {
+        if (!api) throw new Error('无法加载推理模块');
+        api.env.wasm.numThreads = 1;
+        api.env.wasm.proxy = false;
+        if (binary) api.env.wasm.wasmBinary = binary;
+        return api;
+      }).catch(e => { ortReady = null; throw e; });
+    }
+    return ortReady;
+  };
+  eng.assets = { getOrt: runtime, loadBytes, loadJson };
+  eng.loadLegacy = async () => {
+    const [api, [R, tree, support, supportDt, onnx, patternItems]] = await Promise.all([runtime(), legacyFiles(loadJson, loadBytes)]);
+    const session = await api.InferenceSession.create(onnx, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+    const reader = new Reader(R, buildTable(R.t_nus, R.t_grid, R.t_c), session, api);
+    const pool = makePool ? await makePool(R) : null;
+    Object.assign(eng, { R, tree, support, supportDt, patternItems, reader, pool });
+  };
+  eng.loadMs = performance.now() - t0;
   return eng;
 }
 
@@ -90,6 +102,13 @@ export class Engine {
     Object.assign(this, { R, tree, support, reader, loadMs });
   }
 
+  ensureLegacy() {
+    if (!this.reader && !this.legacyLoad) {
+      this.legacyLoad = this.loadLegacy().catch(e => { this.legacyLoad = null; throw e; });
+    }
+    return this.legacyLoad;
+  }
+
   // rate: 1 (NoMod), 0.75 (HT) or 1.5 (DT); see analysis/web-rate-r1/score_rate.py for the reference. Other constant rates
   // (0.5-2), hit 'hr' / 'ez' (windows / or x 1.4) and odOverride (lazer Difficulty Adjust: replaces the file OD in the
   // windows and the od feature) follow the same rules; reference analysis/web-tosu-r1/score_mods.py. The tree has seen
@@ -100,7 +119,8 @@ export class Engine {
   // withCnn: the new star (test) -> result.cnn ({ ok, star, ... } or { ok: false, reason, text }); never changes result.star.
   // withV3: star v3 (test) -> result.v3 (same object as v3Only); never changes result.star.
   async scoreBytes(bytes, { oszHasOsb = false, onProgress = null, withSegments = true, rate = 1, withSub = true, withV2 = true, hit = '',
-    odOverride = null, withItems = true, withCnn = false, withV3 = false, withV4 = false, isCancelled = null } = {}) {
+    odOverride = null, withItems = true, withCnn = false, withV3 = false, withV4 = false, isCancelled = null,
+    deferLegacy = true } = {}) {
     const t0 = performance.now();
     const text = decodeOsu(bytes);
     const meta = metadata(text);
@@ -108,8 +128,16 @@ export class Engine {
       beatmapSetId: meta.beatmapSetId, md5: md5Hex(bytes), mode: meta.mode, keys: meta.keys };
     try {
       if (!Number.isFinite(rate) || rate < RATE_MIN || rate > RATE_MAX) throw new Error(`rate must be between ${RATE_MIN} and ${RATE_MAX}`);
-      const r = await this.score(text, { oszHasOsb, onProgress, withSegments, rate, withSub, withV2: withV2 || withSub, hit,
-        odOverride, withItems, withCnn, withV3, withV4, isCancelled });
+      const options = { oszHasOsb, onProgress, withSegments, rate, withSub, withV2: withV2 || withSub, hit,
+        odOverride, withItems, withCnn, withV3, withV4, isCancelled };
+      let r;
+      if (deferLegacy && canDeferLegacy(options)) {
+        r = await this.firstV4(text, options);
+        if (!r.v4.ok) {
+          const legacy = await this.score(text, { ...options, withV4: false });
+          r = { ...legacy, v4: r.v4 };
+        }
+      } else r = await this.score(text, options);
       return { ok: true, ...base, ...r, seconds: (performance.now() - t0) / 1000 };
     } catch (e) {
       if (e instanceof CancelledError) throw e;
@@ -120,6 +148,37 @@ export class Engine {
       }[reason] || ('谱面文件解析失败：' + (e && e.message ? e.message : String(e)));
       return { ok: false, reason, message: msg, detail: String(e && e.message || e), rate, ...base };
     }
+  }
+
+  async completeLegacy(bytes, options, first) {
+    const r = await this.scoreBytes(bytes, { ...options, deferLegacy: false, withV4: false });
+    if (r.ok && (first?.md5 !== r.md5 || r.rate !== first.rate || r.hit !== first.hit ||
+        r.odOverride !== first.odOverride || r.flags.oszHasOsb !== first.flags.oszHasOsb || !first?.v4?.ok)) {
+      throw new Error('旧模型与首屏谱面或设置不匹配');
+    }
+    return r.ok ? { ...r, v4: first.v4 } : r;
+  }
+
+  async firstV4(text, { oszHasOsb, onProgress, rate, hit, odOverride, isCancelled }) {
+    const pf = parseOsuFeat(text);
+    if (odOverride !== null) pf.od = odOverride;
+    const fn = prepareFeatureNotes(pf);
+    if (rate !== 1) for (let i = 0; i < fn.s.length; i++) {
+      fn.s[i] /= rate;
+      fn.e[i] = fn.e[i] >= 0 ? fn.e[i] / rate : -1;
+    }
+    const features = feats(fn.s, fn.c, fn.e, fn.od);
+    const chart = loadChart(text);
+    const od = odOverride ?? chart.od;
+    const tk = tokensFromNotes(chart.notes, rate);
+    const flags = { ...chartFlags(text, oszHasOsb), jackHeavy: features.jack180 >= JACK_HEAVY && features.ln_frac < JACK_MAX_LN,
+      jackShare: features.jack180 };
+    const v4 = await this.v4Star(chart.notes, { od, rate, hit, odOverride, flags, onProgress, tokens: tk, isCancelled });
+    let tmax = 0;
+    for (const note of chart.notes) tmax = Math.max(tmax, note[1], note[0]);
+    return { rate, hit, odOverride, od, nNotes: tk.nNotes, nActions: tk.nActions, nLongNotes: tk.lnH.length,
+      durationS: tmax / 1000 / rate, repairs: appliedRepairs(chart, pf, odOverride), bpm: primaryBpm(text),
+      features, flags, v4, legacyPending: true };
   }
 
   async score(text, { oszHasOsb, onProgress, withSegments, rate, withSub = true, withV2 = true, hit = '', odOverride = null, withItems = true,
@@ -137,6 +196,7 @@ export class Engine {
     const chart = loadChart(text);
     const notes = chart.notes, od = odOverride !== null ? odOverride : chart.od;
     const tk = tokensFromNotes(notes, rate);
+    await untilCancelled(this.ensureLegacy(), isCancelled);
     const usePool = this.pool && tk.nActions >= POOL_MIN_ACTIONS;
     const { acc, v1a, lnV2, tapV2, ls } = await this.reader.perAction(tk, od, onProgress ? p => onProgress('encode', p) : null,
       usePool ? this.pool : null, rate, withSub || withV2, hit, isCancelled);
@@ -207,12 +267,12 @@ export class Engine {
 
   ensureV4() {
     if (!this.v4Load) {
-      const { ort, loadBytes, loadJson } = this.assets;
+      const { loadJson } = this.assets;
       this.v4Load = (async () => {
         const modulePath = './v4.js';
         const { V4 } = await import(modulePath);
         const [model, support, supportDt] = await Promise.all([
-          V4.create({ ort, loadBytes, loadJson }), loadJson('model/support-v4.json'), loadJson('model/support-v4-dt.json'),
+          V4.create(this.assets), loadJson('model/support-v4.json'), loadJson('model/support-v4-dt.json'),
         ]);
         return { model, support, supportDt };
       })();
@@ -286,8 +346,9 @@ export class Engine {
 
   ensureV3() {
     if (!this.v3Load) {
-      const { ort, loadBytes, loadJson } = this.assets;
+      const { loadBytes, loadJson } = this.assets;
       this.v3Load = (async () => {
+        const ort = this.assets.ort ?? await this.assets.getOrt();
         const [model, support, supportDt] = await Promise.all([V3.create({ ort, loadBytes, loadJson }), loadJson('model/support-v3.json'),
           loadJson('model/support-v3-dt.json')]);
         let pool = null;   // helpers get the tables once; without them everything runs here
@@ -335,8 +396,9 @@ export class Engine {
 
   ensureCnn36() {
     if (!this.cnnLoad) {
-      const { ort, loadBytes, loadJson } = this.assets;
+      const { loadBytes, loadJson } = this.assets;
       this.cnnLoad = (async () => {
+        const ort = this.assets.ort ?? await this.assets.getOrt();
         const [onnx, tree, support, supportDt] = await Promise.all([loadBytes('model/cnn36.onnx'), loadJson('model/tree-cnn36.json'),
           loadJson('model/support-cnn36.json'), loadJson('model/support-cnn36-dt.json')]);
         const session = await ort.InferenceSession.create(onnx, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });

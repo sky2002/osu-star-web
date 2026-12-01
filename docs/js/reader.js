@@ -4,6 +4,7 @@ import { checkpoint } from './task-control.js';
 // The encoder runs in onnxruntime-web; everything after it is plain JS. Float32 steps of the PyTorch reference are
 // mirrored with Math.fround so the per-action scores match closely.
 import { f32 } from './pyutil.js';
+import { makeLegacyWasm } from './legacy-wasm.js';
 
 const V1_W = [1, 1, 2 / 3, 1 / 3, 1 / 6];
 const V2_W = [1, 300 / 305, 200 / 305, 100 / 305, 50 / 305];
@@ -17,6 +18,7 @@ const GL_W = [0.027152459411754176, 0.062253523938647456, 0.0951585116824926, 0.
   0.16915651939500265, 0.18260341504492364, 0.18945061045506864, 0.18945061045506864, 0.18260341504492364,
   0.16915651939500265, 0.1495959888165767, 0.12462897125553407, 0.0951585116824926, 0.062253523938647456, 0.027152459411754176];
 const GX = GL_X.map(f32), GW = GL_W.map(f32);
+const rule16 = [GX, GW];
 
 // osu_diff.stable_judgement.hit_windows(od, mods): MAX, 300, 200, 100, 50, earliest (integer map-time windows).
 // rate 1.5 = DT bit (x 1.5), 0.75 = HT bit (x 0.75), applied in double before truncation as stable does.
@@ -175,6 +177,11 @@ export class Reader {
   }
 
   lnScore(muH, sigH, qH, muT, sigT, qT, C) {   // rules.v1_ln_score
+    if (Number.isFinite(muH) && Number.isFinite(muT) && Number.isFinite(sigH) && sigH > 0 &&
+        Number.isFinite(sigT) && sigT > 0) {
+      this.integrateWasm ??= makeLegacyWasm(this);
+      return this.integrateWasm(muH, sigH, qH, muT, sigT, qT, C, rule16);
+    }
     const w4e = C.w4e;
     const fullRaw = f32(1 - this.cdf(f32(f32(-w4e - muT) / sigT), qT));
     const nm = Math.min(Math.max(fullRaw, 0), 1);

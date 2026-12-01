@@ -1,5 +1,8 @@
 import { v1Windows } from './reader.js';
 import { checkpoint } from './task-control.js';
+import { wasmScoring } from './v4-kernel-scores.js';
+import { singleCore } from './v4-runtime-config.js';
+import { simdScoring } from './v4-kernel-levels.js';
 
 const round = Math.fround;
 const P = 402;
@@ -32,6 +35,39 @@ function masses(a, b, start, t, out) {
   return z;
 }
 
+function logits(a, b, start, t, out) {
+  let max = -Infinity;
+  for (let i = 0; i < out.length; i++) {
+    const v = round(a[start + i] + round(t * b[start + i]));
+    out[i] = v;
+    if (v > max) max = v;
+  }
+  return max;
+}
+
+function tapMasses(a, b, start, t, p, w) {
+  const max = logits(a, b, start, t, p);
+  let score = 0, z = 0;
+  for (let i = 0; i < P - 1; i++) {
+    const v = Math.exp(p[i] - max);
+    score += v * w[i];
+    z += v;
+  }
+  z += Math.exp(p[P - 1] - max);
+  return round(score / z);
+}
+
+function cumulativeMasses(a, b, start, t, q, sum) {
+  const max = logits(a, b, start, t, q);
+  let z = 0;
+  for (let i = 0; i < Q - 1; i++) {
+    z += Math.exp(q[i] - max);
+    sum[i + 1] = z;
+  }
+  sum[Q] = z;
+  return z + Math.exp(q[Q - 1] - max);
+}
+
 function fixedMasses(a, start, out, lanes, single) {
   let max = -Infinity;
   for (let i = 0; i < out.length; i++) max = Math.max(max, a[start + i]);
@@ -54,18 +90,24 @@ function lookup(sum, p) {
   return sum[i] + (p - i) * (sum[i + 1] - sum[i]);
 }
 
-function bounds(d, r, rate, { w, a, b }, precise = false) {
+function headRange(d,q,w) {
+  const lastHead=d<=2*w[4]?w[4]:d===2*w[4]+1?w[4]+1:Infinity;
+  return { first:Math.max(0,Math.floor(-w[5]/q)+200),
+    last:Math.min(P-2,Math.ceil(Math.min(d+w[3],lastHead)/q)+200) };
+}
+
+function bounds(d, r, rate, { w, a, b }, precise = false, template = false) {
   const w3 = w[3], w4 = w[4], w5 = w[5];
   const releaseMin = Math.ceil(-w4);
   const earlyEnd = Math.ceil(w3) - 1;
   const lateEnd = Math.max(Math.ceil(w3), releaseMin) - 1;
   const cast = precise ? Number : round;
   const q = cast(rate);
-  const lastHead = d <= 2 * w4 ? w4 : d === 2 * w4 + 1 ? w4 + 1 : Infinity;
-  const first = Math.max(0, Math.floor(-w5 / q) + 200);
-  const last = Math.min(P - 2, Math.ceil(Math.min(d + w3, lastHead) / q) + 200);
+  const {first,last}=headRange(d,q,w);
   const Endpoints = precise ? Float64Array : Float32Array;
   const endpoints = new Endpoints(Math.max(0, last - first + 1) * 9);
+  const active = template ? new Uint8Array(endpoints.length / 9) : null;
+  if (template) endpoints.fill(-Infinity);
   for (let i = first; i <= last; i++) {
     const at = (i - first) * 9;
     const h = i - 200, map = cast(h * q);
@@ -75,9 +117,11 @@ function bounds(d, r, rate, { w, a, b }, precise = false) {
     const err = map < -w4 ? Math.abs(cast(d - 1)) : Math.abs(map);
     const shifted = cast(r * h);
     function pos(x) {
+      if (template) return x >= floor ? cast(x / q) : -Infinity;
       return x >= floor ? Math.max(0, Math.min(Q - 1, cast(cast(cast(x / q) - shifted) + 301))) : 0;
     }
-    endpoints[at] = pos(releaseMin - 1) + 1;
+    if (template) active[i - first] = 1;
+    endpoints[at] = pos(releaseMin - 1) + (template ? 0 : 1);
     endpoints[at + 1] = pos(lateEnd);
     let limit = -1e4;
     let extra = 0;
@@ -94,6 +138,28 @@ function bounds(d, r, rate, { w, a, b }, precise = false) {
     }
     endpoints[at + 2] = extra;
   }
+  return { first, last, endpoints, active };
+}
+
+function sharedBounds(d, rho, rate, spec, cache) {
+  if (!Number.isFinite(round(rho * 201))) return bounds(d, rho, rate, spec);
+  let geometry = cache.get(d);
+  if (!geometry) {
+    if (cache.size === 64) cache.delete(cache.keys().next().value);
+    geometry = bounds(d, 0, rate, spec, false, true);
+    cache.set(d, geometry);
+  }
+  const { first, last, active, endpoints: source } = geometry;
+  const endpoints = new Float32Array(source.length);
+  for (let i = first, at = 0; i <= last; i++, at += 9) {
+    if (!active[i - first]) continue;
+    const shifted = round(rho * (i - 200));
+    for (let g = 0; g < 9; g++) {
+      endpoints[at + g] = g === 2 ? source[at + g] :
+        Math.max(0, Math.min(Q - 1, round(round(source[at + g] - shifted) + 301)));
+    }
+    endpoints[at]++;
+  }
   return { first, last, endpoints };
 }
 
@@ -104,14 +170,42 @@ export class V4Score {
     this.D = layout.D;
     this.rate = rate;
     this.spec = limits(od, rate, hit);
+    this.fused = true;
+    const simd = singleCore.physics === 'simd'||singleCore.physics==='recurrence';
+    this.stats = globalThis.V4_LEVEL_STATS;
+    if (this.stats) Object.assign(this.stats,{objectAt:0,preciseAt:0,gridAt:0,refineAt:0,
+      coarseNodes:0,checkedNodes:0,excludedNodes:0,roots:0,hotStarts:0,simdBytes:0,recurrenceAt:0});
     this.which = new Int32Array(this.n).fill(-1);
     this.spans = [];
     const objectAt = new Int32Array(layout.nActions);
     for (let i = 0; i < layout.heads.length; i++) objectAt[layout.heads[i]] = i;
+    const geometry = new Map();
     for (let j = 0; j < layout.lnH.length; j++) {
       this.which[objectAt[layout.lnH[j]]] = j;
-      this.spans.push(bounds(round(layout.D[j]), outputs.rho[j], rate, this.spec));
+      const d = round(layout.D[j]);
+      this.spans.push(simd && Number.isFinite(round(outputs.rho[j]*201)) ?
+        headRange(d,round(rate),this.spec.w) : sharedBounds(d,outputs.rho[j],rate,this.spec,geometry));
     }
+    const geometryAt = j => {
+      const d=round(this.D[j]);
+      if (!geometry.has(d)) {
+        if(geometry.size===64) geometry.delete(geometry.keys().next().value);
+        geometry.set(d,bounds(d,0,rate,this.spec,false,true));
+      }
+      return geometry.get(d);
+    };
+    const preciseTemplates=new Map();
+    const preciseGeometry=j=>{
+      const d=this.D[j];
+      if(!preciseTemplates.has(d)) {
+        if(preciseTemplates.size===64) preciseTemplates.delete(preciseTemplates.keys().next().value);
+        preciseTemplates.set(d,bounds(d,0,rate,this.spec,true,true));
+      }
+      return preciseTemplates.get(d);
+    };
+    this.wasm=simd ? simdScoring(outputs,this.spec.tap,P,Q,this.spans,geometryAt,preciseGeometry) :
+      wasmScoring(outputs,this.spec.tap,P,Q);
+    if(this.stats) this.stats.simdBytes=this.wasm.bytes??0;
     this.p = new Float64Array(P);
     this.q = new Float64Array(Q);
     this.sum = new Float64Array(Q + 1);
@@ -120,10 +214,18 @@ export class V4Score {
 
   at(i, t, precise = false) {
     const { Ap, Bp, Ar, Br, rho } = this.outputs;
-    const p = this.p;
+    const wasm = !precise && t === round(t) ? this.wasm : null;
+    const fused = !precise && this.fused;
+    const p = wasm ? wasm.p : this.p;
     const j = this.which[i];
+    if(this.stats) { this.stats.objectAt++; if(precise) this.stats.preciseAt++; }
+    if(precise && this.wasm?.fixed && Number.isFinite(this.outputs.rho[j]??0)) return this.wasm.fixed(i,j);
+    if(wasm?.long && j>=0) return wasm.long(i,j,t);
     let zp = 1;
-    if (precise) fixedMasses(Ap, i * P, p, this.lanes, j < 0);
+    if (wasm && j < 0) return wasm.tap(i, t);
+    if (fused && j < 0) return tapMasses(Ap, Bp, i * P, t, p, this.spec.tap);
+    if (wasm) zp = wasm.head(i, t);
+    else if (precise) fixedMasses(Ap, i * P, p, this.lanes, j < 0);
     else zp = masses(Ap, Bp, i * P, t, p);
     if (j < 0) {
       const w = this.spec.tap;
@@ -135,11 +237,15 @@ export class V4Score {
       }
       return round(score / zp);
     }
-    const q = this.q, sum = this.sum;
+    const q = this.q, sum = wasm ? wasm.sum : this.sum;
     let zq = 1;
-    if (precise) fixedMasses(Ar, j * Q, q, this.lanes, false);
-    else zq = masses(Ar, Br, j * Q, t, q);
-    for (let k = 0; k < Q - 1; k++) sum[k + 1] = sum[k] + q[k];
+    if (wasm) zq = wasm.tail(j, t);
+    else if (fused) zq = cumulativeMasses(Ar, Br, j * Q, t, q, sum);
+    else {
+      if (precise) fixedMasses(Ar, j * Q, q, this.lanes, false);
+      else zq = masses(Ar, Br, j * Q, t, q);
+      for (let k = 0; k < Q - 1; k++) sum[k + 1] = sum[k] + q[k];
+    }
     const hit = sum[Q - 1];
     sum[Q] = hit;
     const { first, last, endpoints: d } = precise ? bounds(this.D[j], rho[j], this.rate, this.spec, true) : this.spans[j];
@@ -161,6 +267,27 @@ export class V4Score {
     return Float64Array.from({ length: this.n }, (_, i) => this.at(i, 0, true));
   }
 
+  canProgress(grid) {
+    const count=grid.length-1, step=grid[1]-grid[0];
+    if(count<2||count>40||!(step>0)) return false;
+    for(let k=0;k<count;k++) if(grid[k]!==round(grid[0]+k*step)) return false;
+    const extent=Math.max(1,...grid.map(Math.abs));
+    for(const [a,b] of [[this.outputs.Ap,this.outputs.Bp],[this.outputs.Ar,this.outputs.Br]])
+      for(let i=0;i<a.length;i++)
+        if(!(Math.abs(a[i])+extent*Math.abs(b[i])<=64)) return false;
+    return true;
+  }
+
+  async progression(grid,cancel) {
+    const count=grid.length-1, result=new Float32Array(count*this.n);
+    for(let i=0;i<this.n;i++){
+      if(cancel && i%16===0) await checkpoint(cancel);
+      this.wasm.progression(i,this.which[i],grid[0],grid[1]-grid[0],count,result,this.n);
+    }
+    if(this.stats) this.stats.recurrenceAt+=count*this.n;
+    return result;
+  }
+
   run(levels) {
     const scores = new Float32Array(this.n * levels.length);
     for (let j = 0; j < levels.length; j++) {
@@ -172,6 +299,15 @@ export class V4Score {
   }
 
   async readRows(levels, isCancelled, precise = false) {
+    if(this.wasm?.long && !precise && levels.length>1){
+      const rounded=levels.map(round);
+      const scores=new Float32Array(this.n*levels.length);
+      for(let i=0;i<this.n;i++){
+        if(isCancelled && i%16===0) await checkpoint(isCancelled);
+        for(let k=0;k<rounded.length;k++) scores[k*this.n+i]=this.at(i,rounded[k]);
+      }
+      return scores;
+    }
     if (!isCancelled) return precise ? this.fixed() : this.run(levels);
     const scores = precise ? new Float64Array(this.n) : new Float32Array(this.n * levels.length);
     for (let j = 0; j < levels.length; j++) {

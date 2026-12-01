@@ -29,6 +29,7 @@ const engine = await createEngine({
   loadJson: async p => JSON.parse(fs.readFileSync(path.join(docs, p), 'utf8')),
 });
 const ref = JSON.parse(fs.readFileSync(path.join(here, 'fixtures', 'reference-rice-ln-od.json'), 'utf8'));
+await engine.ensureLegacy?.();
 const B = engine.tree.star_scale.b;
 const oszCache = new Map();
 function chartBytes(c) {

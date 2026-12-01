@@ -1,5 +1,5 @@
+import {multidimPanel} from './md-panel.js';
 // 页面逻辑：拖放/选择文件 → 主线程读头部 → 逐个送 worker 计算 → 渲染结果卡片。
-import { spawnHelpers } from './pool.js';
 import {
   validateDanReferences, referencesForModel, selectDanReferences, DAN_REFERENCE_NOTE, DAN_REFERENCE_WARNING,
 } from './dan-reference.js';
@@ -25,6 +25,7 @@ import { droppedRecords, fileRecords } from './app-import.js';
 
 const EXP_KEY = 'osu-star-experimental';
 const RATES = [1, 0.75, 1.5];
+import { legacyRequest, receiveScoreResult, requestOnce } from './legacy-phase.js';
 const MODEL_NAMES = { v4: '星数 v4', v3: '星数 v3', p1h: 'P1h 旧版', cnn36: 'CNN36', both: '对比 v3' };
 const MOD_KEY = 'osu-star-web.mod';
 const OD_KEY = 'osu-star-web.od';   // 只记住滑条上的值；是否自定义不记，每次打开都从谱面文件 OD 开始
@@ -56,7 +57,6 @@ function h(tag, attrs, ...kids) {
 // ---------------------------------------------------------------- 状态
 const state = {
   worker: null,
-  helpers: [],
   phase: 'loading', // loading | ready | error
   ver: null, // {version, frozen}
   items: [],
@@ -232,9 +232,7 @@ function startWorker() {
     };
     w.onerror = ev => shutdown(`计算模块无法运行（${ev.message || '加载失败'}）。${BROWSER_HINT}`);
     w.onmessageerror = () => shutdown('与计算模块通信失败。' + BROWSER_HINT);
-    const n = mock ? 0 : Math.max(0, Math.min(4, (navigator.hardwareConcurrency || 2) - 2));
-    const ports = n >= 2 ? spawnHelpers(n, helper => state.helpers.push(helper)) : [];
-    w.postMessage({ type: 'init', ports }, ports);
+    w.postMessage({ type: 'init' });
   } catch (e) {
     stopWorkers();
     initFailed('当前浏览器无法启动计算模块。' + BROWSER_HINT);
@@ -243,8 +241,6 @@ function startWorker() {
 
 function stopWorkers() {
   state.worker?.terminate();
-  for (const helper of state.helpers) helper.terminate();
-  state.helpers = [];
   state.worker = null;
 }
 
@@ -319,10 +315,7 @@ function onWorkerMessage(ev) {
     if (!job.cancelled) {
       if (m.type === 'cancelled') job.reject(cancelError());
       else if (m.type === 'error') job.reject(new Error(m.message || '计算出错'));
-      else {
-        mergeResult(job, m.result);
-        state.jobs.unshift(job);
-      }
+      else receiveScoreResult(job, m.result, mergeResult, state.jobs);
     }
     pump();
   }
@@ -335,7 +328,7 @@ const selectionKey = it => settingKey(it.rate, activeOd());
 function enqueue(it, rate, kind) {
   const key = settingKey(rate, activeOd());
   const have = resultFor(it, key);
-  if (have && !scoreRequest(have, state.starModel, state.experimental)) return Promise.resolve(have);
+  if (have && !(kind === 'legacy' && have.legacyPending) && !scoreRequest(have, state.starModel, state.experimental)) return Promise.resolve(have);
   return new Promise((resolve, reject) => {
     const job = { it, rate, od: activeOd(), key, kind, mode: state.starModel, sub: state.experimental, resolve, reject };
     const firstBackground = state.jobs.findIndex(x => x.kind !== 'display');
@@ -361,7 +354,7 @@ function pump() {
   while (state.jobs.length) {
     const job = state.jobs.shift();
     const have = resultFor(job.it, job.key);
-    const request = scoreRequest(have, job.mode, job.sub);
+    const request = job.kind === 'legacy' ? legacyRequest(have) : scoreRequest(have, job.mode, job.sub);
     if (!request) { job.resolve(have); continue; }
     job.request = request;
     job.id = ++state.job;
@@ -412,8 +405,8 @@ function mergeResult(job, result) {
       raw.hardest = prev.hardest;
       raw.items = prev.items;
     }
-    raw.subComputed = request.withSub || !!prev?.subComputed;
-    raw.legacyComputed = request.withSegments || !!prev?.legacyComputed;
+    raw.subComputed = !raw.legacyPending && (request.withSub || !!prev?.subComputed);
+    raw.legacyComputed = !raw.legacyPending && (request.withSegments || !!prev?.legacyComputed);
   }
   if (!raw.ok && RATE_FREE_REJECT.includes(raw.reason)) it.rejectAll = raw;
   else it.results.set(key, raw);
@@ -421,7 +414,8 @@ function mergeResult(job, result) {
 
 function cancelDisplay(it) {
   it.rev++;
-  cancelJobs(job => job.it === it && job.kind === 'display');
+  it.legacyTask = null;
+  cancelJobs(job => job.it === it && (job.kind === 'display' || job.kind === 'legacy'));
   it.status = 'cancelled';
   it.result = null;
 }
@@ -785,7 +779,34 @@ function renderItem(it) {
   if (r) {
     const de = danEstimateRow(r);
     if (de) head.append(h('div', { class: 'score-details' }, de));
-    if (r.untested && ['v3', 'v4'].includes(r.model)) append(h('p', { class: 'note', text: r.model === 'v3' ? V3_UNTESTED_NOTE : V4_UNTESTED_NOTE }));
+    if (it.result.legacyPending) {
+      const key = selectionKey(it), rev = it.rev;
+      const pending = it.legacyTask?.key === key;
+      const more = button(pending ? '取消面段位与旧版补算' : '计算面段位与旧版读数', () => {
+        if (pending) {
+          it.legacyTask = null;
+          cancelJobs(job => job.it === it && job.key === key && job.kind === 'legacy');
+          renderItem(it);
+          return;
+        }
+        requestOnce(it, key, () => enqueue(it, it.rate, 'legacy')).then(() => {
+          if (selectionKey(it) === key && it.rev === rev) displayScore(it);
+        }, e => {
+          if (e.name !== 'AbortError' && selectionKey(it) === key && it.rev === rev) {
+            renderItem(it);
+            const msg = h('p', { class: 'note', text: '面段位与旧版读数计算失败，可重新计算。' });
+            it.el.querySelector('.body')?.append(msg);
+          }
+        });
+        renderItem(it);
+      });
+      append(more);
+    }
+    if (r.untested && ['v3', 'v4'].includes(r.model)) {
+      const text = r.model === 'v3' ? V3_UNTESTED_NOTE :
+        od > 10 ? '当前 OD 超过 10，星数 v4 在这个判定设置下的读数未经检验。' : V4_UNTESTED_NOTE;
+      append(h('p', { class: 'note score-caution', text }));
+    }
     if (cv.notice) append(h('p', { class: 'note', text: cv.notice }));
     if (it.result?.v4?.ok === false && needsV4(state.starModel)) append(button('重试星数 v4', retryLoad));
     if (cv.comparison || cv.comparisonMessage) append(comparisonPanel(cv));
@@ -793,6 +814,7 @@ function renderItem(it) {
     if (reasons.length) append(h('div', { class: 'warn' }, h('span', { class: 'tag', text: '不可靠' }),
       h('ul', null, reasons.map(text => h('li', { text })))));
     if (r.rate === 0.75 && r.model !== 'v4') append(h('p', { class: 'note', text: HT_NOTE }));
+    if (r.model === 'v4' && it.result?.v4?.multidim) append(multidimPanel(it.result.v4.multidim));
     append(patternPanel(r));
   } else if (it.status === 'running' || it.status === 'queued') {
     append(h('div', { class: 'run-state' },

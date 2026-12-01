@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { validateDanReferences } from '../docs/js/dan-reference.js';
-import { DOWNLOAD_SIZE, MODEL_NOTE, V4_REFERENCES } from '../docs/js/v4-star.js';
+import { loadingText, MODEL_NOTE, V4_REFERENCES } from '../docs/js/v4-star.js';
 
 test('the v4 catalog contains both dan groups and the official singles', () => {
   const path = new URL('../docs/data/dan-references-v4.json', import.meta.url);
@@ -19,14 +19,20 @@ test('the v4 catalog contains both dan groups and the official singles', () => {
   assert.ok(zeta.star < eta.star);
 });
 
-test('the v4 download estimate matches the published files', () => {
-  const path = new URL('../docs/model/', import.meta.url);
-  const files = fs.readdirSync(path).filter((file) => /^(?:v4|support-v4)/.test(file));
-  assert.ok(files.length > 0);
-  const bytes = files.reduce((sum, file) => sum + fs.statSync(new URL(file, path)).size, 0);
-  assert.ok(bytes > 0 && bytes <= 9_000_000);
-  assert.equal(DOWNLOAD_SIZE.v4, `约 ${(bytes / 1e6).toFixed(2)} MB`);
-  assert.match(DOWNLOAD_SIZE.first, /^约 \d+(?:\.\d+)? MB$/);
-  assert.ok(parseFloat(DOWNLOAD_SIZE.first.slice(2)) > bytes / 1e6);
-  assert.ok(MODEL_NOTE().includes(DOWNLOAD_SIZE.v4));
+test('the page describes loading resources on demand', () => {
+  assert.match(MODEL_NOTE(), /按需加载所选模型的资源/);
+  assert.doesNotMatch(MODEL_NOTE(), /\bMB\b/);
+  assert.equal(loadingText(), '正在准备计算…');
+});
+
+test('engine initialization defers model and ONNX Runtime loading', async () => {
+  const { createEngine } = await import('../docs/js/engine.js');
+  const unexpectedLoad = path => assert.fail(`Premature resource load: ${path}`);
+  const engine = await createEngine({
+    getOrt: () => unexpectedLoad('ONNX Runtime'),
+    loadRuntime: () => unexpectedLoad('ONNX Runtime wasm'),
+    loadBytes: unexpectedLoad,
+    loadJson: unexpectedLoad,
+  });
+  assert.equal(typeof engine.ensureV4, 'function');
 });

@@ -7,10 +7,9 @@ import { cardView as legacyView, cardCopyText as legacyCopy, v3ViewResult, oldSt
 export const V4_VERSION = '星数 v4 测试版';
 export const V4_FROZEN = '2026-11-23';
 export const V4_REFERENCES = { version: 'v4-test', modelVersion: V4_VERSION, frozen: V4_FROZEN };
-export const DOWNLOAD_SIZE = { first: '约 22.3 MB', v4: '约 6.13 MB' };
-export const loadingText = () => `正在准备计算（首次${DOWNLOAD_SIZE.first}）…`;
+export const loadingText = () => '正在准备计算…';
 export const MODEL_NOTE = () =>
-  `默认使用星数 v4 测试版，首次计算会多下载${DOWNLOAD_SIZE.v4}。总星数已检验 NoMod 和 DT。选“对比 v3”可以同时看两版星数。`;
+  `默认使用星数 v4 测试版。页面会按需加载所选模型的资源。总星数已检验 NoMod 和 DT。选“对比 v3”可以同时看两版星数。`;
 export const V4_UNTESTED_NOTE = '星数 v4 只核过 NoMod 和 DT（使用谱面文件 OD，且无 HR / EZ），当前设置的读数未经检验。';
 
 export const STAR_MODELS = ['v4', 'v3', 'p1h', 'cnn36', 'both'];

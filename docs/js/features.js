@@ -13,7 +13,12 @@ export function prepareFeatureNotes(parsed) {
   const a = notes.slice().sort((p, q) => (p[0] - q[0]) || (p[1] - q[1]) || (p[2] - q[2]));
   const o = a[0][0];
   const s = new Float64Array(a.length), c = new Int32Array(a.length), e = new Float64Array(a.length);
-  for (let i = 0; i < a.length; i++) { s[i] = a[i][0] - o; c[i] = a[i][1]; e[i] = a[i][2] >= 0 ? a[i][2] - o : a[i][2]; }
+  for (let i = 0; i < a.length; i++) {
+    const [start, lane, tail, isHold = tail >= 0] = a[i];
+    s[i] = start - o;
+    c[i] = lane;
+    e[i] = isHold ? tail - o : -1;
+  }
   return { s, c, e, od };
 }
 

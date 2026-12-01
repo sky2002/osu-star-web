@@ -163,16 +163,9 @@ export class V4Actions {
     this.tabs = tabs;
   }
 
-  static async create({ ort, loadBytes }) {
-    const names = ['a', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
-    const [raw, bytes] = await Promise.all([
-      Promise.all(names.map(name => loadBytes(`model/v4${name}.onnx`))),
-      loadBytes('model/v4-0.bin'),
-    ]);
-    const opt = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
-    const sessions = {};
-    for (let i = 0; i < names.length; i++) sessions[names[i]] = await ort.InferenceSession.create(raw[i], opt);
-    return new V4Actions(ort, sessions, tables(bytes, ort));
+  static async create({ loadBytes }) {
+    const { StageReader } = await import('./v4-stage-a.js');
+    return StageReader.create(loadBytes);
   }
 
   matrix(data, width) {

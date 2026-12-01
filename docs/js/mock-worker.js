@@ -1,5 +1,6 @@
 // 假 worker：协议与真 worker 相同，只返回编造的数据，用于页面自测（?mock=1）。
 import { md5Hex } from './md5.js';
+import { RATE_MIN, RATE_MAX } from './reader.js';
 import { decodeText, parseOsuHeader, isMania4K } from './ui-lib.js';
 
 const DELAY_MS = 300;
@@ -53,7 +54,7 @@ function mockStar(b, rate) {
 const running = new Set();
 async function score(msg) {
   const { id, bytes, name, oszHasOsb } = msg;
-  const rate = msg.rate || 1;
+  const rate = msg.rate ?? 1;
   const text = decodeText(bytes);
   const h = parseOsuHeader(text);
   const md5 = md5Hex(bytes);
@@ -137,6 +138,11 @@ async function score(msg) {
 }
 
 async function handle(msg) {
+  const rate = msg.rate ?? 1;
+  if (['score', 'v3', 'v4'].includes(msg.type) && (!Number.isFinite(rate) || rate < RATE_MIN || rate > RATE_MAX)) {
+    self.postMessage({ type: 'error', id: msg.id, message: `倍速应在 ${RATE_MIN} 到 ${RATE_MAX} 之间。` });
+    return;
+  }
   if (msg.type === 'init') {
     await sleep(500);
     self.postMessage({ type: 'ready', version: '树星数 v1 (P1h)', frozen: '2026-10-14', loadMs: 500 });
@@ -144,7 +150,6 @@ async function handle(msg) {
     await sleep(DELAY_MS);
     if (!running.has(msg.id)) return;
     const b = parseInt(md5Hex(msg.bytes).slice(0, 8), 16);
-    const rate = msg.rate || 1;
     const star = mockStar(b, rate);
     const cnn = ![1, 1.5].includes(rate) || Number.isFinite(msg.odOverride)
       ? { ok: false, reason: 'untested', text: '新星数只核过 NoMod 和 DT（谱面文件 OD），这个设置下不给' }
@@ -154,14 +159,12 @@ async function handle(msg) {
     await sleep(DELAY_MS);
     if (!running.has(msg.id)) return;
     const b = parseInt(md5Hex(msg.bytes).slice(0, 8), 16);
-    const rate = msg.rate || 1;
     const star = mockStar(b, rate);
     self.postMessage({ type: 'result', id: msg.id, result: { v3Only: true, v3: mockV3(b, star, rate, msg.odOverride) } });
   } else if (msg.type === 'v4') {
     await sleep(DELAY_MS);
     if (!running.has(msg.id)) return;
     const b = parseInt(md5Hex(msg.bytes).slice(0, 8), 16);
-    const rate = msg.rate || 1;
     const star = mockStar(b, rate);
     const durationS = Math.max(lastObjectTimeS(decodeText(msg.bytes)) / rate, 10);
     self.postMessage({ type: 'result', id: msg.id, result: { v4Only: true, v4: mockV4(b, star, rate, msg.odOverride, durationS) } });

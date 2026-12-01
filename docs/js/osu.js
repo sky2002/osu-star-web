@@ -173,7 +173,10 @@ export function parseOsuFeat(text) {
   const od = odValue === undefined && alternateOd ? null : parseOd(odValue, repairs);
   const kept = repairOverlaps(notes, repairs).map(([start, end, col, hold]) => {
     const t = Math.trunc(start), tail = Math.trunc(end);
-    return [t, Math.max(0, col), hold && tail > t ? tail : -1];
+    const isHold = Boolean(hold && tail > t);
+    const note = [t, Math.max(0, col), isHold ? tail : -1];
+    if (isHold && tail < 0) note.push(true);
+    return note;
   });
   return { od, cs, mode, notes: kept, repairs: repairMessages(repairs) };
 }

@@ -9,16 +9,51 @@ export function checkCancelled(isCancelled) {
   if (isCancelled?.()) throw new CancelledError();
 }
 
-const lastYield = new WeakMap();
+// A worker can receive cancel messages only after yielding to a real task.
+// Drain previously queued cancellations before beginning a new chart. Further
+// checkpoints use message-based time slices to avoid nested timer clamping.
+const schedules = new WeakMap();
+const sliceMs = 48;
+
+async function yieldToMessages() {
+  if (typeof globalThis.scheduler?.postTask === 'function') {
+    // A low-priority task lets a pending cancellation message run before the next slice.
+    await globalThis.scheduler.postTask(() => {}, { priority: 'background' });
+  } else if (typeof MessageChannel === 'function') {
+    await new Promise(resolve => {
+      const {port1, port2} = new MessageChannel();
+      port1.onmessage = () => {
+        port1.close();
+        port2.close();
+        resolve();
+      };
+      port2.postMessage(null);
+    });
+  } else {
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+}
 
 export async function checkpoint(isCancelled) {
   if (!isCancelled) return;
   checkCancelled(isCancelled);
-  const now = performance.now();
-  if (now - (lastYield.get(isCancelled) ?? -Infinity) < 32) return;
-  lastYield.set(isCancelled, now);
-  // WASM may resolve a promise without giving the worker a chance to receive messages.
-  await new Promise(resolve => setTimeout(resolve, 0));
+  let state = schedules.get(isCancelled);
+  const first = !state;
+  if (first) {
+    state = { due: 0, waiting: null };
+    schedules.set(isCancelled, state);
+  }
+  if (!state.waiting) {
+    if (!first && performance.now() < state.due) return;
+    // The original first checkpoint shares the timer queue with an already
+    // scheduled cancellation. Overlapping checks share this same handoff.
+    const pause = first ? new Promise(resolve => setTimeout(resolve, 0)) : yieldToMessages();
+    state.waiting = pause.finally(() => {
+      state.due = performance.now() + sliceMs;
+      state.waiting = null;
+    });
+  }
+  await state.waiting;
   checkCancelled(isCancelled);
 }
 

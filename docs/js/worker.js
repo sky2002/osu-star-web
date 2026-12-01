@@ -1,17 +1,21 @@
-import * as ort from '../vendor/ort/ort.wasm.min.mjs';
 import { createEngine, VERSION, FROZEN } from './engine.js';
-import { createPool } from './pool.js';
+import { canDeferLegacy } from './legacy-phase.js';
 import { createResourceLoader } from './resources.js';
 import { CancelledError, checkCancelled, checkpoint } from './task-control.js';
 
-ort.env.wasm.wasmPaths = new URL('../vendor/ort/', import.meta.url).href;
-ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+async function getOrt() {
+  const ort = await import('../vendor/ort/ort.wasm.min.mjs');
+  ort.env.wasm.wasmPaths = new URL('../vendor/ort/', import.meta.url).href;
+  ort.env.wasm.numThreads = 1;
+  ort.env.wasm.proxy = false;
+  return ort;
+}
 
 const send = m => self.postMessage(m);
 const assets = createResourceLoader(new URL('../', import.meta.url), send);
 const cancelledIds = new Set();
 const waiting = [];
-let active = null, engine = null, ports = [];
+let active = null, engine = null;
 
 self.onmessage = ({ data: m }) => {
   if (m.type === 'cancel') {
@@ -38,9 +42,8 @@ async function drain() {
       () => controller.signal.aborted || cancelledIds.has(m.id), { signal: controller.signal });
     try {
       if (m.type === 'init') {
-        if (m.ports?.length) ports = m.ports;
         if (!engine) engine = await createEngine({
-          ort, ...assets, makePool: ports.length ? R => createPool(R, ports) : null,
+          getOrt, ...assets,
           loadRuntime: () => assets.loadBytes('vendor/ort/ort-wasm-simd-threaded.wasm'),
         });
         send({ type: 'ready', version: VERSION, frozen: FROZEN, loadMs: engine.loadMs, helpers: engine.pool?.size || 0 });
@@ -77,7 +80,7 @@ async function run(m, isCancelled) {
   if (!engine) throw new Error('计算资源尚未就绪');
   const bytes = m.bytes instanceof Uint8Array ? m.bytes : new Uint8Array(m.bytes);
   const options = {
-    oszHasOsb: !!m.oszHasOsb, rate: m.rate || 1, hit: m.hit || '',
+    oszHasOsb: !!m.oszHasOsb, rate: m.rate ?? 1, hit: m.hit || '',
     odOverride: Number.isFinite(m.odOverride) ? m.odOverride : null,
     isCancelled, onProgress: progressFor(m.id, isCancelled),
   };
@@ -86,7 +89,8 @@ async function run(m, isCancelled) {
   if (m.type === 'v4') return { v4Only: true, v4: await engine.v4Only(bytes, options) };
   if (m.type === 'score') {
     const result = await engine.scoreBytes(bytes, {
-      ...options, withSub: !!m.withSub, withItems: !!m.withItems, withSegments: m.withSegments !== false,
+      ...options, deferLegacy: canDeferLegacy(m),
+      withSub: !!m.withSub, withItems: !!m.withItems, withSegments: m.withSegments !== false,
       withCnn: !!m.withCnn, withV3: !!m.withV3, withV4: !!m.withV4,
     });
     if (result.ok) {

@@ -1,7 +1,10 @@
+import {readMultidim} from './md-layer.js';
 import { f16 } from './v3.js';
 import { v4Actions, V4Actions } from './v4-encode.js';
 import { itemInputs, itemReadout, segmentReadout } from './v4-items.js';
 import { V4Score } from './v4-score.js';
+import { singleCore } from './v4-runtime-config.js';
+import { gridRootEngine, solveGridRoot } from './v4-kernel-grid.js';
 import { CancelledError, checkpoint, untilCancelled } from './task-control.js';
 
 const round = Math.fround;
@@ -26,12 +29,65 @@ function prefix(scores, n, levels) {
   return out;
 }
 
-function averageRange(grid, values, scorer, from, to, isCancelled) {
+// The final entry is a separately evaluated tail splice, not a sorted grid node.
+function retainedGrid(grid, top) {
+  const last = grid.length - 1;
+  if (grid[last] !== top || last < 2) return grid;
+  for (let i = 1; i < last; i++) if (!(grid[i] > grid[i - 1])) return grid;
+  const upper = grid.slice(0, last).findIndex(x => x >= top);
+  if (upper < 1) return grid;
+  return [...grid.slice(0, upper + 1), grid[last]];
+}
+
+// In particular, finite f32 values near FLT_MAX can overflow when multiplied by
+// a finite level. Keep the original all-row finite check for abnormal logits.
+function safeGridLogits(outputs, grid) {
+  const scale = Math.max(1, ...grid.map(Math.abs));
+  const bound = 1e38 / (scale + 1);
+  for (const field of ['Ap', 'Bp', 'Ar', 'Br', 'rho']) {
+    const values = outputs[field];
+    for (let i = 0; i < values.length; i++) if (!(Math.abs(values[i]) < bound)) return false;
+  }
+  return true;
+}
+
+function repeatedScores(scorer, gridRows) {
+  const recent = new Map();
+  return { n: scorer.n, completeRow(t) {
+    const row=gridRows.get(round(t))??recent.get(round(t));
+    return row?.every(Number.isFinite)?row.slice():null;
+  }, at(i, t) {
+    const gridRow = gridRows.get(t);
+    if (gridRow) return gridRow[i];
+    let row = recent.get(t);
+    if (!row) {
+      if (recent.size === 6) {
+        const oldest = recent.keys().next().value;
+        row = recent.get(oldest);
+        recent.delete(oldest);
+      } else row = new Float32Array(scorer.n);
+      row.fill(NaN);
+      recent.set(t, row);
+    }
+    if (Number.isNaN(row[i])) row[i] = scorer.at(i, t);
+    return row[i];
+  } };
+}
+
+function averageRange(grid, values, scorer, from, to, isCancelled, lazy = null) {
   if (from === to) return null;
   const N = scorer.n + 1;
   const count = to - from;
-  const fixed = Float64Array.from(grid, (_, k) => (values[k * N + to] - values[k * N + from]) / count);
-  return { fixed, async at(t) {
+  const fixed = lazy ? new Float64Array(grid.length).fill(NaN) :
+    Float64Array.from(grid, (_, k) => (values[k * N + to] - values[k * N + from]) / count);
+  const read = lazy && (async indices => {
+    await lazy.fill(indices);
+    for (const k of indices) {
+      const row = lazy.rows[k].sums;
+      fixed[k] = (row[to] - row[from]) / count;
+    }
+  });
+  return { fixed, read, async at(t) {
     t = round(t);
     let sum = 0;
     for (let i = from; i < to; i++) {
@@ -42,7 +98,7 @@ function averageRange(grid, values, scorer, from, to, isCancelled) {
   } };
 }
 
-function averageWeighted(grid, scores, scorer, weights, isCancelled) {
+function averageWeighted(grid, scores, scorer, weights, isCancelled, lazy = null) {
   const ids = [], w = [];
   let count = 0;
   for (let i = 0; i < weights.length; i++) {
@@ -53,13 +109,18 @@ function averageWeighted(grid, scores, scorer, weights, isCancelled) {
     count += a;
   }
   if (!count) return null;
-  const fixed = Float64Array.from(grid, (_, k) => {
+  function meanRow(row, offset) {
     let sum = 0;
-    const offset = k * scorer.n;
-    for (let i = 0; i < ids.length; i++) sum += w[i] * scores[offset + ids[i]];
+    for (let i = 0; i < ids.length; i++) sum += w[i] * row[offset + ids[i]];
     return sum / count;
+  }
+  const fixed = lazy ? new Float64Array(grid.length).fill(NaN) :
+    Float64Array.from(grid, (_, k) => meanRow(scores, k * scorer.n));
+  const read = lazy && (async indices => {
+    await lazy.fill(indices);
+    for (const k of indices) fixed[k] = meanRow(lazy.rows[k].scores, 0);
   });
-  return { fixed, async at(t) {
+  return { fixed, read, async at(t) {
     t = round(t);
     let sum = 0;
     for (let i = 0; i < ids.length; i++) {
@@ -70,11 +131,11 @@ function averageWeighted(grid, scores, scorer, weights, isCancelled) {
   } };
 }
 
-async function root(data, grid, top, u) {
+async function root(data, grid, top, u, hint = null) {
   if (!data) return { theta: null, flag: '' };
   const { fixed, at } = data;
-  if (!fixed.every(Number.isFinite)) throw new Error('读数异常');
   const end = grid.length - 1;
+  if (!fixed.every(Number.isFinite)) throw new Error('读数异常');
   const high = () => ({
     theta: top + Math.max(Math.log(Math.max(1 - fixed[end], 1e-12)) - Math.log(1 - target), 0) / u,
     flag: 'extrap_high',
@@ -84,8 +145,12 @@ async function root(data, grid, top, u) {
     const slope = Math.max(((await at(grid[0] + dx)) - fixed[0]) / dx, 0.01);
     return { theta: grid[0] - (fixed[0] - target) / slope, flag: 'extrap_low' };
   }
+  let stop = end;
+  // A warm bracket is only an upper bound; earlier crossings retain priority.
+  if (hint && hint.k > 0 && hint.k < stop && fixed[hint.k] >= target) stop = hint.k;
   let k = 1;
-  while (k < end && fixed[k] < target) k++;
+  while (k < stop && fixed[k] < target) k++;
+  if (hint) hint.k = k;
   if (k === end || grid[k - 1] >= top) return high();
   let lo = grid[k - 1], hi = grid[k];
   let flo = fixed[k - 1] - target, fhi = fixed[k] - target;
@@ -100,6 +165,27 @@ async function root(data, grid, top, u) {
     else { lo = theta; flo = f; }
   }
   return theta > top ? high() : { theta, flag: '' };
+}
+
+export async function gridRootProbe(original, top, u, at) {
+  if (at === null) return root(null, original, top, u);
+  const grid = retainedGrid(original, top);
+  if(singleCore.root==='exact'||singleCore.root==='coarse'){
+    const atGrid=async j=>{
+      const f=await at(grid[j]);
+      if(!Number.isFinite(f)) throw Error('读数异常');
+      return f;
+    };
+    // Arbitrary callbacks carry no derivative certificate. Full interval
+    // verification remains mandatory in the exact setting.
+    return solveGridRoot({atGrid,at,excluded:()=>false},grid,top,u,{},singleCore.root);
+  }
+  const fixed = new Float64Array(grid.length).fill(NaN);
+  const read = async indices => {
+    for (const k of indices) fixed[k] = await at(grid[k]);
+  };
+  await read(Array.from(grid.keys()));
+  return root({ fixed, at, read: null }, grid, top, u, {});
 }
 
 export function binValues(actions, h, fixed, config) {
@@ -155,12 +241,20 @@ export class V4 {
     this.pools = new WeakMap();
   }
 
-  static async create({ ort, loadBytes, loadJson }) {
-    const assets = { ort, loadBytes, loadJson };
-    const [config, bytes, actions] = await Promise.all([
-      loadJson('model/v4.json'), loadBytes('model/v4b.onnx'), V4Actions.create(assets),
+  static async create(assets) {
+    let ort=assets.ort;
+    const head = async () => {
+      if(singleCore.head==='native'||singleCore.head==='native-fast') {
+        const {ChartReader}=await import('./v4-kernel-chart.js');
+        return ChartReader.create(assets,singleCore.head);
+      }
+      ort ??= await assets.getOrt();
+      const bytes=await assets.loadBytes('model/v4b.onnx');
+      return ort.InferenceSession.create(bytes,{executionProviders:['wasm'],graphOptimizationLevel:'all'});
+    };
+    const [config,session,actions] = await Promise.all([
+      assets.loadJson('model/v4.json'),head(),V4Actions.create(assets)
     ]);
-    const session = await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
     return new V4(ort, config, actions, session);
   }
 
@@ -175,7 +269,6 @@ export class V4 {
   async run(notes, { od, rate = 1, hit = '', odOverride = null, flags = {}, pool = null,
     onProgress = null, debug = false, tokens = null, isCancelled = null } = {}) {
     const config = this.config;
-    const grid = config.grid;
     const t0 = performance.now();
     const actions = v4Actions(notes, rate, tokens);
     if (!actions.nNotes) throw new Error('谱面没有物件。');
@@ -185,63 +278,134 @@ export class V4 {
     const t1 = performance.now();
     const layout = { nActions, nNotes, lnH, heads, D };
     const scorer = new V4Score(outputs, layout, od, rate, hit);
+    const canReduce = safeGridLogits(outputs, config.grid);
+    const grid = canReduce ? retainedGrid(config.grid, config.top) : config.grid;
     const live = await untilCancelled(this.initPool(pool), isCancelled);
-    let scores;
-    if (live) {
+    async function readLevels(levels) {
+      if (!live) {
+        return scorer.readRows(levels, isCancelled);
+      }
       try {
+        if (live.v4Rows) return await live.v4Rows(outputs, layout, od, rate, hit, levels, isCancelled);
         const count = v4HelperCount(live.size, nNotes, lnH.length);
         const chunks = await Promise.all(Array.from({ length: count }, (_, j) => {
-          const start = Math.floor(grid.length * j / count), end = Math.floor(grid.length * (j + 1) / count);
-          return live.callOn(j, { type: 'v4run', outputs, layout, od, rate, hit, levels: grid.slice(start, end) }, isCancelled);
+          const start = Math.floor(levels.length * j / count), end = Math.floor(levels.length * (j + 1) / count);
+          return live.callOn(j, { type: 'v4run', outputs, layout, od, rate, hit, levels: levels.slice(start, end) }, isCancelled);
         }));
-        scores = new Float32Array(nNotes * grid.length);
+        const scores = new Float32Array(nNotes * levels.length);
         let offset = 0;
         for (const chunk of chunks) { scores.set(chunk, offset); offset += chunk.length; }
+        return scores;
       } catch (e) {
         if (e instanceof CancelledError) throw e;
-        scores = await scorer.readRows(grid, isCancelled);
+        return scorer.readRows(levels, isCancelled);
       }
-    } else scores = await scorer.readRows(grid, isCancelled);
-    await checkpoint(isCancelled);
-    const totals = prefix(scores, nNotes, grid.length);
-    const full = averageRange(grid, totals, scorer, 0, nNotes, isCancelled);
-    const { theta, flag } = await root(full, grid, config.top, config.u0);
-    const withItems = !flags.sv;
-    const itemsUntested = rate !== 1 || hit !== '' || odOverride !== null;
-    const { weights, windows } = itemInputs(actions, pre, withItems);
-    const itemRoots = weights ? [] : null;
-    for (const w of weights ?? []) {
-      const weighted = averageWeighted(grid, scores, scorer, w, isCancelled);
-      itemRoots.push((await root(weighted, grid, config.top, config.u1)).theta);
     }
-    const windowRoots = [];
-    for (const { from, to } of windows) {
-      const range = averageRange(grid, totals, scorer, from, to, isCancelled);
-      windowRoots.push((await root(range, grid, config.top, config.u0)).theta);
+    async function physics() {
+      const mode=singleCore.physics==='recurrence' && scorer.canProgress(grid)?'recurrence':singleCore.root;
+      if(!live && canReduce && (mode==='exact'||mode==='coarse'||mode==='recurrence') && grid.length>2 &&
+          grid[grid.length-1]===config.top && grid.slice(0,-1).every((x,i)=>!i||x>grid[i-1])) {
+        const lazy=gridRootEngine(grid,config.top,scorer,readLevels,isCancelled,mode,scorer.stats);
+        await lazy.fill();
+        const {theta,flag}=await lazy.solve(lazy.aggregate(0,nNotes,null),config.u0,null);
+        const whole=lazy.dynamic(theta);
+        const rootScores=whole.complete?whole.scores.slice():null;
+        const withItems=!flags.sv,itemsUntested=rate!==1||hit!==''||odOverride!==null||od>10;
+        const {weights,windows}=itemInputs(actions,pre,withItems);
+        const itemRoots=weights?[]:null;
+        for(const w of weights??[]) itemRoots.push((await lazy.solve(lazy.aggregate(0,nNotes,w),config.u1,null)).theta);
+        const windowRoots=[],hint={k:0,theta};
+        for(const {from,to} of windows) windowRoots.push((await lazy.solve(lazy.aggregate(from,to,null),config.u0,hint)).theta);
+        return {theta,flag,withItems,itemsUntested,weights,windows,itemRoots,windowRoots,scores:null,lazy,rootScores};
+      }
+      const gridRows = new Map();
+      const lazy = null;
+      const scores = lazy ? null : await readLevels(grid);
+      if(scorer.stats) scorer.stats.gridAt+=grid.length*nNotes;
+      for (let k = 0; k < grid.length; k++) {
+        gridRows.set(round(grid[k]), scores.subarray(k * nNotes, (k + 1) * nNotes));
+      }
+      const rootScorer = repeatedScores(scorer, gridRows);
+      await checkpoint(isCancelled);
+      const totals = lazy ? null : prefix(scores, nNotes, grid.length);
+      const full = averageRange(grid, totals, rootScorer, 0, nNotes, isCancelled, lazy);
+      const { theta, flag } = await root(full, grid, config.top, config.u0);
+      const rootScores=singleCore.physics==='simd'?rootScorer.completeRow(theta):null;
+      const withItems = !flags.sv;
+      const itemsUntested = rate !== 1 || hit !== '' || odOverride !== null || od > 10;
+      const { weights, windows } = itemInputs(actions, pre, withItems);
+      const itemRoots = weights ? [] : null;
+      for (const w of weights ?? []) {
+        const weighted = averageWeighted(grid, scores, rootScorer, w, isCancelled, lazy);
+        itemRoots.push((await root(weighted, grid, config.top, config.u1)).theta);
+      }
+      const windowRoots = [];
+      const hint = { k: 0 };
+      for (const { from, to } of windows) {
+        const range = averageRange(grid, totals, rootScorer, from, to, isCancelled, lazy);
+        windowRoots.push((await root(range, grid, config.top, config.u0, hint)).theta);
+      }
+      return { theta, flag, withItems, itemsUntested, weights, windows, itemRoots, windowRoots, scores, lazy,rootScores };
     }
+    let value;
+    let calculationFailed = false;
+    try {
+      value = await physics();
+    } catch (error) {
+      calculationFailed = true;
+      throw error;
+    } finally {
+      try { await live?.releaseV4?.(outputs); }
+      catch (cleanupError) { if (!calculationFailed) throw cleanupError; }
+    }
+    const { theta, flag, withItems, itemsUntested, weights, windows, itemRoots, windowRoots, scores, lazy } = value;
     onProgress?.(90);
     const t2 = performance.now();
     const bins = binValues(actions, h, await scorer.readRows([0], isCancelled, true), config);
     const { x, m, L } = bins;
-    const Tensor = this.ort.Tensor;
-    const res = await this.session.run({
-      x: new Tensor('float32', x, [1, C, L]),
-      m: new Tensor('bool', m, [1, L]),
-      t: new Tensor('float32', Float32Array.of(theta), [1]),
-    });
-    const H = Array.from(res.o0.data);
+    let H;
+    if (singleCore.head==='native'||singleCore.head==='native-fast') H=Array.from(this.session.runBins(x,m,L,theta));
+    else {
+      const Tensor=this.ort.Tensor;
+      const res=await this.session.run({
+        x:new Tensor('float32',x,[1,C,L]), m:new Tensor('bool',m,[1,L]),
+        t:new Tensor('float32',Float32Array.of(theta),[1])});
+      H=Array.from(res.o0.data);
+    }
     const mean = H.reduce((a, b) => a + b, 0) / H.length;
     const star = config.sc[0] + config.sc[1] * mean;
     if (!Number.isFinite(star) || !Number.isFinite(theta)) throw new Error('读数异常');
     await checkpoint(isCancelled);
-    const losses = withItems ? Float32Array.from(await scorer.readRows([theta], isCancelled), value => 1 - value) : null;
+    const losses = withItems ? Float32Array.from(value.rootScores??await scorer.readRows([theta], isCancelled), value => 1 - value) : null;
     const items = withItems ? itemReadout({ weights, roots: itemRoots, losses, star, theta, config }) : { items: null, stamina: null };
     const segments = segmentReadout({ windows, roots: windowRoots, star, theta, config });
-    const untested = (rate !== 1 && rate !== 1.5) || hit !== '' || odOverride !== null;
+    const untested = (rate !== 1 && rate !== 1.5) || hit !== '' || odOverride !== null || od > 10;
     onProgress?.(100);
     const ms = { a: t1 - t0, b: t2 - t1, c: performance.now() - t2 };
     const result = { star, theta, flag, untested, itemsUntested, ...items, ...segments, ms };
-    if (debug) result.debug = { actions, h, pre, blocks, ...outputs, ...bins, scores, H, losses, windows, weights, itemRoots, windowRoots };
+    const layerStart = performance.now();
+    const layerLosses = losses ?? (value.rootScores && Float32Array.from(value.rootScores, p=>1-p));
+    result.multidim = readMultidim({notes, actions, rate, grid, scores, lazy, losses:layerLosses, star, theta, config, head:this.session.lastAffine});
+    result.ms.multidim = performance.now()-layerStart;
+    if (debug) {
+      result.debug = { actions, h, pre, blocks, ...outputs, ...bins, scores, H, losses, windows, weights, itemRoots, windowRoots };
+      if (lazy || grid.length !== config.grid.length) {
+        // Preserve the complete reference-grid debug API. The page never requests
+        // this array; a diagnostic consumer pays for the omitted rows on access.
+        let cachedScores;
+        result.debug = { ...result.debug, get scores() {
+          if (cachedScores) return cachedScores;
+          const complete = new Float32Array(config.grid.length * nNotes);
+          for (const [k, t] of config.grid.entries()) {
+            const j = grid.indexOf(t);
+            const known = j < 0 ? null : lazy ? (lazy.rows[j]?.complete?lazy.rows[j].scores:null) : scores.subarray(j * nNotes, (j + 1) * nNotes);
+            complete.set(known || scorer.run([t]), k * nNotes);
+          }
+          cachedScores = complete;
+          return complete;
+        }, set scores(value) { cachedScores = value; } };
+      }
+    }
     return result;
   }
 }
