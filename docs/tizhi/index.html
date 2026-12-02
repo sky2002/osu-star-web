@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>四轨手记 · 4K 玩家体质卡</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/ui.css">
+</head>
+<body data-state="empty" data-revision="0">
+  <a href="#overview" id="skip-link" class="skip">跳到水平总览</a>
+  <div class="topbar"><div class="bar-inner">
+    <a class="brand" href="#home" id="home-link"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>四轨手记</a>
+    <a class="site-return" href="../">← 返回谱面评星</a>
+    <nav aria-label="分析面板"><a id="nav-overview" href="#overview">水平总览</a><a id="nav-axes" href="#axes">各键型历史相对表现</a><a id="nav-mechanics" href="#mechanics">机械体检</a><a id="nav-practice" href="#recommendations">练图推荐</a></nav>
+    <button type="button" class="theme" id="theme-toggle" aria-label="切换深色模式" title="切换深色模式"><span id="theme-icon" aria-hidden="true">◐</span></button>
+  </div></div>
+  <main class="page" id="home">
+    <header class="hero">
+      <div class="hero-copy"><p class="privacy"><i aria-hidden="true"></i>纯本地浏览器运算 · 所有文件不离开你的电脑</p>
+        <h1>4K 玩家体质卡</h1>
+        <p class="intro">从本地成绩看水平变化，按键型挑下一张练习谱。</p></div>
+      <div class="notation" aria-hidden="true"><div class="track"><i></i><i></i><i></i></div><div class="track"><i></i><i></i><i></i></div><div class="track"><i></i><i></i><i></i></div><div class="track"><i></i><i></i><i></i></div></div>
+    </header>
+    <section class="ingest" aria-label="导入本地数据">
+      <div class="drop" id="drop-zone"><span class="upload-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4m-4 4 4-4 4 4M5 15v4h14v-4"/></svg></span>
+        <div class="drop-copy"><h2>拖入本地文件或文件夹</h2><p>用 <b>scores.db</b> 看成绩。追加 .osr 回放和对应的 .osu 谱面或 .osz 谱包，可查看按键细节。</p></div>
+        <div class="drop-actions"><button type="button" class="btn primary" id="choose-files">选择文件</button><button type="button" class="btn" id="choose-folder">选择文件夹</button></div>
+        <input type="file" id="file-input" multiple accept=".db,.osr,.osu,.osz" hidden><input type="file" id="folder-input" webkitdirectory multiple hidden>
+      </div>
+      <div class="import-bar"><div class="import-message"><i class="signal" aria-hidden="true"></i><span id="import-status" role="status" aria-live="polite">等待导入文件</span></div><button type="button" class="text-btn" id="demo-button">载入脱敏示例数据体验 <span aria-hidden="true">↗</span></button></div>
+      <details id="import-warnings" class="warnings" hidden><summary id="warnings-label">查看导入提示</summary><ul id="warnings-list"></ul></details>
+    </section>
+    <div class="workspace-bar"><div class="player-area"><details class="players" id="player-menu"><summary id="player-summary">选择玩家</summary><div class="players-pop"><h3>合并自己的账号</h3><p>勾选你使用过的名字，面板将合并所选账号的记录。</p><div id="players-list">导入后可选择账号。</div></div></details><span id="sample-count">尚无记录</span></div><button type="button" class="btn export" id="export-button" disabled><span aria-hidden="true">↓</span> 导出 PNG 体质卡</button></div>
+    <section id="overview" aria-label="水平总览" class="overview-grid">
+      <article class="level-card"><p class="kicker">成绩 · ScoreV1</p><h2>水平总览</h2><div class="level-main"><strong id="typical-level">—</strong><span>★</span></div><p class="level-label">常态水平</p>
+        <div class="level-split"><div><span>巅峰水平</span><strong id="peak-level">—</strong></div><div><span>常见区间 · 10–90%</span><strong id="level-range">—</strong></div></div>
+        <p id="level-note" class="level-note">导入成绩后，可查看常态水平和段位参照。</p>
+        <div id="dan-reference" class="dan"></div></article>
+      <article class="panel trend-panel"><div class="section-head"><div><p class="kicker">时间窗口 · UTC</p><h2>14 天水平趋势</h2></div><label class="compact-select">范围<select id="trend-range"><option value="recent">近半年</option><option value="all">全历史</option></select></label></div>
+        <div id="trend-chart" class="plot trend-plot"></div>
+        <p class="caption" id="trend-caption">每个节点汇总 14 天。阴影表示 90% 不确定区间。</p></article>
+    </section>
+    <section id="axes" class="panel wide-panel"><div class="section-head"><div><p class="kicker">相对准确率 · 百分点</p><h2>各键型历史相对表现</h2></div><span class="legend"><i></i>95% 区间</span></div><p class="sub">扣除个人常态水平和谱面星数后，右侧表示该键型的历史准确率高于个人基线。</p><div id="axes-chart"></div></section>
+    <section id="mechanics" class="panel wide-panel"><div class="section-head"><div><p class="kicker">回放 · 逐物件重判</p><h2>深度机械体检</h2></div><span class="badge" id="mechanics-count">等待回放</span></div><p class="sub" id="mechanics-note">把 .osr 回放和对应的 .osu 或 .osz 一起拖入，即可按谱面自动配对。</p>
+      <div id="mechanics-metrics" class="mechanic-grid"></div><div class="knee-grid"><div class="knee-summary"><h3>叠速拐点</h3><div class="knee-number" id="knee-level">—</div><p id="knee-note">回放中的同指连按可用来估计误差开始抬升的间隔。</p></div><div id="knee-chart" class="plot knee-plot"></div></div>
+    </section>
+    <section id="recommendations" class="panel wide-panel"><div class="section-head"><div><p class="kicker">排名谱 · 4K</p><h2>94%–97% 黄金练图推荐</h2></div><span class="badge" id="recommendation-count">0 首</span></div><p class="sub">按常态水平估计目标准确率，优先挑选未打过或历史成绩偏低的排名谱。</p>
+      <div class="filters"><label>目标键型<select id="axis-select"><option value="auto">自动 · 历史相对偏低轴</option></select></label><label>播放速度<select id="rate-select"><option value="1">原速</option><option value="1.5">1.5×</option></select></label><span id="filter-note"></span></div><div id="recommendation-list"></div>
+    </section>
+    <footer><span class="footer-brand">四轨手记</span><span>关闭页面后，本次导入的数据将从页面清除。</span><a id="back-top" href="#home">回到顶部 ↑</a></footer>
+  </main>
+  <script src="js/catalog.js"></script>
+  <script src="data/ladder.js"></script><script src="js/profile.js"></script>
+  <script src="js/scores-db.js"></script><script src="js/lzma.js"></script><script src="js/osr-parser.js"></script>
+  <script src="js/mechanics-engine.js"></script><script src="js/demo-assets.js"></script><script src="js/demo.js"></script>
+  <script src="js/ui-view.js"></script><script src="js/card.js"></script><script src="js/ui.js"></script>
+</body>
+</html>

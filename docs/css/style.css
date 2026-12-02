@@ -70,6 +70,7 @@ h2 { font-size: 1.12rem; margin: 0; }
 .top { background: var(--panel); border-bottom: 1px solid var(--line); }
 .top-in { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 68px; padding-block: 12px; flex-wrap: wrap; }
 .fb { font-size: 0.9rem; white-space: nowrap; }
+.site-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
 
 .status { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; min-height: 38px; margin: 12px 0 8px; padding: 4px 0; font-size: 0.88rem; }
 .status-copy { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
