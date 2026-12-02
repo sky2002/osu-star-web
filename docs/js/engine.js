@@ -298,10 +298,15 @@ export class Engine {
       if (!Number.isFinite(r.star) || !Number.isFinite(r.theta)) throw new Error('invalid result');
       const dt = rate > 1.25;
       const range = dt ? supportDt : support;
+      let check = r;
+      if (r.backend === 'webgpu') {
+        await checkpoint(isCancelled);
+        check = await model.checkSupport(r, range, { od, rate, hit, odOverride, flags, tokens, isCancelled }, notes);
+      }
       const scope = dt ? '排名谱的 DT 读数' : '排名谱读数';
       const reasons = [];
-      if (r.star > range.star.max) reasons.push(`星数高于${scope}的最高值（${range.star.max.toFixed(2)}）`);
-      if (r.theta < range.th.min || r.theta > range.th.max || String(r.flag || '').startsWith('censored')) {
+      if (check.star > range.star.max) reasons.push(`星数高于${scope}的最高值（${range.star.max.toFixed(2)}）`);
+      if (check.theta < range.th.min || check.theta > range.th.max || String(check.flag || '').startsWith('censored')) {
         reasons.push(`难度超出${scope}的范围`);
       }
       const outOfRange = reasons.length > 0;

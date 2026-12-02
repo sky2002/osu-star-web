@@ -222,7 +222,10 @@ function startWorker() {
   }
   const mock = new URLSearchParams(location.search).get('mock') === '1';
   try {
-    const w = new Worker(new URL(mock ? './mock-worker.js' : './worker.js', import.meta.url), { type: 'module' });
+    const resource = new URL(mock ? './mock-worker.js' : './worker.js', import.meta.url);
+    const backend = new URLSearchParams(location.search).get('backend');
+    if (backend === 'wasm' || backend === 'webgpu') resource.searchParams.set('backend', backend);
+    const w = new Worker(resource, { type: 'module' });
     state.worker = w;
     w.onmessage = onWorkerMessage;
     const shutdown = message => {
@@ -816,6 +819,10 @@ function renderItem(it) {
     if (r.rate === 0.75 && r.model !== 'v4') append(h('p', { class: 'note', text: HT_NOTE }));
     if (r.model === 'v4' && it.result?.v4?.multidim) append(multidimPanel(it.result.v4.multidim));
     append(patternPanel(r));
+    const backend = it.result?.v4?.backend;
+    if (r.model === 'v4' && backend) append(h('details', null,
+      h('summary', { text: '计算信息' }),
+      h('p', { text: backend === 'webgpu' ? '计算后端：WebGPU' : '计算后端：单核 WASM SIMD' })));
   } else if (it.status === 'running' || it.status === 'queued') {
     append(h('div', { class: 'run-state' },
       h('div', { class: 'bar', role: 'progressbar', 'aria-label': '计算进度', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': it.pct }, h('i', { style: 'width:' + it.pct + '%' })),

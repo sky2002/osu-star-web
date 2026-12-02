@@ -7,6 +7,9 @@ import { singleCore } from './v4-runtime-config.js';
 import { gridRootEngine, solveGridRoot } from './v4-kernel-grid.js';
 import { CancelledError, checkpoint, untilCancelled } from './task-control.js';
 
+import { supportValues } from './v4-gpu-stage-b-support.js';
+import { backendMode, DeviceRoute } from './v4-gpu-runtime.js';
+
 const round = Math.fround;
 const target = 0.96;
 const epsilon = 1e-4;
@@ -239,6 +242,19 @@ export class V4 {
   constructor(ort, config, actions, session) {
     Object.assign(this, { ort, config, actions, session });
     this.pools = new WeakMap();
+    this.route = new DeviceRoute(async device => {
+      const [{createStageA}, {runStageB}] = await Promise.all([
+        import('./v4-gpu-stage-a.js'), import('./v4-gpu-stage-b.js'),
+      ]);
+      const {layout, weights: packed, tables: table} = this.actions;
+      const readout = new Uint8Array(this.session.core.memory.buffer, 0, this.session.weightWords * 4).slice();
+      const first = await createStageA(device, {layout, packed, table, readout});
+      return {first, runStageB, dispose: () => first.dispose()};
+    });
+  }
+
+  checkSupport(result, range, options, notes) {
+    return supportValues(result, range, mode => this.run(notes, options, mode));
   }
 
   static async create(assets) {
@@ -267,12 +283,29 @@ export class V4 {
   }
 
   async run(notes, { od, rate = 1, hit = '', odOverride = null, flags = {}, pool = null,
-    onProgress = null, debug = false, tokens = null, isCancelled = null } = {}) {
+    onProgress = null, debug = false, tokens = null, isCancelled = null } = {}, supportOnly = null) {
     const config = this.config;
     const t0 = performance.now();
     const actions = v4Actions(notes, rate, tokens);
     if (!actions.nNotes) throw new Error('谱面没有物件。');
     const { nActions, nNotes, lnH, heads, D } = actions;
+    if (!supportOnly && !debug && this.actions.layout && this.session?.core) {
+      const value = await this.route.attempt(backendMode(), nActions, async (device, program) => {
+        const parts = await program.first.run(actions, isCancelled);
+        try {
+          await device.queue.onSubmittedWorkDone();
+          const elapsed = performance.now() - t0;
+          onProgress?.(60);
+          const options = {notes, od, rate, hit, flags, odOverride, onProgress, isCancelled};
+          const result = await program.runStageB(device, actions, parts, config, program.first, options, solveGridRoot);
+          if (!Number.isFinite(result.star) || !Number.isFinite(result.theta)) throw new Error('读数异常');
+          return {...result, backend: 'webgpu', ms: {...result.ms, a: elapsed}};
+        } finally {
+          parts.dispose();
+        }
+      }, isCancelled);
+      if (value) return value;
+    }
     const { h, pre, blocks, ...outputs } = await this.actions.run(actions, p => onProgress?.(60 * p), debug, isCancelled);
     await checkpoint(isCancelled);
     const t1 = performance.now();
@@ -308,6 +341,7 @@ export class V4 {
         const lazy=gridRootEngine(grid,config.top,scorer,readLevels,isCancelled,mode,scorer.stats);
         await lazy.fill();
         const {theta,flag}=await lazy.solve(lazy.aggregate(0,nNotes,null),config.u0,null);
+        if (supportOnly) return { theta, flag };
         const whole=lazy.dynamic(theta);
         const rootScores=whole.complete?whole.scores.slice():null;
         const withItems=!flags.sv,itemsUntested=rate!==1||hit!==''||odOverride!==null||od>10;
@@ -330,6 +364,7 @@ export class V4 {
       const totals = lazy ? null : prefix(scores, nNotes, grid.length);
       const full = averageRange(grid, totals, rootScorer, 0, nNotes, isCancelled, lazy);
       const { theta, flag } = await root(full, grid, config.top, config.u0);
+      if (supportOnly) return { theta, flag };
       const rootScores=singleCore.physics==='simd'?rootScorer.completeRow(theta):null;
       const withItems = !flags.sv;
       const itemsUntested = rate !== 1 || hit !== '' || odOverride !== null || od > 10;
@@ -359,6 +394,7 @@ export class V4 {
       catch (cleanupError) { if (!calculationFailed) throw cleanupError; }
     }
     const { theta, flag, withItems, itemsUntested, weights, windows, itemRoots, windowRoots, scores, lazy } = value;
+    if (supportOnly === 'theta') return { theta, flag };
     onProgress?.(90);
     const t2 = performance.now();
     const bins = binValues(actions, h, await scorer.readRows([0], isCancelled, true), config);
@@ -376,13 +412,14 @@ export class V4 {
     const star = config.sc[0] + config.sc[1] * mean;
     if (!Number.isFinite(star) || !Number.isFinite(theta)) throw new Error('读数异常');
     await checkpoint(isCancelled);
+    if (supportOnly === 'star') return { star, theta, flag };
     const losses = withItems ? Float32Array.from(value.rootScores??await scorer.readRows([theta], isCancelled), value => 1 - value) : null;
     const items = withItems ? itemReadout({ weights, roots: itemRoots, losses, star, theta, config }) : { items: null, stamina: null };
     const segments = segmentReadout({ windows, roots: windowRoots, star, theta, config });
     const untested = (rate !== 1 && rate !== 1.5) || hit !== '' || odOverride !== null || od > 10;
     onProgress?.(100);
     const ms = { a: t1 - t0, b: t2 - t1, c: performance.now() - t2 };
-    const result = { star, theta, flag, untested, itemsUntested, ...items, ...segments, ms };
+    const result = { star, theta, flag, untested, itemsUntested, ...items, ...segments, ms, backend: 'wasm' };
     const layerStart = performance.now();
     const layerLosses = losses ?? (value.rootScores && Float32Array.from(value.rootScores, p=>1-p));
     result.multidim = readMultidim({notes, actions, rate, grid, scores, lazy, losses:layerLosses, star, theta, config, head:this.session.lastAffine});

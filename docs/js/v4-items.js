@@ -260,7 +260,7 @@ function chartWindows(start, t0, t1) {
   return windows;
 }
 
-export function itemInputs(actions, pre, withItems = true) {
+export function itemInputs(actions, pre, withItems = true, stamina = null) {
   const { times, heads, lnH, lnT, columns } = actions;
   const start = Float64Array.from(heads, h => times[h]);
   const windows = chartWindows(start, times[0], times[times.length - 1]);
@@ -270,7 +270,7 @@ export function itemInputs(actions, pre, withItems = true) {
   const end = Float64Array.from(heads, h => tailTimes[h]);
   const lanes = Uint8Array.from(heads, h => columns[h]);
   const { weights } = classifyObjects(start, end, lanes);
-  weights.push(staminaWeights(start, heads, pre));
+  weights.push(stamina ?? staminaWeights(start, heads, pre));
   return { weights, windows };
 }
 
@@ -288,14 +288,19 @@ export function sortItems(items) {
     || (b.star ?? -Infinity) - (a.star ?? -Infinity) || IDS.indexOf(a.id) - IDS.indexOf(b.id));
 }
 
-export function itemReadout({ weights, roots, losses, star, theta, config }) {
-  const totalLoss = losses.reduce((total, value) => total + value, 0);
+export function itemReadout({ weights, roots, losses, lossTotals = null, weightTotals = null, star, theta, config }) {
+  const totalLoss = lossTotals?.[0] ?? losses.reduce((total, value) => total + value, 0);
   if (!(totalLoss > 0) || !Number.isFinite(totalLoss)) throw new Error('Invalid expected score');
   const k = interpolate(theta, config.kn);
   const values = IDS.map((id, d) => {
     const w = weights[d];
     let effN = 0, lost = 0;
-    for (let i = 0; i < w.length; i++) { effN += w[i]; lost += losses[i] * w[i]; }
+    if (lossTotals) {
+      lost = lossTotals[d + 1];
+      effN = weightTotals?.[d] ?? w.reduce((sum, weight) => sum + weight, 0);
+    } else {
+      for (let i = 0; i < w.length; i++) { effN += w[i]; lost += losses[i] * w[i]; }
+    }
     const frac = effN / w.length;
     let value = null;
     if (effN > 0) {
