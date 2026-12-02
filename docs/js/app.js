@@ -255,6 +255,8 @@ function initFailed(message, retry = true) {
     state.current = null;
     if (!job.cancelled) state.jobs.unshift(job);
   }
+  for (const job of state.jobs.filter(job => job.it.marathon)) job.reject(new Error(message));
+  state.jobs = state.jobs.filter(job => !job.it.marathon);
   setStatus('error', message, null, retry);
   for (const item of state.items) {
     if (item.status === 'queued' || item.status === 'running') { item.status = 'queued'; renderItem(item); }
@@ -328,12 +330,12 @@ const cancelError = () => new DOMException('已取消计算', 'AbortError');
 const isVisible = it => !it.group || it.group.active === it;
 const selectionKey = it => settingKey(it.rate, activeOd());
 
-function enqueue(it, rate, kind) {
-  const key = settingKey(rate, activeOd());
+function enqueue(it, rate, kind, {mode = state.starModel, sub = state.experimental, od = activeOd()} = {}) {
+  const key = settingKey(rate, od);
   const have = resultFor(it, key);
-  if (have && !(kind === 'legacy' && have.legacyPending) && !scoreRequest(have, state.starModel, state.experimental)) return Promise.resolve(have);
+  if (have && !(kind === 'legacy' && have.legacyPending) && !scoreRequest(have, mode, sub)) return Promise.resolve(have);
   return new Promise((resolve, reject) => {
-    const job = { it, rate, od: activeOd(), key, kind, mode: state.starModel, sub: state.experimental, resolve, reject };
+    const job = { it, rate, od, key, kind, mode, sub, resolve, reject };
     const firstBackground = state.jobs.findIndex(x => x.kind !== 'display');
     if (kind === 'display' && firstBackground >= 0) state.jobs.splice(firstBackground, 0, job);
     else state.jobs.push(job);
@@ -837,13 +839,16 @@ function renderItem(it) {
   if (r) {
     if (state.ladder) append(createAccChart({ params: state.ladder, result: r, references: referencesFor(r).data, acc: it.ladderT ?? 96, onAcc(acc) { it.ladderT = acc; } }));
     else append(h('p', { class: 'muted', text: state.ladderPhase === 'loading' ? '正在加载准确率曲线…' : '准确率曲线数据暂不可用。' }));
-    const svg = buildSegmentsSvg(r.segments, r.hardest);
+    const inspectable = r.model === 'v4';
+    const svg = buildSegmentsSvg(r.segments, r.hardest, inspectable);
     if (svg) {
       const holder = h('div', { class: 'seg-svg' });
       holder.innerHTML = svg;
-      append(h('section', { class: 'seg' }, h('h3', { text: '10 秒分段难度' }), holder,
+      const section = h('section', { class: 'seg' }, h('h3', { text: '10 秒分段难度' }), holder,
         Number.isFinite(r.hardest?.star) ? h('p', { class: 'seg-hard', text: `最难的一段：${fmtTime(r.hardest.startS)}–${fmtTime(r.hardest.endS)}` }) : null,
-        h('p', { class: 'seg-cap muted', text: segmentCaption(r) })));
+        h('p', { class: 'seg-cap muted', text: segmentCaption(r) }));
+      append(section);
+      if (inspectable) wireInspection(section, holder, it, r);
     }
     append(danReferencePanel(r));
     if (state.experimental) append(subPanel(r));
@@ -855,6 +860,62 @@ function button(text, action, cls = '') {
   const element = h('button', { type: 'button', class: 'btn small ' + cls, text });
   element.addEventListener('click', action);
   return element;
+}
+
+function wireInspection(section, plot, it, result) {
+  const host = h('div', { class: 'inspect-container' });
+  async function open(selection) {
+    it.inspection = selection;
+    try {
+      const {inspectSelection} = await import('./workbench-ui.js');
+      if (host.isConnected && it.inspection === selection)
+        await inspectSelection(host, it, result, selection);
+    } catch (error) { host.textContent = '读谱失败：' + error.message; }
+  }
+  const pick = event => {
+    const point = event.target.closest('.inspect-point');
+    if (!point || (event.type === 'keydown' && !['Enter', ' '].includes(event.key))) return;
+    event.preventDefault();
+    open({chartTime: Number(point.dataset.startS) * it.rate});
+  };
+  plot.addEventListener('click', pick);
+  plot.addEventListener('keydown', pick);
+  section.append(button('直视最难 10 秒', () => open({hardest: true}), 'inspect-hardest'), host);
+  if (it.inspection) open(it.inspection);
+}
+
+function setupWorkbenches(resetDrop) {
+  const single = $('#single-workbench'), root = $('#marathon-workbench');
+  const singleButton = $('#mode-single'), danButton = $('#mode-marathon');
+  let workbench;
+  async function select(dan) {
+    resetDrop();
+    single.hidden = dan;
+    root.hidden = !dan;
+    singleButton.setAttribute('aria-pressed', String(!dan));
+    danButton.setAttribute('aria-pressed', String(dan));
+    if (!dan) return;
+    try {
+      workbench ??= import('./workbench-ui.js').then(module => module.startMarathon(root, {
+        enqueue, cancelJobs, cardView, ensureReady() {
+          if (state.phase === 'error') throw new Error(state.initError);
+        },
+      }));
+      await workbench;
+    } catch (error) { workbench = null; root.textContent = '工作台加载失败：' + error.message; }
+  }
+  singleButton.addEventListener('click', () => select(false));
+  danButton.addEventListener('click', () => select(true));
+  window.addEventListener('dragover', event => {
+    if (!root.hidden && event.dataTransfer?.types.includes('Files')) event.preventDefault();
+  });
+  window.addEventListener('drop', async event => {
+    if (root.hidden || !event.dataTransfer?.files.length) return;
+    event.preventDefault();
+    const files = Array.from(event.dataTransfer.files);
+    const api = await workbench;
+    await api?.importFiles(files);
+  });
 }
 
 // 米 / 面段位：紧跟在谱名下面，和主读数并排
@@ -1061,8 +1122,9 @@ function setupUi() {
 
   $('#retry-load').addEventListener('click', retryLoad);
   const overlay = $('#drop-overlay');
-  const isFiles = e => Array.from(e.dataTransfer?.types || []).includes('Files');
+  const isFiles = e => !$('#single-workbench').hidden && Array.from(e.dataTransfer?.types || []).includes('Files');
   let depth = 0;
+  setupWorkbenches(() => { depth = 0; overlay.hidden = true; });
   window.addEventListener('dragenter', e => {
     if (!isFiles(e)) return;
     e.preventDefault();
@@ -1079,6 +1141,7 @@ function setupUi() {
     e.preventDefault();
   });
   window.addEventListener('drop', async e => {
+    if ($('#single-workbench').hidden) return;
     if (!depth && !isFiles(e) && !e.dataTransfer?.files?.length) return;
     e.preventDefault();
     depth = 0;
@@ -1133,7 +1196,7 @@ function setupUi() {
       dismissCurve(it);
       if (it.group) stopPack(it.group);
     }
-    cancelJobs(() => true);
+    cancelJobs(job => !job.it.marathon);
     state.items.length = 0;
     resultsEl().replaceChildren();
     $('#results-sec').hidden = true;

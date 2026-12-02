@@ -368,7 +368,7 @@ export function buildCopyText(result, header, fileName, ver, references, ladderL
  * 分段曲线（手写 SVG 字符串，只含数字和固定文字）。segments 为空返回 ''。
  * 物件很少的段（sparse）画成空心点并断开折线。
  */
-export function buildSegmentsSvg(segments, hardest) {
+export function buildSegmentsSvg(segments, hardest, interactive = false) {
   if (!Array.isArray(segments) || segments.length < 1) return '';
   const W = 320, H = 96, L = 30, R = 8, T = 8, B = 18;
   const end = Math.max(...segments.map((s) => s.endS), 1);
@@ -381,7 +381,7 @@ export function buildSegmentsSvg(segments, hardest) {
   const X = (t) => L + (t / end) * (W - L - R);
   const Y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
   const f = (v) => v.toFixed(1);
-  let svg = `<svg class="spark" viewBox="0 0 ${W} ${H}" role="img" aria-label="分段星数曲线" preserveAspectRatio="xMidYMid meet">`;
+  let svg = `<svg class="spark" viewBox="0 0 ${W} ${H}" role="${interactive ? 'group' : 'img'}" aria-label="分段星数曲线" preserveAspectRatio="xMidYMid meet">`;
   if (hardest && Number.isFinite(hardest.startS) && Number.isFinite(hardest.endS)) {
     const x0 = X(hardest.startS), x1 = Math.max(X(hardest.endS), x0 + 2);
     svg += `<rect class="hl" x="${f(x0)}" y="${T}" width="${f(x1 - x0)}" height="${H - T - B}"/>`;
@@ -418,7 +418,10 @@ export function buildSegmentsSvg(segments, hardest) {
     const bw = tw + 8, bh = 13;
     const bx = Math.min(Math.max(p.x - bw / 2, L), W - R - bw);
     const by = p.y - bh - 5 >= 0 ? p.y - bh - 5 : p.y + 5;
-    svg += `<g class="col"><rect class="hit" x="${f(x0)}" y="${top}" width="${f(Math.max(x1 - x0, 1))}" height="${bot - top}"/>`
+    const group = interactive
+      ? `class="col inspect-point" role="button" tabindex="0" data-start-s="${Number(p.s.startS)}" data-hardest="${p.s.startS === hardest?.startS}" aria-label="直视 ${tip}"`
+      : 'class="col"';
+    svg += `<g ${group}><rect class="hit" x="${f(x0)}" y="${top}" width="${f(Math.max(x1 - x0, 1))}" height="${bot - top}"/>`
       + `<g class="tip"><line class="guide" x1="${f(p.x)}" y1="${top}" x2="${f(p.x)}" y2="${bot}"/>`
       + `<circle class="pt-on" cx="${f(p.x)}" cy="${f(p.y)}" r="3"/>`
       + `<rect class="tip-bg" x="${f(bx)}" y="${f(by)}" width="${f(bw)}" height="${bh}" rx="3"/>`

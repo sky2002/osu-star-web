@@ -24,6 +24,12 @@
     <button type="button" id="retry-load" class="btn small" hidden>重试加载</button>
   </div>
 
+  <div class="mods" role="group" aria-label="分析方式">
+    <button type="button" class="mod" id="mode-single" aria-pressed="true">单谱分析</button>
+    <button type="button" class="mod" id="mode-marathon" aria-pressed="false">整套段位联排</button>
+  </div>
+  <section id="marathon-workbench" aria-label="整套段位联排" hidden></section>
+  <div id="single-workbench">
   <div id="drop" class="drop">
     <input id="file-input" type="file" accept=".osu,.osz" multiple hidden>
     <div class="drop-copy">
@@ -87,6 +93,7 @@
     <div id="results"></div>
   </section>
 
+  </div>
   <section class="help" aria-label="说明">
     <h2>说明</h2>
     <details>

@@ -200,7 +200,11 @@ function localWinner(mass, heads, tails, lnHeads, mode) {
 }
 
 export function analyze(input, rate=1, model=null, mode="chart_gate") {
-  const notes=canonical(input,rate), n=notes.length;
+  return describe(canonical(input,rate), model, mode);
+}
+
+function describe(notes, model, mode, visit) {
+  const n=notes.length;
   const rows=[], times=[], masks=[], lanes=[[],[],[],[]];
   for (let i=0;i<n;i++) {
     const [t,c]=notes[i];
@@ -230,7 +234,7 @@ export function analyze(input, rate=1, model=null, mode="chart_gate") {
   }
   const duration=notes.reduce((d,[t,c,e])=>Math.max(d,e),0);
   const bins=n ? Math.ceil(duration/1000)+1 : 0, width=CHANNELS.length;
-  const masses=Array.from({length:bins},()=>zeros(width));
+  const masses=visit ? null : Array.from({length:bins},()=>zeros(width));
   const heads=zeros(bins), actions=zeros(bins), lnEvents=zeros(bins);
   const lnHeads=zeros(bins), tails=zeros(bins);
   function count(k,weight,head,held) {
@@ -259,6 +263,10 @@ export function analyze(input, rate=1, model=null, mode="chart_gate") {
       rolls[r]*pure,1-(1-inverse[i])*(1-full[i]),1-(1-lock[i])*(1-shield[i]),release,
       flow*(size===1 && psize===1),flow*(size>1 || psize>1),h*ramp(nearby,8,14)*(size===1?.5:1),irregular[r]*pure,
     ];
+    if (visit) {
+      visit(i, values, masks[r], r ? gaps[r] : null);
+      continue;
+    }
     for (let j=0;j<width;j++) sums[j]+=values[j];
     for(let j=0;j<width;j++)if(values[j]&&j!==11){
       masses[a][j]+=(1-f)*values[j];
@@ -269,6 +277,7 @@ export function analyze(input, rate=1, model=null, mode="chart_gate") {
       if(g&&b+1<bins)masses[b+1][11]+=g*release;
     }
   }
+  if (visit) return;
   const features=Object.fromEntries(CHANNELS.map((k,j)=>[k,sums[j]/Math.max(n,1)]));
   const timeline=[], activeLabels=[], mixtures=[];
   const chartHoldShare=sum(held)/Math.max(1,n);
@@ -324,3 +333,57 @@ export function analyze(input, rate=1, model=null, mode="chart_gate") {
 }
 
 export {holdContext, ramp, runs};
+
+/** Source [onset ms, physical lane, release ms]. The window uses playback ms. */
+export function extractNotePatterns(physicalEvents, rate, windowStartMs, windowEndMs) {
+  if (!Number.isFinite(rate) || rate <= 0 || !Number.isFinite(windowStartMs) ||
+      !Number.isFinite(windowEndMs) || windowEndMs < windowStartMs) {
+    throw new RangeError('无效的倍速或时间范围');
+  }
+  if (!physicalEvents.length) return [];
+  let first = Infinity, last = -Infinity;
+  for (const [start, col, end] of physicalEvents) {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start ||
+        !Number.isInteger(col) || col < 0 || col > 3) throw new RangeError('无效的音符');
+    first = Math.min(first, start);
+    last = Math.max(last, end);
+  }
+  // The segment reader rounds playback milliseconds to six decimal places.
+  // Its right edge is open, except for the last segment of the chart.
+  const tick = ms => Math.round(ms * 1e6);
+  const left = tick(windowStartMs), right = tick(windowEndMs), closed = tick(last / rate) <= right;
+  const relative = ms => Math.floor((ms - first) * 1e6 + .5) / 1e6 / rate;
+  const notes = physicalEvents.map(([start,col,end], id) => [relative(start),col,relative(end),id]).sort(compare);
+  const previous = [null,null,null,null], result = [];
+  // Rhythm irregularity is a modifier. Ties prefer a specific fingering to general flow.
+  const priority = [6,9,10,14,0,5,4,3,7,2,1,8,12,13,11];
+  const groups = ['chord','anchor','anchor','chord','chord','chord','vibro','anchor',
+    'stream','hold','hold','release','stream','chordstream','hold'];
+  describe(notes, null, null, (i, values, mask, rowIoiMs) => {
+    const [,col,,sourceIndex] = notes[i];
+    const [start,,end] = physicalEvents[sourceIndex];
+    const startMs = start / rate, endMs = end > start ? end / rate : null;
+    const prior = previous[col];
+    previous[col] = startMs;
+    const onset = tick(startMs);
+    if (tick(endMs ?? startMs) < left || onset > right || (!closed && onset === right)) return;
+    let crossIoiMs = null;
+    if (mask & ~(1 << col)) crossIoiMs = 0;
+    else for (let c = 0; c < 4; c++) {
+      if (c !== col && previous[c] !== null) {
+        const gap = startMs - previous[c];
+        if (crossIoiMs === null || gap < crossIoiMs) crossIoiMs = gap;
+      }
+    }
+    let winner = -1;
+    for (const channel of priority) {
+      if (values[channel] > (winner < 0 ? 0 : values[winner])) winner = channel;
+    }
+    const ioiMs = prior === null ? null : startMs - prior;
+    result.push({ sourceIndex, col, startMs, endMs, ioiMs, crossIoiMs, rowIoiMs,
+      bpm: ioiMs > 0 ? 15000 / ioiMs : null, crossBpm: crossIoiMs > 0 ? 15000 / crossIoiMs : null,
+      primaryChannel: winner < 0 ? null : CHANNELS[winner], group: groups[winner] ?? 'release',
+      channels: Object.fromEntries(CHANNELS.map((name, j) => [name, values[j]])) });
+  });
+  return result;
+}
