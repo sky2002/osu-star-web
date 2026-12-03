@@ -1,0 +1,118 @@
+// Synthetic fixtures exercise native lazer metadata and the common ScoreV1 model.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {readFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {runInThisContext} from 'node:vm';
+
+for (const name of ['scores-db.js','lzma.js','osr-parser.js','mechanics-engine.js']) {
+  const url=new URL(`../docs/tizhi/js/${name}`,import.meta.url);
+  runInThisContext(readFileSync(url,'utf8'),{filename:url.pathname});
+}
+const TZ=globalThis.TZ, MD5='a'.repeat(32), HASH='b'.repeat(32), AT=Date.UTC(2026,0,1);
+const NATIVE={n300:11,n100:3,n50:2,ngeki:7,nkatu:5,nmiss:1};
+const ORDER=['n300','n100','n50','ngeki','nkatu','nmiss'];
+const FRAMES=[{time:0,keys:0},{time:1010,keys:1},{time:1020,keys:0},{time:1500,keys:2},{time:1510,keys:0}];
+function i32(n){const b=Buffer.alloc(4);b.writeInt32LE(n);return b;}
+function u16(n){const b=Buffer.alloc(2);b.writeUInt16LE(n);return b;}
+function i64(n){const b=Buffer.alloc(8);b.writeBigInt64LE(n);return b;}
+function string(s){const b=Buffer.from(s),p=[];let n=b.length;do{p.push((n&127)|(n>127?128:0));n=Math.floor(n/128);}while(n);return Buffer.concat([Buffer.from([11,...p]),b]);}
+function header({version=20200101,mods=0,player='x'}={}){
+  return Buffer.concat([Buffer.from([3]),i32(version),string(MD5),string(player),string(HASH),
+    ...ORDER.map(k=>u16(NATIVE[k])),i32(654321),u16(17),Buffer.from([1]),i32(mods),Buffer.from([0]),
+    i64(621355968000000000n+BigInt(AT)*10000n)]);
+}
+const cache=new Map();
+function lzma(s){if(!cache.has(s))cache.set(s,execFileSync('python',['-I','-c',
+  'import lzma,sys;sys.stdout.buffer.write(lzma.compress(sys.stdin.buffer.read(),format=lzma.FORMAT_ALONE))'],
+  {input:Buffer.from(s),timeout:10000}));return cache.get(s);}
+function info(mods=[{acronym:'DC',settings:{speed_change:.8}}]){return {mods,
+  statistics:{great:11,ok:3,meh:2,perfect:7,good:5,miss:1},maximum_statistics:{perfect:29}};}
+function osr({version=30000019,mods=256,scoreInfo=info(),tail,tailLength}={}){
+  const frames=lzma('0|0|0|0,1010|1|0|0,10|0|0|0,480|2|0|0,10|0|0|0,-12345|0|0|123,');
+  const parts=[header({version,mods}),i32(frames.length),frames,i64(4294967299n)];
+  if(version>=30000000){const t=tail??lzma(JSON.stringify(scoreInfo));parts.push(i32(tailLength??t.length),t);}
+  return Buffer.concat(parts);
+}
+
+test('lazer versions preserve native metadata and decode actual speed and mirror',()=>{
+  const scoreInfo=info([{acronym:'DC',settings:{speed_change:.8}},{acronym:'MR'},
+    {acronym:'AC',settings:{restart:true,minimum_accuracy:.95,accuracy_judge_mode:0}}]);
+  for(const version of [30000016,30000017,30000018,30000019]){
+    const r=TZ.parseReplay(osr({version,scoreInfo}));
+    assert.equal(r.source,'lazer');assert.equal(r.version,version);assert.equal(r.rate,.8);
+    assert.equal(r.mirror,true);assert.equal(r.at,AT);assert.deepEqual(r.counts,NATIVE);
+    assert.deepEqual(r.scoreInfo,scoreInfo);assert.deepEqual(r.frames.map(({time,keys})=>({time,keys})),FRAMES);
+  }
+  for(const acronym of ['NM','NF','HD','FI','SD','PF','MR','4K','AC','CL']){
+    const r=TZ.parseReplay(osr({mods:0,scoreInfo:info([{acronym}])}));
+    assert.equal(r.rate,1);assert.equal(r.mirror,acronym==='MR');
+  }
+  for(const acronym of ['DT','NC','HT']){
+    const rate=acronym==='HT'?.8:1.2;
+    assert.equal(TZ.parseReplay(osr({scoreInfo:info([{acronym,settings:{speed_change:rate}}])})).rate,rate);
+  }
+  // Kills fixed legacy speed, lost native counts, ignored mirror and forged version.
+});
+
+test('bad lazer tails, invalid speeds and unsupported mods fail visibly',()=>{
+  const tail=lzma(JSON.stringify(info()));
+  for(const tailLength of [-1,0,tail.length-1,tail.length+1,2147483647])
+    assert.throws(()=>TZ.parseReplay(osr({tail,tailLength})));
+  for(const bad of [Buffer.from([1,2,3]),lzma('{"mods":')])assert.throws(()=>TZ.parseReplay(osr({tail:bad})));
+  for(const speed_change of [0,-.8,null,'0.8'])for(const acronym of ['DC','DT'])
+    assert.throws(()=>TZ.parseReplay(osr({scoreInfo:info([{acronym,settings:{speed_change}}])})),`${acronym}: ${speed_change}`);
+  for(const acronym of ['RD','HO','CS','AS','ZZ'])assert.throws(
+    ()=>TZ.parseReplay(osr({mods:0,scoreInfo:info([{acronym}])})),new RegExp(acronym));
+  // Kills swallowed extension errors, defaulted invalid speeds and unknown-mod acceptance.
+});
+
+test('common rejudgement uses actual rate and mirror without changing native counts',()=>{
+  const map={md5:MD5,mode:3,keys:4,od:5,notes:[{time:1000,end:1000,lane:0},{time:1500,end:1500,lane:1}]};
+  for(const [rate,delay,mirror,expected] of [[.8,10,false,[2,0,0,0,0,0]],[.8,10,true,[2,0,0,0,0,0]],
+    [.8,12,false,[2,0,0,0,0,0]],[.8,13,false,[1,1,0,0,0,0]],[1.2,20,false,[1,1,0,0,0,0]]]){
+    const mods=[{acronym:rate<1?'DC':'DT',settings:{speed_change:rate}}];if(mirror)mods.push({acronym:'MR'});
+    const replay={source:'lazer',version:30000019,mods:rate<1?256:64,rate,mirror,scoreInfo:info(mods),counts:{...NATIVE},
+      frames:[{time:0,keys:0},{time:1000+delay,keys:mirror?8:1},{time:1010+delay,keys:0},{time:1500,keys:mirror?4:2},{time:1510,keys:0}]};
+    const r=TZ.rejudge(replay,map);assert.deepEqual(r.counts,expected);assert.equal(r.rate,rate);
+    assert.ok(Math.abs(r.states[0].headError-delay/rate)<1e-5);assert.equal(r.states[1].headError,0);
+    assert.deepEqual(r.states.map(s=>s.column),mirror?[3,2]:[0,1]);assert.deepEqual(replay.counts,NATIVE);
+  }
+  const r=TZ.rejudge({version:20200101,mods:0,counts:NATIVE,frames:FRAMES},map);
+  assert.deepEqual(r.counts,[2,0,0,0,0,0]);assert.deepEqual(r.states.map(s=>s.headError),[10,0]);
+  // Kills fixed HT/DT windows, missing error scaling, ignored mirror and native-count mutation.
+});
+
+test('custom-rate local chart matches common counts and rejects raw native-only scores',()=>{
+  const counts={n300:0,n100:0,n50:0,ngeki:0,nkatu:0,nmiss:3};
+  const row={mode:3,version:30000019,md5:MD5,player:'x',replayHash:HASH,at:AT,mods:256,
+    score:1000,combo:0,perfect:false,counts,source:'lazer',scoreInfo:info()};
+  const parsed=TZ.parseCardScores({schema_version:1,scores:[row]});assert.equal(parsed.scores.length,1);
+  assert.equal(parsed.scores[0].rate,.8);assert.deepEqual(parsed.scores[0].counts,counts);
+  assert.throws(()=>TZ.parseCardScores({schema_version:2,scores:[row]}));
+  const bad=TZ.parseCardScores({schema_version:1,scores:[{...row,md5:'bad'}]});
+  assert.deepEqual(bad.scores,[]);assert.ok(bad.warnings.length>0);
+  const chart={md5:MD5,keys:4,n_obj:2,n_ln:0,star:6,dt:7,ratings:{'0.8':5.25},is_sv:false,is_sb:false};
+  const missing=TZ.matchScores(parsed.scores,[chart],AT+1);assert.deepEqual(missing.plays,[]);assert.ok(missing.warnings.length>0);
+  const commonCounts={n300:0,n100:0,n50:0,ngeki:1,nkatu:1,nmiss:0};
+  const s={...parsed.scores[0],commonCounts};const matched=TZ.matchScores([s],[chart],AT+1);
+  assert.equal(matched.plays.length,1);assert.equal(matched.plays[0].rate,.8);assert.equal(matched.plays[0].star,5.25);
+  assert.ok(Math.abs(matched.plays[0].acc-250/3)<1e-10);assert.deepEqual(s.counts,counts);
+  // Kills native/common conflation, forced ranked-only lookup and ignored custom-rate rating.
+});
+
+test('stable headers, accuracy and historical trailer widths retain their behavior',()=>{
+  const versions=[20200101,20100101,20130101], widths=[8,0,4];
+  const records=versions.map((version,i)=>Buffer.concat([header({version,mods:i===2?64:0,player:`stable-${i}`}),i32(-1),Buffer.alloc(widths[i])]));
+  const parsed=TZ.parseScores(Buffer.concat([i32(20250101),i32(1),string(MD5),i32(3),...records]));
+  assert.deepEqual(parsed.warnings,[]);assert.equal(parsed.scores.length,3);
+  for(const [i,s]of parsed.scores.entries()){
+    assert.equal(s.version,versions[i]);assert.deepEqual(s.counts,NATIVE);assert.equal(s.total,29);assert.equal(s.acc,6800/87);
+    assert.equal(s.at,AT);assert.equal(s.score,654321);assert.equal(s.combo,17);
+  }
+  const chart={md5:MD5,keys:4,n_obj:29,n_ln:0,star:6,dt:7,is_sv:false,is_sb:false};
+  const matched=TZ.matchScores(parsed.scores,[chart],AT+1);assert.deepEqual(matched.plays.map(p=>p.rate),[1,1,1.5]);
+  const r=TZ.parseReplay(osr({version:20200101,mods:64}));assert.equal(r.source,'stable');assert.equal(r.rate,1.5);
+  assert.deepEqual(r.counts,NATIVE);
+  // Kills 200-to-300 weight changes, forced 64-bit historical trailers and stable regressions.
+});

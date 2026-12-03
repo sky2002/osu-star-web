@@ -254,7 +254,7 @@ export class V4 {
   }
 
   checkSupport(result, range, options, notes) {
-    return supportValues(result, range, mode => this.run(notes, options, mode));
+    return supportValues(result, range, mode => this.run(notes, {...options,backend:'wasm'}, mode));
   }
 
   static async create(assets) {
@@ -283,20 +283,21 @@ export class V4 {
   }
 
   async run(notes, { od, rate = 1, hit = '', odOverride = null, flags = {}, pool = null,
-    onProgress = null, debug = false, tokens = null, isCancelled = null } = {}, supportOnly = null) {
+    onProgress = null, debug = false, tokens = null, isCancelled = null, backend = backendMode() } = {}, supportOnly = null) {
     const config = this.config;
     const t0 = performance.now();
     const actions = v4Actions(notes, rate, tokens);
     if (!actions.nNotes) throw new Error('谱面没有物件。');
     const { nActions, nNotes, lnH, heads, D } = actions;
-    if (!supportOnly && !debug && this.actions.layout && this.session?.core) {
-      const value = await this.route.attempt(backendMode(), nActions, async (device, program) => {
+    const totalOnly=supportOnly==='star';
+    if ((!supportOnly || totalOnly) && !debug && this.actions.layout && this.session?.core) {
+      const value = await this.route.attempt(backend, nActions, async (device, program) => {
         const parts = await program.first.run(actions, isCancelled);
         try {
           await device.queue.onSubmittedWorkDone();
           const elapsed = performance.now() - t0;
           onProgress?.(60);
-          const options = {notes, od, rate, hit, flags, odOverride, onProgress, isCancelled};
+          const options = {notes, od, rate, hit, flags, odOverride, onProgress, isCancelled, totalOnly};
           const result = await program.runStageB(device, actions, parts, config, program.first, options, solveGridRoot);
           if (!Number.isFinite(result.star) || !Number.isFinite(result.theta)) throw new Error('读数异常');
           return {...result, backend: 'webgpu', ms: {...result.ms, a: elapsed}};

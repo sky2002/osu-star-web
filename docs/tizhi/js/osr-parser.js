@@ -64,18 +64,32 @@
     frames[0].keys=0;
     return frames;
   }
-  function parseReplay(input) {
+  function parseReplay(input,{lazy=false}={}) {
     const r=new Reader(input), s=readScoreHeader(r);
     if (s.mode!==3 || !md5Pattern.test(s.md5) || !s.player.trim()) throw Error("回放缺少有效的 mania 谱面或玩家信息。");
-    if (s.version<20070101 || s.version>=30000000) throw Error("深度分析需要稳定版回放。");
-    const info=TZ.modInfo(s.mods);
-    if (!info.allowed) throw Error("这个回放的模组组合不支持深度分析。");
+    if (s.version<20070101 || s.version>30000019) throw Error("回放版本尚未支持。");
+    const source=s.version>=30000000 ? "lazer" : "stable";
     const length=r.i32();
     if (length<=0 || length>32*MB) throw Error("回放的压缩数据为空或过大。");
     const payload=r.slice(length);
-    readTrailer(r,s.version,s.mods);
+    let scoreInfo=null;
+    if (source==="lazer") {
+      r.i64();
+      const size=r.i32();
+      if (size<=0 || size>4*MB) throw Error("lazer 扩展长度无效。");
+      try { scoreInfo=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(TZ.decodeLzma(r.slice(size)))); }
+      catch (error) { throw Error("lazer 扩展数据无效："+error.message); }
+    } else readTrailer(r,s.version,s.mods);
     if (r.pos!==r.bytes.length) throw Error("回放含有未识别的扩展数据。");
-    return {...s,rate:info.rate,mirror:info.mirror,frames:parseFrames(TZ.decodeLzma(payload))};
+    const info=source==="lazer" ? TZ.lazerConditions(scoreInfo) : TZ.modInfo(s.mods);
+    if (!info.allowed) throw Error("这个回放的模组组合不支持深度分析。");
+    const replay={...s,source,scoreInfo,rate:info.rate,mirror:info.mirror};
+    if (lazy) {
+      let frames;
+      Object.defineProperty(replay,"frames",{get(){return frames ||= parseFrames(TZ.decodeLzma(payload));},configurable:true});
+      replay.releaseFrames=()=>{frames=null;};
+    } else replay.frames=parseFrames(TZ.decodeLzma(payload));
+    return replay;
   }
   function for4K() { const err=Error("此谱面没有声明为 mania 四轨。"); err.code="non4k"; return err; }
   function scrollDeviation(notes,reds,greens) {
@@ -155,7 +169,7 @@
     }
     const od=fields.OverallDifficulty?.trim() ? Number(fields.OverallDifficulty) : NaN;
     const svFrac=scrollDeviation(notes,reds,greens);
-    return {md5:md5(bytes),mode:3,keys:4,od:Number.isFinite(od)?od:5,notes:kept,
+    return {md5:md5(bytes),bytes:bytes.slice(),mode:3,keys:4,od:Number.isFinite(od)?od:5,notes:kept,
       is_sv:svFrac!==null && svFrac>.10,is_sb:embeddedStoryboard,
       title:fields.TitleUnicode || fields.Title || "", difficulty:fields.Version || "",
       set:Number(fields.BeatmapSetID)||null,id:Number(fields.BeatmapID)||null,

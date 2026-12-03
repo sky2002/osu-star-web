@@ -1,4 +1,4 @@
-/* Offline stable mania judgement and player-local timing statistics. */
+/* Offline ScoreV1 frame rejudgement and player-local timing statistics. */
 (() => {
   'use strict';
   const TZ = globalThis.TZ ||= {};
@@ -22,12 +22,12 @@
     }
     return lo;
   }
-  function windowsFor(od, mods) {
+  function windowsFor(od, mods, rate) {
     if (!Number.isFinite(od) || od < 0 || od > 10) throw Error('谱面的 OD 无效。');
     if (mods & ~ALLOWED || ((mods & 576) && (mods & 256))) {
       throw Error('此模组组合无法进行机械分析。');
     }
-    const f = Math.fround, rate = mods & 64 ? 1.5 : mods & 256 ? 0.75 : 1;
+    const f = Math.fround;
     const d = f(3 * f(10 - f(od)));
     return [16, ...[34,67,97,121,158].map(v => f(v+d))].map(v => Math.trunc(v*rate));
   }
@@ -60,11 +60,12 @@
     if (s.grade === 5 || s.broken || t < s.end-w[4]) s.grey = true;
   }
   function rejudge(replay,map) {
-    if (map.mode !== 3 || map.keys !== 4 || replay.version >= 30000000) throw Error('需要 stable 4K 回放。');
-    // The diagnostic always rejudges the physical frames under ScoreV1.
-    // NC aliases DT even in older exports that omitted the redundant DT bit.
-    const inputMods=replay.mods || 0;
-    const mods=(inputMods & ~V2) | (inputMods & 512 ? 64 : 0), w=windowsFor(map.od,mods);
+    if (map.mode !== 3 || map.keys !== 4) throw Error('需要原生 4K 谱面。');
+    // All clients are compared under the same ScoreV1 frame rejudgement.
+    const condition=TZ.scoreConditions(replay), rate=condition.rate;
+    if (!condition.allowed || !Number.isFinite(rate) || rate<.5 || rate>2) throw Error('回放条件无法统一重判。');
+    const inputMods=replay.source==='lazer' ? (condition.mirror ? MIRROR : 0) : replay.mods || 0;
+    const mods=(inputMods & ~V2) | (inputMods & 512 ? 64 : 0), w=windowsFor(map.od,mods,rate);
     const frames = replay.frames, notes = map.notes;
     if (!frames?.length || !notes?.length) throw Error('谱面或回放为空。');
     const states = notes.map((n,index) => {
@@ -85,7 +86,7 @@
       minTime=Math.min(minTime,frame.time); maxTime=Math.max(maxTime,frame.time);
     });
     for (const s of states) maxTime = Math.max(maxTime,s.end);
-    const last=maxTime+1000, rate = mods & 64 ? 1.5 : mods & 256 ? 0.75 : 1;
+    const last=maxTime+1000;
     if (start === null || last-minTime > 21600000) throw Error('回放时钟范围无效。');
     const active=[], counts=Array(6).fill(0), events=[];
     let cursor=0, previous=0, high=-Infinity;
@@ -145,7 +146,16 @@
             u=Math.max(u,states[cursor].start-w[5]);
             if (u>=t) break;
           }
-          update(u++,previous,false,synthetic);
+          update(u,previous,false,synthetic);
+          let next=t;
+          if (cursor<states.length) next=Math.min(next,states[cursor].start-w[5]);
+          for (const s of active) {
+            // Conditions can change only at these integer-clock boundaries while keys stay held.
+            const boundaries=[s.start-w[5],s.start,s.start+w[4],s.start+w[4]+1,
+              s.end-w[4],s.end+w[3],s.end+w[4]];
+            for (const boundary of boundaries) if (boundary>u) next=Math.min(next,boundary);
+          }
+          u=Math.max(u+1,Math.ceil(next));
         }
       }
       update(t,mask,!synthetic && i>firstFrame && frames[i].observable!==false,synthetic);
@@ -465,6 +475,17 @@
     result.ok=!result.reason;
     return result;
   }
+  const replayStats=new WeakMap();
+  function analyseReplay(replay,map) {
+    const cached=replayStats.get(replay);
+    if (cached?.map===map) return cached.result;
+    try {
+      const judged=rejudge(replay,map);
+      const result={counts:judged.counts,stats:playStats(judged)};
+      replayStats.set(replay,{map,result});
+      return result;
+    } finally { replay.releaseFrames?.(); }
+  }
   async function mechanics(replays,maps,selectedPlayers) {
     const selected=selectedPlayers==null ? null : new Set(selectedPlayers);
     const plays=[], reasons={};
@@ -475,10 +496,10 @@
       if (!map) {missingMaps++;continue;}
       try {
         if (map.is_sv || map.is_sb) throw Error('已跳过变速谱或含故事板的谱面。');
-        const r=rejudge(replay,map), stats=playStats(r);
+        const {stats}=analyseReplay(replay,map);
         const family=chartFamily(map);
         const order=JSON.stringify([replay.player,replay.md5,replay.at,replay.replayHash,replay.mods,replay.score,replay.combo]);
-        plays.push({...stats,player:replay.player,family,familyBucket:map.familyBucket,order,frames:replay.frames});
+        plays.push({...stats,player:replay.player,family,familyBucket:map.familyBucket,order,replay});
       } catch (e) {
         skipped++; reasons[e.message]=(reasons[e.message]||0)+1;
       }
@@ -496,13 +517,16 @@
   // or identical replay hashes and timestamps. Inspect frames only on ties.
   function comparePlays(a,b) {
     if (a.order!==b.order) return a.order<b.order ? -1 : 1;
-    if (a.frames.length!==b.frames.length) return a.frames.length-b.frames.length;
-    for (let i=0;i<a.frames.length;i++) {
-      const x=a.frames[i], y=b.frames[i];
-      const delta=x.time-y.time || x.keys-y.keys || Number(x.observable!==false)-Number(y.observable!==false);
-      if (delta) return delta;
-    }
-    return 0;
+    const xFrames=a.replay.frames,yFrames=b.replay.frames;
+    try {
+      if (xFrames.length!==yFrames.length) return xFrames.length-yFrames.length;
+      for (let i=0;i<xFrames.length;i++) {
+        const x=xFrames[i], y=yFrames[i];
+        const delta=x.time-y.time || x.keys-y.keys || Number(x.observable!==false)-Number(y.observable!==false);
+        if (delta) return delta;
+      }
+      return 0;
+    } finally { a.replay.releaseFrames?.(); b.replay.releaseFrames?.(); }
   }
   function chartFamily(map) {
     const family=String(map.family ?? '').trim();
@@ -511,5 +535,5 @@
     if (family && family!==map.md5 && family!=='s'+map.set) return family;
     return Number(map.set)>0 ? 'set:'+map.set : 'md5:'+map.md5;
   }
-  Object.assign(TZ,{mechanics,rejudge});
+  Object.assign(TZ,{mechanics,rejudge,analyseReplay});
 })();

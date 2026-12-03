@@ -301,17 +301,18 @@ function batched(evaluate) {
 }
 
 export async function runStageB(device, actions, parts, config, session, options, solveGridRoot) {
-  const { notes, od, rate = 1, hit = '', flags = {}, odOverride = null, isCancelled, onProgress } = options;
+  const { notes:inputNotes, totalOnly=false, od, rate = 1, hit = '', flags = {}, odOverride = null, isCancelled, onProgress } = options;
+  const notes=totalOnly ? null : inputNotes;
   const started = performance.now();
   const r = resources(device);
   try {
     const pipes = await getPipelines(device);
     await checkpoint(isCancelled);
-    const withItems = !flags.sv;
+    const withItems = !totalOnly && !flags.sv;
     const n = actions.nNotes;
     const staminaWeights = withItems ? new Float64Array(n) : null;
     const stamina = withItems ? await staminaMask(device, r, pipes, actions, parts, isCancelled, notes && staminaWeights) : null;
-    const { weights, windows } = itemInputs(actions, null, withItems, staminaWeights);
+    const { weights, windows } = totalOnly ? {weights:null,windows:[]} : itemInputs(actions, null, withItems, staminaWeights);
     const levels = usefulLevels(config.grid, config.top);
     const shards = prepareShards(device, r, actions, parts, ruleTable(od, rate, hit), weights, stamina, levels.length);
     const scopes = makeScopes(actions.nNotes, windows, weights, stamina);
@@ -383,6 +384,7 @@ export async function runStageB(device, actions, parts, config, session, options
     const mean = H.reduce((a, b) => a + b, 0) / H.length;
     const star = config.sc[0] + config.sc[1] * mean;
     if (!Number.isFinite(theta) || !Number.isFinite(star)) throw new Error('读数异常');
+    if (totalOnly) return {star,theta,flag,ms:{a:0,b:finish-started,c:performance.now()-finish}};
     const items = withItems ? itemReadout({ weights, roots: itemRoots, lossTotals,
       weightTotals: scopes.items.map(s => s.total), star, theta, config })
       : { items: null, stamina: null };

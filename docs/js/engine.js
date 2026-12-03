@@ -251,14 +251,14 @@ export class Engine {
       cnn, v3, ...(withV4 ? { v4 } : {}) };
   }
 
-  async v4Only(bytes, { oszHasOsb = false, onProgress = null, rate = 1, hit = '', odOverride = null, isCancelled = null } = {}) {
+  async v4Only(bytes, { oszHasOsb = false, onProgress = null, rate = 1, hit = '', odOverride = null, isCancelled = null, totalOnly = false } = {}) {
     try {
       if (!Number.isFinite(rate) || rate < RATE_MIN || rate > RATE_MAX) throw new Error('rate out of range');
       const text = decodeOsu(bytes);
       const parsed = parseOsuFeat(text);
       prepareFeatureNotes(parsed);
       const chart = loadChart(text);
-      const r = await this.v4Star(chart.notes, { od: odOverride ?? chart.od, rate, hit, odOverride, flags: chartFlags(text, oszHasOsb), onProgress, isCancelled });
+      const r = await this.v4Star(chart.notes, { od: odOverride ?? chart.od, rate, hit, odOverride, flags: chartFlags(text, oszHasOsb), onProgress, isCancelled, totalOnly });
       return { ...r, repairs: appliedRepairs(chart, parsed, odOverride) };
     } catch (e) {
       return v4Failure(e, e instanceof ChartError ? e.reason : 'run_error');
@@ -281,7 +281,7 @@ export class Engine {
     return this.v4Load;
   }
 
-  async v4Star(notes, { od, rate, hit, odOverride, flags, onProgress, tokens = null, isCancelled = null }) {
+  async v4Star(notes, { od, rate, hit, odOverride, flags, onProgress, tokens = null, isCancelled = null, totalOnly = false }) {
     const t0 = performance.now();
     const report = onProgress && (p => onProgress('星数 v4', p));
     let settings;
@@ -294,7 +294,7 @@ export class Engine {
     }
     try {
       const { model, support, supportDt } = settings;
-      const r = await model.run(notes, { od, rate, hit, odOverride, flags, pool: this.pool, onProgress: report, tokens, isCancelled });
+      const r = await model.run(notes, { od, rate, hit, odOverride, flags, pool: this.pool, onProgress: report, tokens, isCancelled }, totalOnly ? 'star' : null);
       if (!Number.isFinite(r.star) || !Number.isFinite(r.theta)) throw new Error('invalid result');
       const dt = rate > 1.25;
       const range = dt ? supportDt : support;
