@@ -148,8 +148,11 @@
           state.issues.push(...parsed.warnings);
         }else if(name.endsWith(".osr")){
           const replay=await api.parseReplay(bytes,{lazy:true});
-          const contentHash=await crypto.subtle.digest("SHA-256",bytes);
-          const fileKey=Array.from(new Uint8Array(contentHash),b=>b.toString(16).padStart(2,"0")).join("");
+          let fileKey=file.sha256;
+          if (!fileKey) {
+            const contentHash=await crypto.subtle.digest("SHA-256",bytes);
+            fileKey=Array.from(new Uint8Array(contentHash),b=>b.toString(16).padStart(2,"0")).join("");
+          }
           state.replays.set(fileKey,replay);
           state.scores.set(api.scoreKey(replay),{...replay,frames:undefined});
         }else if(name.endsWith(".osz")){
@@ -170,17 +173,19 @@
     state.files+=valid;
     status("正在配对回放并统一重判…");
     const replayByKey=new Map([...state.replays.values()].map(replay=>[api.scoreKey(replay),replay]));
-    let judged=0;
+    let judged=0,checkpoint=performance.now();
     for (const [key,score] of state.scores) {
-      if (score.source!=="lazer" || score.commonCounts) continue;
+      if (score.commonCounts && score.source==="lazer") continue;
       const replay=replayByKey.get(key), map=state.maps.get(score.md5);
       if (!replay || !map || map.is_sv || map.is_sb) continue;
       try {
         const result=api.analyseReplay(replay,map), [ngeki,n300,nkatu,n100,n50,nmiss]=result.counts;
-        score.commonCounts={n300,n100,n50,ngeki,nkatu,nmiss};
-        if (++judged%12===0) {
-          status("正在统一重判 "+judged+" 局回放…");
+        if (score.source==="lazer") score.commonCounts={n300,n100,n50,ngeki,nkatu,nmiss};
+        judged++;
+        if (performance.now()-checkpoint>=40) {
+          status("正在分析回放 "+judged+" / "+state.replays.size+" 局…");
           await new Promise(resolve=>setTimeout(resolve,0));
+          checkpoint=performance.now();
         }
       } catch (error) { state.issues.push(error.message); }
     }

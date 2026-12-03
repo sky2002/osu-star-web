@@ -2,7 +2,35 @@
 (() => {
   "use strict";
   const TZ=globalThis.TZ;
-  let enginePromise;
+  let enginePromise,worker,serial=0;
+  const pending=new Map();
+  const workerUrl=typeof document!=="undefined" ? new URL("js/rating-worker.js",document.baseURI) : null;
+  async function rateInWorker(bytes,{rate,md5}) {
+    const {cachedRating}=await import("./rating-cache.js");
+    let storage;
+    try {storage=localStorage;} catch {}
+    return cachedRating(storage,md5+":"+rate,()=>runWorker(bytes,rate));
+  }
+  function runWorker(bytes,rate) {
+    if (!worker) {
+      worker=new Worker(workerUrl,{type:"module"});
+      worker.onmessage=({data})=>{
+        const task=pending.get(data.id);
+        if (!task) return;
+        pending.delete(data.id);
+        if (data.error) task.reject(Error(data.error)); else task.resolve(data.result);
+      };
+      worker.onerror=event=>{
+        for (const task of pending.values()) task.reject(Error("本地评星线程失败："+event.message));
+        pending.clear();worker.terminate();worker=null;
+      };
+    }
+    return new Promise((resolve,reject)=>{
+      const id=++serial;
+      pending.set(id,{resolve,reject});
+      worker.postMessage({id,bytes,rate});
+    });
+  }
   async function engine() {
     if (!enginePromise) enginePromise=(async()=>{
       const {createEngine}=await import("../../js/engine.js");
@@ -60,7 +88,7 @@
     let done=0;
     const total=Array.from(requested.values()).reduce((n,rates)=>n+rates.size,0);
     if (!total) return {catalog:Array.from(byMd5.values()),warnings};
-    const evaluator=evaluate || (await engine()).v4Only.bind(await engine());
+    const evaluator=evaluate || (workerUrl ? rateInWorker : (bytes,options)=>engine().then(value=>value.v4Only(bytes,{...options,totalOnly:true})));
     const {memberships}=await import("../../js/md-weights.js");
     for (const [md5,rates] of requested) {
       const map=maps.get(md5);
@@ -80,7 +108,8 @@
       for (const rate of rates) {
         if (Number.isFinite(chart.ratings[String(rate)])) continue;
         progress("正在本地计算谱面星数 "+(++done)+" / "+total+" · "+rate+"×");
-        const result=await evaluator(map.bytes,{rate});
+        const result=await evaluator(map.bytes,{rate,md5});
+        if (result.cacheWarning && !warnings.includes(result.cacheWarning)) warnings.push(result.cacheWarning);
         if (!result.ok || !Number.isFinite(result.star)) {
           warnings.push((map.title || md5)+" · "+rate+"× · "+(result.text || "评星失败"));
           continue;

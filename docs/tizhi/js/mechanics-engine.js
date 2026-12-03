@@ -146,7 +146,16 @@
             u=Math.max(u,states[cursor].start-w[5]);
             if (u>=t) break;
           }
-          update(u++,previous,false,synthetic);
+          update(u,previous,false,synthetic);
+          let next=t;
+          if (cursor<states.length) next=Math.min(next,states[cursor].start-w[5]);
+          for (const s of active) {
+            // Conditions can change only at these integer-clock boundaries while keys stay held.
+            const boundaries=[s.start-w[5],s.start,s.start+w[4],s.start+w[4]+1,
+              s.end-w[4],s.end+w[3],s.end+w[4]];
+            for (const boundary of boundaries) if (boundary>u) next=Math.min(next,boundary);
+          }
+          u=Math.max(u+1,Math.ceil(next));
         }
       }
       update(t,mask,!synthetic && i>firstFrame && frames[i].observable!==false,synthetic);
