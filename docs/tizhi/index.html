@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'none'; base-uri 'none'; form-action 'none'">
   <title>四轨手记 · 4K 玩家体质卡</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="css/ui.css">
@@ -27,9 +27,9 @@
     </header>
     <section class="ingest" aria-label="导入本地数据">
       <div class="drop" id="drop-zone"><span class="upload-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4m-4 4 4-4 4 4M5 15v4h14v-4"/></svg></span>
-        <div class="drop-copy"><h2>拖入本地文件或文件夹</h2><p>用 <b>scores.db</b> 看成绩。追加 .osr 回放和对应的 .osu 谱面或 .osz 谱包，可查看按键细节。</p></div>
+        <div class="drop-copy"><h2>拖入采集 ZIP、文件或文件夹</h2><p>收集器导出的 <b>.zip</b> 可直接分析 stable 与 lazer 成绩，自动配对回放和谱面。也支持 scores.db、scores.json、.osr、.osu 和 .osz，所有处理均在本地完成。</p></div>
         <div class="drop-actions"><button type="button" class="btn primary" id="choose-files">选择文件</button><button type="button" class="btn" id="choose-folder">选择文件夹</button></div>
-        <input type="file" id="file-input" multiple accept=".db,.osr,.osu,.osz" hidden><input type="file" id="folder-input" webkitdirectory multiple hidden>
+        <input type="file" id="file-input" multiple accept=".zip,.db,.json,.osr,.osu,.osz" hidden><input type="file" id="folder-input" webkitdirectory multiple hidden>
       </div>
       <div class="import-bar"><div class="import-message"><i class="signal" aria-hidden="true"></i><span id="import-status" role="status" aria-live="polite">等待导入文件</span></div><button type="button" class="text-btn" id="demo-button">载入脱敏示例数据体验 <span aria-hidden="true">↗</span></button></div>
       <details id="import-warnings" class="warnings" hidden><summary id="warnings-label">查看导入提示</summary><ul id="warnings-list"></ul></details>
@@ -55,7 +55,7 @@
   </main>
   <script src="js/catalog.js"></script>
   <script src="data/ladder.js"></script><script src="js/profile.js"></script>
-  <script src="js/scores-db.js"></script><script src="js/lzma.js"></script><script src="js/osr-parser.js"></script>
+  <script src="js/scores-db.js"></script><script src="js/lzma.js"></script><script src="js/osr-parser.js"></script><script src="js/collector-zip.js"></script><script src="js/local-catalog.js"></script>
   <script src="js/mechanics-engine.js"></script><script src="js/demo-assets.js"></script><script src="js/demo.js"></script>
   <script src="js/ui-view.js"></script><script src="js/card.js"></script><script src="js/ui.js"></script>
 </body>

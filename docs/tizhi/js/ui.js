@@ -7,7 +7,8 @@
   const fresh=()=>({scores:new Map(),replays:new Map(),maps:new Map(),selected:new Set(),manual:false,matched:null,files:0,issues:[]});
   let state=fresh(),ownState=null,catalog=null,chartIndex=null,profile=null,mechanics=null,visiblePlays=[],busy=false,tail=Promise.resolve();
   let revision=0;
-  const supported=name=>/^(?:scores\.db)$|\.(?:osu|osr|osz)$/i.test(name);
+  const supported=name=>/^(?:scores\.(?:db|json)|local-catalog\.json)$|\.(?:osu|osr|osz|zip)$/i.test(name);
+
   const opt=()=>({axis:byId("axis-select").value==="auto" ? "auto" : Number(byId("axis-select").value),rate:Number(byId("rate-select").value)});
   function controls(working){
     busy=working;
@@ -102,7 +103,11 @@
     renderOverview(profile);
     const approx=visiblePlays.reduce((n,row)=>n+Number(Boolean(row.estimated)),0);
     if(approx) byId("level-note").append(document.createTextNode("全历史有 "+approx+" 局使用估算的倍速星数。"));
-    const splitJudgments=visiblePlays.filter(row=>row.mods & (1<<29)).length;
+    const native=visiblePlays.filter(row=>row.source==="lazer").length;
+    if(native) byId("level-note").append(document.createTextNode("其中 "+native+" 局 lazer 回放已按 ScoreV1 统一重判；原生判定保留。"));
+    const local=visiblePlays.filter(row=>row.chart.local).length;
+    if(local) byId("level-note").append(document.createTextNode("含 "+local+" 局本地谱面评星，非排名谱读数供参考。"));
+    const splitJudgments=visiblePlays.filter(row=>row.source!=="lazer" && row.mods & (1<<29)).length;
     if(splitJudgments) byId("level-note").append(document.createTextNode("所选历史中有 "+splitJudgments+" 局 ScoreV2 成绩，准确率按原生头尾判定数和 ScoreV1 权重计算。"));
     drawTrend(profile?.trend,byId("trend-range").value,state.files,profile?.n);
     renderAxes(profile?.axes);renderMechanics(mechanics);renderRecs(profile);
@@ -118,21 +123,35 @@
   }
   async function addFiles(files){
     let done=0, valid=0,ignored=0;
-    const supportedFiles=files.filter(file=>supported(file.name));
-    if(!supportedFiles.length){status("没有可导入的文件。请选择 scores.db、.osr、.osu 或 .osz。");return;}
+    const supportedFiles=[];
+    for (const file of files.filter(file=>supported(file.name))) {
+      if (/\.zip$/i.test(file.name)) {
+        status("正在打开采集包 "+file.name+"…");
+        supportedFiles.push(...await api.openCollectorZip(file,status));
+      } else supportedFiles.push(file);
+    }
+    if(!supportedFiles.length){status("没有可导入的文件。请选择采集 ZIP、scores.db、scores.json、.osr、.osu 或 .osz。");return;}
     await getCatalog();
     for(const file of supportedFiles){
       try{
         const bytes=new Uint8Array(await file.arrayBuffer()), name=file.name.toLowerCase();
-        if(name==="scores.db"){
+        if(name==="local-catalog.json"){
+          catalog=api.mergeLocalCatalog(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes)),catalog);
+          chartIndex=new Map(catalog.map(chart=>[chart.md5,chart]));
+        }else if(name==="scores.json"){
+          const parsed=api.parseCardScores(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes)));
+          for(const row of parsed.scores) state.scores.set(api.scoreKey(row),row);
+          state.issues.push(...parsed.warnings);
+        }else if(name==="scores.db"){
           const parsed=await api.parseScores(bytes);
           for(const row of parsed.scores) state.scores.set(api.scoreKey(row),row);
           state.issues.push(...parsed.warnings);
         }else if(name.endsWith(".osr")){
-          const replay=await api.parseReplay(bytes);
+          const replay=await api.parseReplay(bytes,{lazy:true});
           const contentHash=await crypto.subtle.digest("SHA-256",bytes);
           const fileKey=Array.from(new Uint8Array(contentHash),b=>b.toString(16).padStart(2,"0")).join("");
           state.replays.set(fileKey,replay);
+          state.scores.set(api.scoreKey(replay),{...replay,frames:undefined});
         }else if(name.endsWith(".osz")){
           const maps=await api.parseArchive(bytes);
           for(const map of maps) addMap(map);
@@ -149,6 +168,25 @@
     }
     if(ignored) state.issues.push("已跳过 "+ignored+" 张其他模式或键数的谱面。");
     state.files+=valid;
+    status("正在配对回放并统一重判…");
+    const replayByKey=new Map([...state.replays.values()].map(replay=>[api.scoreKey(replay),replay]));
+    let judged=0;
+    for (const [key,score] of state.scores) {
+      if (score.source!=="lazer" || score.commonCounts) continue;
+      const replay=replayByKey.get(key), map=state.maps.get(score.md5);
+      if (!replay || !map || map.is_sv || map.is_sb) continue;
+      try {
+        const result=api.analyseReplay(replay,map), [ngeki,n300,nkatu,n100,n50,nmiss]=result.counts;
+        score.commonCounts={n300,n100,n50,ngeki,nkatu,nmiss};
+        if (++judged%12===0) {
+          status("正在统一重判 "+judged+" 局回放…");
+          await new Promise(resolve=>setTimeout(resolve,0));
+        }
+      } catch (error) { state.issues.push(error.message); }
+    }
+    const local=await api.localCatalog(state.maps,[...state.scores.values()],catalog,status);
+    catalog=local.catalog;chartIndex=new Map(catalog.map(chart=>[chart.md5,chart]));
+    state.issues.push(...local.warnings);
     state.matched=await api.matchScores([...state.scores.values()],catalog);
     await refresh();
     const prefix=ownState?"示例已载入":"本次已读取 "+valid+" 个文件";
@@ -156,7 +194,7 @@
   }
   function accept(files){
     const captured=Array.from(files);
-    if(!captured.some(file=>supported(file.name))){status("请选择 scores.db、.osr、.osu、.osz 或包含这些文件的文件夹。");return;}
+    if(!captured.some(file=>supported(file.name))){status("请选择采集 ZIP、scores.db、scores.json、.osr、.osu、.osz 或包含这些文件的文件夹。");return;}
     run(async()=>{
       if(ownState){state=ownState;ownState=null;}
       status("正在本地读取文件…");await addFiles(captured);

@@ -19,6 +19,60 @@
     return {rate: fast ? 1.5 : slow ? 0.75 : 1, mirror: !!(mods & 1073741824),
       allowed: !(mods & ~allowed) && !(fast && slow), names: names.length ? names : ["NM"]};
   }
+  function lazerConditions(info) {
+    if (!info || !Array.isArray(info.mods)) throw Error("lazer 回放缺少模组设置。");
+    const supported=new Set(["NM","NF","HD","FI","SD","PF","DT","NC","HT","DC","MR","4K","AC","CL"]);
+    let rate=1, mirror=false, speed=false;
+    const names=[];
+    for (const mod of info.mods) {
+      if (!mod || typeof mod.acronym!=="string" || !supported.has(mod.acronym))
+        throw Error("暂不支持此 lazer 模组："+(mod?.acronym || "未知")+"。");
+      const name=mod.acronym, settings=mod.settings ?? {};
+      if (!settings || typeof settings!=="object" || Array.isArray(settings)) throw Error("lazer 模组设置无效。");
+      if (["DT","NC","HT","DC"].includes(name)) {
+        if (speed) throw Error("lazer 回放含有冲突的速度模组。");
+        speed=true;
+        rate=Object.hasOwn(settings,"speed_change") ? settings.speed_change : (["DT","NC"].includes(name) ? 1.5 : .75);
+        if (!Number.isFinite(rate) || rate<.5 || rate>2) throw Error("lazer 速度须在 0.5× 至 2× 之间。");
+        if (Object.keys(settings).some(key=>!["speed_change","adjust_pitch"].includes(key)))
+          throw Error("lazer 速度模组含有未支持的设置。");
+      } else if (name==="AC") {
+        if (Object.keys(settings).some(key=>!["restart","minimum_accuracy","accuracy_judge_mode"].includes(key)))
+          throw Error("Accuracy Challenge 含有未支持的设置。");
+      } else if (Object.keys(settings).length && !["SD","PF"].includes(name)) {
+        throw Error(name+" 含有未支持的自定义设置。");
+      }
+      if (name==="MR") mirror=true;
+      names.push(name);
+    }
+    return {rate,mirror,allowed:true,names:names.length?names:["NM"]};
+  }
+  function scoreConditions(score) {
+    return score.source==="lazer" ? lazerConditions(score.scoreInfo) : modInfo(score.mods);
+  }
+  const countNames=["n300","n100","n50","ngeki","nkatu","nmiss"];
+  function judgementSummary(counts) {
+    if (!counts || countNames.some(key=>!Number.isSafeInteger(counts[key]) || counts[key]<0))
+      throw Error("成绩判定数无效。");
+    const {n300,n100,n50,ngeki,nkatu,nmiss}=counts, total=n300+n100+n50+ngeki+nkatu+nmiss;
+    return {total,acc:total ? (300*(n300+ngeki)+200*nkatu+100*n100+50*n50)/(3*total) : null};
+  }
+  function parseCardScores(data) {
+    if (!data || data.schema_version!==1 || !Array.isArray(data.scores)) throw Error("scores.json 格式无效。");
+    const scores=[], warnings=[];
+    for (const row of data.scores) {
+      try {
+        if (!row || row.source!=="lazer" || row.mode!==3 || !md5Pattern.test(row.md5) ||
+            !Number.isInteger(row.version) || row.version<30000000 || typeof row.player!=="string" ||
+            !row.player.trim() || !Number.isFinite(row.at) || !Number.isInteger(row.mods) ||
+            !Number.isFinite(row.score) || !Number.isInteger(row.combo)) throw Error("lazer 成绩字段无效。");
+        const summary=judgementSummary(row.counts), info=lazerConditions(row.scoreInfo);
+        if (!summary.total) throw Error("lazer 成绩没有判定。");
+        scores.push({...row,md5:row.md5.toLowerCase(),...summary,rate:info.rate,mirror:info.mirror});
+      } catch (error) { warnings.push((row?.sha256 || row?.replayHash || "lazer 成绩")+" · "+error.message); }
+    }
+    return {scores,warnings};
+  }
   function toBytes(input) {
     if (input instanceof ArrayBuffer) return new Uint8Array(input);
     if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer,input.byteOffset,input.byteLength);
@@ -147,7 +201,9 @@
     return lift;
   }
   function starAt(chart,rate,catalog) {
-    if (!chart || ![1,1.5,0.75].includes(rate)) return null;
+    if (!chart || !Number.isFinite(rate)) return null;
+    if (Number.isFinite(chart.ratings?.[String(rate)])) return {star:chart.ratings[String(rate)],estimated:false};
+    if (![1,1.5,0.75].includes(rate)) return null;
     if (rate===1.5 && Number.isFinite(chart.dt)) return {star:chart.dt,estimated:false};
     if (!Number.isFinite(chart.star)) return null;
     if (rate===1) return {star:chart.star,estimated:false};
@@ -163,18 +219,22 @@
         skip("日期无效或晚于当前时间"); continue;
       }
       const chart = byMd5.get(s.md5);
-      if (!chart) { skip("离线排名 4K 索引未收录"); continue; }
+      if (!chart) { skip("没有对应的内置或本地 4K 谱面读数"); continue; }
       if (chart.is_sv || chart.is_sb || (chart.keys != null && chart.keys!==4)) { skip("特殊谱面或非 4K"); continue; }
-      const info = modInfo(s.mods);
+      let info;
+      try { info=scoreConditions(s); } catch (error) { skip(error.message); continue; }
       if (!info.allowed) { skip("使用不支持的模组组合"); continue; }
-      const units = Number(chart.n_obj) + (s.mods & 536870912 ? Number(chart.n_ln) : 0);
-      if (units > 0 && s.total !== units) { skip("判定数与整谱不符"); continue; }
+      const native=s.source==="lazer";
+      if (native && !s.commonCounts) { skip("lazer 成绩需要对应回放和谱面以统一重判"); continue; }
+      const summary=native ? judgementSummary(s.commonCounts) : {total:s.total,acc:s.acc};
+      const units = Number(chart.n_obj) + (!native && s.mods & 536870912 ? Number(chart.n_ln) : 0);
+      if (units > 0 && summary.total !== units) { skip("判定数与整谱不符"); continue; }
       const rating = starAt(chart,info.rate,catalog);
       if (!rating) { skip("缺少相应速度的星数依据"); continue; }
       const key = scoreKey(s);
       if (seen.has(key)) { skip("重复成绩"); continue; }
       seen.add(key);
-      const play = {...s,chart,rate:info.rate,...rating};
+      const play = {...s,...summary,chart,rate:info.rate,...rating};
       plays.push(play);
       nByPlayer.set(s.player,(nByPlayer.get(s.player)||0)+1);
     }
@@ -184,6 +244,6 @@
     if (!selected.length && players.length) selected=[players[0].name];
     return {plays,players,selected,warnings:Array.from(skipped,([reason,n])=>`${reason}，已跳过 ${n} 局。`)};
   }
-  Object.assign(TZ,{parseScores,matchScores,scoreKey,starAt,modInfo,
+  Object.assign(TZ,{parseScores,parseCardScores,matchScores,scoreKey,starAt,modInfo,lazerConditions,scoreConditions,judgementSummary,
     binary:{Reader,readScoreHeader,readTrailer,toBytes,md5Pattern}});
 })();

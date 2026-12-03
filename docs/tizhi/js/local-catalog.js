@@ -1,0 +1,97 @@
+/* Rate local native 4K charts at their actual replay speeds. */
+(() => {
+  "use strict";
+  const TZ=globalThis.TZ;
+  let enginePromise;
+  async function engine() {
+    if (!enginePromise) enginePromise=(async()=>{
+      const {createEngine}=await import("../../js/engine.js");
+      const base=new URL("../",document.baseURI);
+      async function resource(name,json) {
+        const response=await fetch(new URL(name,base));
+        if (!response.ok) throw Error("本地评星资源加载失败："+name);
+        return json ? response.json() : new Uint8Array(await response.arrayBuffer());
+      }
+      return createEngine({loadBytes:name=>resource(name,false),loadJson:name=>resource(name,true)});
+    })().catch(error=>{enginePromise=null;throw error;});
+    return enginePromise;
+  }
+  function mergeLocalCatalog(data,catalog) {
+    if (!data || data.schema_version!==1 || data.model!=="v4" || !Array.isArray(data.charts))
+      throw Error("local-catalog.json 格式无效。");
+    const byMd5=new Map(catalog.map(chart=>[chart.md5,chart]));
+    for (const chart of data.charts) {
+      if (!chart || !TZ.binary.md5Pattern.test(chart.md5) || chart.keys!==4 ||
+          !Number.isSafeInteger(chart.n_obj) || chart.n_obj<1 || !Number.isSafeInteger(chart.n_ln) ||
+          chart.n_ln<0 || chart.n_ln>chart.n_obj || !Array.isArray(chart.axes) || chart.axes.length!==8 ||
+          chart.axes.some(x=>!Number.isFinite(x)||x<0||x>1) || !chart.ratings || typeof chart.ratings!=="object")
+        throw Error("本地谱面缓存字段无效。");
+      for (const [speed,star] of Object.entries(chart.ratings)) {
+        if (!Number.isFinite(Number(speed)) || Number(speed)<.5 || Number(speed)>2 || !Number.isFinite(star))
+          throw Error("本地谱面缓存星数无效。");
+      }
+      const previous=byMd5.get(chart.md5);
+      byMd5.set(chart.md5,previous ? {...previous,keys:4,ratings:{...previous.ratings,...chart.ratings}} : {...chart,local:true});
+    }
+    return Array.from(byMd5.values());
+  }
+  async function localCatalog(maps,scores,catalog,progress=()=>{},evaluate=null) {
+    const byMd5=new Map(catalog.map(chart=>[chart.md5,chart]));
+    for (const [md5,map] of maps) {
+      const chart=byMd5.get(md5);
+      if (chart && (map.is_sv || map.is_sb)) byMd5.set(md5,{...chart,
+        is_sv:Boolean(chart.is_sv || map.is_sv),is_sb:Boolean(chart.is_sb || map.is_sb)});
+    }
+    const requested=new Map(),warnings=[];
+    for (const score of scores) {
+      let info;
+      try { info=TZ.scoreConditions(score); } catch { continue; }
+      if (!info.allowed) continue;
+      const map=maps.get(score.md5);
+      if (!map || map.is_sv || map.is_sb) continue;
+      const chart=byMd5.get(score.md5);
+      if (chart?.is_sv || chart?.is_sb) continue;
+      const reading=chart && TZ.starAt(chart,info.rate,catalog);
+      if (reading && (!chart.local || !reading.estimated)) continue;
+      if (!requested.has(score.md5)) requested.set(score.md5,new Set());
+      requested.get(score.md5).add(info.rate);
+      if (!chart) requested.get(score.md5).add(1);
+    }
+    let done=0;
+    const total=Array.from(requested.values()).reduce((n,rates)=>n+rates.size,0);
+    if (!total) return {catalog:Array.from(byMd5.values()),warnings};
+    const evaluator=evaluate || (await engine()).v4Only.bind(await engine());
+    const {memberships}=await import("../../js/md-weights.js");
+    for (const [md5,rates] of requested) {
+      const map=maps.get(md5);
+      let chart=byMd5.get(md5);
+      if (!chart) {
+        const weights=memberships(map.notes.map(note=>[note.time,note.lane,note.end]));
+        const axes=Array(8).fill(0);
+        for (let i=0;i<map.notes.length;i++) for (let k=0;k<8;k++) axes[k]+=weights[10*i+k]/map.notes.length;
+        chart={md5:map.md5,id:map.id,set:map.set,title:map.title,difficulty:map.difficulty,keys:4,od:map.od,
+          is_sv:map.is_sv,is_sb:map.is_sb,n_obj:map.notes.length,n_ln:map.notes.filter(note=>note.end>note.time).length,
+          axes,axis_ok:true,dominant:axes.indexOf(Math.max(...axes)),star:null,dt:null,src:"v4",dt_src:null,
+          family:map.set>0?"s"+map.set:md5,familyBucket:null,local:true,ratings:{}};
+        byMd5.set(md5,chart);
+      }
+      chart.keys=4;
+      chart.ratings ||= {};
+      for (const rate of rates) {
+        if (Number.isFinite(chart.ratings[String(rate)])) continue;
+        progress("正在本地计算谱面星数 "+(++done)+" / "+total+" · "+rate+"×");
+        const result=await evaluator(map.bytes,{rate});
+        if (!result.ok || !Number.isFinite(result.star)) {
+          warnings.push((map.title || md5)+" · "+rate+"× · "+(result.text || "评星失败"));
+          continue;
+        }
+        chart.ratings[String(rate)]=result.star;
+        if (rate===1) chart.star=result.star;
+        if (rate===1.5) chart.dt=result.star;
+        await new Promise(resolve=>setTimeout(resolve,0));
+      }
+    }
+    return {catalog:Array.from(byMd5.values()),warnings};
+  }
+  Object.assign(TZ,{localCatalog,mergeLocalCatalog});
+})();
