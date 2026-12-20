@@ -244,7 +244,7 @@ function staminaWeights(start, heads, pre) {
   return w;
 }
 
-function chartWindows(start, t0, t1) {
+export function chartWindows(start, t0, t1) {
   const windows = [];
   if (!start.length) return windows;
   const add = (startMs, endMs, closed) => {

@@ -422,6 +422,13 @@ details ul { padding-left: 1.2em; }
 .dan-est-sub { font-size: 0.78rem; margin-top: 2px; }
 .dan-est-caution { color: var(--warn-text); font-size: 0.78rem; margin-top: 2px; }
 
+.catalog-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px; margin: 8px 0; padding: 6px 10px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--surface); font-size: 0.85rem;
+}
+.catalog-badge { color: var(--muted); font-weight: 600; }
+
 @media (max-width: 540px) {
   .md-panel { padding-inline: 9px; }
   .md-fine-row { grid-template-columns: minmax(7em, 38%) 1fr; gap: 6px; }

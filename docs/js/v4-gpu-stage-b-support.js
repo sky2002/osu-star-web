@@ -3,7 +3,7 @@
 const referenceBand = 0.001;
 
 export async function supportValues(result, range, evaluate) {
-  if (result.backend !== 'webgpu') return result;
+  if (result.backend !== 'webgpu' && !result.fastRoot) return result;
   const near = (value, limit) => Math.abs(value - limit) <= referenceBand;
   const level = near(result.theta, range.th.min) || near(result.theta, range.th.max);
   const star = near(result.star, range.star.max);

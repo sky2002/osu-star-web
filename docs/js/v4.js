@@ -1,10 +1,11 @@
-import {readMultidim} from './md-layer.js';
+import {axisInputs, hasMatrixObserver, readMultidim} from './md-layer.js';
 import { f16 } from './v3.js';
 import { v4Actions, V4Actions } from './v4-encode.js';
 import { itemInputs, itemReadout, segmentReadout } from './v4-items.js';
 import { V4Score } from './v4-score.js';
 import { singleCore } from './v4-runtime-config.js';
 import { gridRootEngine, solveGridRoot } from './v4-kernel-grid.js';
+import { solveFastRoots } from './v4-fast-root.js';
 import { CancelledError, checkpoint, untilCancelled } from './task-control.js';
 
 import { supportValues } from './v4-gpu-stage-b-support.js';
@@ -337,6 +338,23 @@ export class V4 {
     }
     async function physics() {
       const mode=singleCore.physics==='recurrence' && scorer.canProgress(grid)?'recurrence':singleCore.root;
+      if(!live && canReduce && !debug && !supportOnly && !hasMatrixObserver() && singleCore.physics==='recurrence' &&
+          grid.length>2 && grid[0]===-4 && config.top>1 && grid[grid.length-1]===config.top) {
+        const withItems=!flags.sv, itemsUntested=rate!==1||hit!==''||odOverride!==null||od>10;
+        const {weights,windows}=itemInputs(actions,pre,withItems);
+        const axisData=axisInputs(notes,actions,rate);
+        const solved=await solveFastRoots({
+          grid, top:config.top, u0:config.u0, u1:config.u1, scorer, readLevels,
+          weights, axisWeights:axisData.weights, windows, withItems, isCancelled,
+        });
+        const fastAxes={events:axisData.events, weights:axisData.weights, results:solved.axisResults,
+          totalStatus:solved.totalStatus, totalResidual:solved.totalResidual};
+        return {
+          theta:solved.theta, flag:solved.flag, withItems, itemsUntested, weights, windows,
+          itemRoots:solved.itemRoots, windowRoots:solved.windowRoots, scores:null, lazy:null,
+          rootScores:solved.rootScores, fastAxes, fastRoot:true,
+        };
+      }
       if(!live && canReduce && (mode==='exact'||mode==='coarse'||mode==='recurrence') && grid.length>2 &&
           grid[grid.length-1]===config.top && grid.slice(0,-1).every((x,i)=>!i||x>grid[i-1])) {
         const lazy=gridRootEngine(grid,config.top,scorer,readLevels,isCancelled,mode,scorer.stats);
@@ -420,10 +438,10 @@ export class V4 {
     const untested = (rate !== 1 && rate !== 1.5) || hit !== '' || odOverride !== null || od > 10;
     onProgress?.(100);
     const ms = { a: t1 - t0, b: t2 - t1, c: performance.now() - t2 };
-    const result = { star, theta, flag, untested, itemsUntested, ...items, ...segments, ms, backend: 'wasm' };
+    const result = { star, theta, flag, untested, itemsUntested, ...items, ...segments, ms, backend: 'wasm', fastRoot: Boolean(value.fastRoot) };
     const layerStart = performance.now();
     const layerLosses = losses ?? (value.rootScores && Float32Array.from(value.rootScores, p=>1-p));
-    result.multidim = readMultidim({notes, actions, rate, grid, scores, lazy, losses:layerLosses, star, theta, config, head:this.session.lastAffine});
+    result.multidim = readMultidim({notes, actions, rate, grid, scores, lazy, losses:layerLosses, star, theta, config, head:this.session.lastAffine, fastAxes:value.fastAxes});
     result.ms.multidim = performance.now()-layerStart;
     if (debug) {
       result.debug = { actions, h, pre, blocks, ...outputs, ...bins, scores, H, losses, windows, weights, itemRoots, windowRoots };

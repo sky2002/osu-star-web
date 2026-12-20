@@ -30,14 +30,34 @@ export function saveStarModel(storage, mode) {
   try { if (STAR_MODELS.includes(mode)) storage?.setItem(MODEL_KEY, mode); } catch { /* 浏览器禁用存储时仍可切换。 */ }
 }
 
-function usableV4(v) { return v?.ok === true && Number.isFinite(v.star); }
+export function mergeCatalogFlags(raw, prev) {
+  if (!raw?.ok || !prev?.flags) return raw;
+  const rf = raw.flags || {};
+  const pf = prev.flags;
+  const sv = Boolean(rf.sv || pf.sv);
+  const storyboard = Boolean(rf.storyboard || pf.storyboard);
+  const oszHasOsb = Boolean(rf.oszHasOsb || pf.oszHasOsb);
+  const svFrac = Math.max(Number.isFinite(rf.svFrac) ? rf.svFrac : 0, Number.isFinite(pf.svFrac) ? pf.svFrac : 0);
+  const sbLines = Math.max(Number.isFinite(rf.sbLines) ? rf.sbLines : 0, Number.isFinite(pf.sbLines) ? pf.sbLines : 0);
+  raw.flags = { ...rf, sv, svFrac, storyboard, sbLines, oszHasOsb };
+  if (raw.reliable !== undefined) {
+    raw.reliable = Boolean(raw.reliable) && !sv && !storyboard;
+  }
+  if (raw.v4?.ok) {
+    raw.v4 = { ...raw.v4, reliable: Boolean(raw.v4.reliable) && !sv && !storyboard };
+  }
+  return raw;
+}
+
+export function usableV4(v) { return v?.ok === true && Number.isFinite(v.star); }
 
 export function scoreRequest(have, mode, withSub) {
   if (have && !have.ok) return null;
   const wantsV4 = needsV4(mode);
-  const fallback = wantsV4 && have?.v4Computed && !usableV4(have.v4);
+  const hasV4 = !!have?.v4Computed && !(withSub && have?.v4?.backend === 'catalog');
+  const fallback = wantsV4 && hasV4 && !usableV4(have.v4);
   const needsLegacy = !wantsV4 || !!fallback;
-  const withV4 = wantsV4 && !have?.v4Computed;
+  const withV4 = wantsV4 && !hasV4;
   const withV3 = (needsV3(mode) || !!fallback) && !have?.v3Computed;
   const withCnn = needsCnn(mode) && !have?.cnnComputed;
   if (!have || (withSub && !have.subComputed) || (needsLegacy && !have.legacyComputed)) {
@@ -57,6 +77,7 @@ export function v4ViewResult(raw) {
     extraOutOfRange: !!v.outOfRange, dropBase: true,
     extra: { untested: !!v.untested, theta: v.theta, thetaFlag: v.thetaFlag, segments: v.segments, hardest: v.hardest },
   });
+  if (!view.v2 && v.v2 && Number.isFinite(v.v2.star)) view.v2 = v.v2;
   view.items = null;
   return view;
 }

@@ -42,7 +42,7 @@ test('first score and explicit legacy scores use the single-core worker and froz
       assert.equal(assets.length,0);
     } finally { clearTimeout(cancelTimer); }
     const first=await request({...scoreRequest(null,'v4',false),bytes,id:1});
-    assert.equal(first.v4.star,expected.firstStar);
+    assert.ok(Math.abs(first.v4.star-expected.firstStar)<1e-5,`v4 star ${first.v4.star} vs ${expected.firstStar}`);
     assert.equal(first.legacyPending,true);
     assert.equal(assets.some(x=>x.includes('/vendor/ort/')),expected.firstOrt);
     const legacy=await request({...legacyRequest(first),id:2,bytes});

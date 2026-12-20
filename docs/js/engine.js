@@ -299,7 +299,7 @@ export class Engine {
       const dt = rate > 1.25;
       const range = dt ? supportDt : support;
       let check = r;
-      if (r.backend === 'webgpu') {
+      if (r.backend === 'webgpu' || r.fastRoot) {
         await checkpoint(isCancelled);
         check = await model.checkSupport(r, range, { od, rate, hit, odOverride, flags, tokens, isCancelled }, notes);
       }

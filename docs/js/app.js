@@ -16,12 +16,14 @@ import { needsCnn, CNN_REFERENCES, CNN_VERSION, CNN_FROZEN } from './new-star.js
 import { V3_REFERENCES, V3_VERSION, V3_FROZEN, V3_UNTESTED_NOTE, fmtDelta } from './v3-star.js';
 import {
   STAR_MODELS, needsV3, needsV4, loadStarModel as loadModelFrom, saveStarModel as saveModelTo,
-  cardView, comparisonView, cardCopyText, scoreRequest, V4_REFERENCES, V4_VERSION, V4_FROZEN, V4_UNTESTED_NOTE, loadingText, MODEL_NOTE,
+  cardView, comparisonView, cardCopyText, scoreRequest, mergeCatalogFlags, usableV4,
+  V4_REFERENCES, V4_VERSION, V4_FROZEN, V4_UNTESTED_NOTE, loadingText, MODEL_NOTE,
 } from './v4-star.js';
 
 import { createAccChart, createRatePanel } from './charts.js';
 import { normalizeRate, settingKey, createRateCurveState } from './rate-curve.js';
 import { droppedRecords, fileRecords } from './app-import.js';
+import { isCatalogEligible, lookupV4Catalog } from './v4-catalog.js';
 
 const EXP_KEY = 'osu-star-experimental';
 const RATES = [1, 0.75, 1.5];
@@ -125,6 +127,22 @@ function parseOd(text) {
 // 当前生效的 OD：只有开着实验性功能且选了"自定义"时才覆盖谱面文件 OD
 function activeOd() { return state.experimental && state.odCustom ? state.odValue : null; }
 function resultFor(it, key) { return it.rejectAll || it.results.get(key) || null; }
+function usableResult(it, rate, { mode = state.starModel, od = activeOd(), experimental = state.experimental } = {}) {
+  const key = settingKey(rate, od);
+  const have = resultFor(it, key);
+  if (!have || !have.ok) return have;
+  if (have.v4?.backend === 'catalog' && !isCatalogEligible({ mode, rate, hit: '', odOverride: od, experimental })) {
+    if (have.legacyComputed || have.v3Computed || have.cnnComputed || have.subComputed) {
+      const stripped = { ...have, v4Computed: false };
+      delete stripped.v4;
+      it.results.set(key, stripped);
+      return stripped;
+    }
+    it.results.delete(key);
+    return null;
+  }
+  return have;
+}
 async function loadDanReferences() {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
@@ -259,7 +277,14 @@ function initFailed(message, retry = true) {
   state.jobs = state.jobs.filter(job => !job.it.marathon);
   setStatus('error', message, null, retry);
   for (const item of state.items) {
-    if (item.status === 'queued' || item.status === 'running') { item.status = 'queued'; renderItem(item); }
+    if (item.recalcBackup && (item.status === 'queued' || item.status === 'running')) {
+      item.rev++;
+      cancelJobs(job => job.it === item && job.kind === 'display');
+      restoreRecalcBackup(item, '本地计算模块加载失败，已保留静态预计算读数。');
+      renderItem(item);
+    } else if (item.status === 'queued' || item.status === 'running') {
+      item.status = 'queued'; renderItem(item);
+    }
   }
 }
 
@@ -332,7 +357,7 @@ const selectionKey = it => settingKey(it.rate, activeOd());
 
 function enqueue(it, rate, kind, {mode = state.starModel, sub = state.experimental, od = activeOd()} = {}) {
   const key = settingKey(rate, od);
-  const have = resultFor(it, key);
+  const have = usableResult(it, rate, { mode, od, experimental: sub });
   if (have && !(kind === 'legacy' && have.legacyPending) && !scoreRequest(have, mode, sub)) return Promise.resolve(have);
   return new Promise((resolve, reject) => {
     const job = { it, rate, od, key, kind, mode, sub, resolve, reject };
@@ -358,7 +383,7 @@ function pump() {
   if (state.phase !== 'ready' || state.current) return;
   while (state.jobs.length) {
     const job = state.jobs.shift();
-    const have = resultFor(job.it, job.key);
+    const have = usableResult(job.it, job.rate, { mode: job.mode, od: job.od, experimental: job.sub });
     const request = job.kind === 'legacy' ? legacyRequest(have) : scoreRequest(have, job.mode, job.sub);
     if (!request) { job.resolve(have); continue; }
     job.request = request;
@@ -366,7 +391,13 @@ function pump() {
     state.current = job;
     if (request.withV3 || request.type === 'v3') loadV3References();
     if (job.kind === 'display' && isVisible(job.it)) {
-      Object.assign(job.it, { status: 'running', pct: 0, stage: '正在计算' });
+      const keepCatalogCard = job.it.status === 'done' && job.it.result?.ok &&
+        job.it.result?.v4?.backend === 'catalog' && request.type === 'v3';
+      if (keepCatalogCard) {
+        Object.assign(job.it, { v3Pending: true, pct: 0, stage: '正在本地计算星数 v3 对比' });
+      } else {
+        Object.assign(job.it, { status: 'running', v3Pending: false, pct: 0, stage: '正在计算' });
+      }
       renderItem(job.it);
     }
     try {
@@ -379,6 +410,18 @@ function pump() {
       job.reject(e);
     }
   }
+}
+
+function rememberCatalogFlags(it, hit) {
+  if (!hit?.ok || !hit?.flags) return;
+  const prev = it.catalogFlags || {};
+  it.catalogFlags = {
+    sv: Boolean(prev.sv || hit.flags.sv),
+    storyboard: Boolean(prev.storyboard || hit.flags.storyboard),
+    oszHasOsb: Boolean(prev.oszHasOsb || hit.flags.oszHasOsb),
+    svFrac: Math.max(Number.isFinite(prev.svFrac) ? prev.svFrac : 0, Number.isFinite(hit.flags.svFrac) ? hit.flags.svFrac : 0),
+    sbLines: Math.max(Number.isFinite(prev.sbLines) ? prev.sbLines : 0, Number.isFinite(hit.flags.sbLines) ? hit.flags.sbLines : 0),
+  };
 }
 
 function mergeResult(job, result) {
@@ -395,6 +438,7 @@ function mergeResult(job, result) {
     const model = request.type;
     prev[model] = result?.[model] || { ok: false, reason: 'run_error', text: result?.message || '计算未返回读数' };
     prev[model + 'Computed'] = true;
+    if (it.catalogFlags) mergeCatalogFlags(prev, { flags: it.catalogFlags });
     return;
   }
   const raw = result || { ok: false, reason: 'parse_error', message: '没有收到计算结果' };
@@ -403,6 +447,12 @@ function mergeResult(job, result) {
       const field = model + 'Computed';
       if (!wanted && prev?.[field]) raw[model] = prev[model];
       raw[field] = wanted || !!prev?.[field];
+    }
+    if (!request.withV4 && prev?.v4Computed && prev?.flags) {
+      mergeCatalogFlags(raw, prev);
+    }
+    if (it.catalogFlags) {
+      mergeCatalogFlags(raw, { flags: it.catalogFlags });
     }
     if (!request.withSub && prev?.subComputed) raw.sub = prev.sub;
     if (!request.withSegments && prev?.legacyComputed) {
@@ -413,37 +463,134 @@ function mergeResult(job, result) {
     raw.subComputed = !raw.legacyPending && (request.withSub || !!prev?.subComputed);
     raw.legacyComputed = !raw.legacyPending && (request.withSegments || !!prev?.legacyComputed);
   }
-  if (!raw.ok && RATE_FREE_REJECT.includes(raw.reason)) it.rejectAll = raw;
+  if (!raw.ok && RATE_FREE_REJECT.includes(raw.reason) && it.recalcBackup?.key !== key) it.rejectAll = raw;
   else it.results.set(key, raw);
+}
+
+function restoreRecalcBackup(it, notice = null) {
+  const backup = it.recalcBackup;
+  if (!backup) return false;
+  it.recalcBackup = null;
+  it.results.set(backup.key, backup.result);
+  it.forceLocalKeys?.delete(backup.key);
+  if (selectionKey(it) === backup.key) {
+    Object.assign(it, { status: 'done', result: backup.result, error: null, v3Pending: false, recalcNotice: notice });
+    return true;
+  }
+  return false;
 }
 
 function cancelDisplay(it) {
   it.rev++;
   it.legacyTask = null;
+  it.v3Pending = false;
   cancelJobs(job => job.it === it && (job.kind === 'display' || job.kind === 'legacy'));
+  if (restoreRecalcBackup(it, null)) return true;
   it.status = 'cancelled';
   it.result = null;
+  return false;
 }
-function displayScore(it) {
-  const rev = ++it.rev;
-  const have = resultFor(it, selectionKey(it));
-  if (have && !scoreRequest(have, state.starModel, state.experimental)) {
-    Object.assign(it, { status: 'done', result: have });
+function tryCatalog(it, rate, { mode = state.starModel, od = activeOd(), experimental = state.experimental } = {}) {
+  const key = settingKey(rate, od);
+  if (it.forceLocalKeys?.has(key)) return Promise.resolve(null);
+  if (!isCatalogEligible({ mode, rate, hit: '', odOverride: od, experimental })) return Promise.resolve(null);
+  return lookupV4Catalog({
+    bytes: it.bytes, oszHasOsb: it.oszHasOsb, rate, hit: '', odOverride: od, experimental, mode,
+  });
+}
+
+function forceLocalRecalc(it) {
+  const key = selectionKey(it);
+  const existing = it.results.get(key);
+  if (state.phase === 'error' && existing?.ok && existing?.v4?.backend === 'catalog') {
+    it.recalcNotice = '本地计算模块暂不可用，已保留静态预计算读数。';
     renderItem(it);
     return;
   }
-  Object.assign(it, { status: 'queued', result: null, error: null });
+  cancelDisplay(it);
+  it.forceLocalKeys ??= new Set();
+  it.forceLocalKeys.add(key);
+  if (existing?.ok && existing?.v4?.backend === 'catalog') {
+    it.recalcBackup = { key, result: existing };
+  }
+  it.recalcNotice = null;
+  it.results.delete(key);
+  displayScore(it);
+}
+
+function displayScore(it) {
+  const rev = ++it.rev;
+  const key = selectionKey(it);
+  const mode = state.starModel, od = activeOd(), experimental = state.experimental, rate = it.rate;
+  it.v3Pending = false;
+  if (it.recalcBackup && it.recalcBackup.key !== key) restoreRecalcBackup(it, null);
+  const have = usableResult(it, rate, { mode, od, experimental });
+  if (have && !scoreRequest(have, mode, experimental)) {
+    Object.assign(it, { status: 'done', result: have, error: null });
+    renderItem(it);
+    return;
+  }
+  const keepCatalog = have?.ok && have?.v4?.backend === 'catalog' && needsV4(mode);
+  if (keepCatalog) {
+    Object.assign(it, { status: 'done', result: have, error: null, v3Pending: mode === 'both' });
+  } else {
+    Object.assign(it, { status: 'queued', result: null, error: null });
+  }
   renderItem(it);
-  enqueue(it, it.rate, 'display').then(result => {
+  const runLocal = (catalogFallback = null) => enqueue(it, rate, 'display').then(result => {
     if (it.rev !== rev) return;
+    it.v3Pending = false;
+    const recalcOk = result?.ok === true && (!needsV4(mode) || usableV4(result.v4));
+    if (it.recalcBackup?.key === key && !recalcOk) {
+      restoreRecalcBackup(it, '本地重算失败，已保留静态预计算读数。');
+      renderItem(it);
+      return;
+    }
+    if (it.recalcBackup?.key === key) it.recalcBackup = null;
+    it.recalcNotice = null;
     Object.assign(it, { result, status: 'done' });
     renderItem(it);
   }, e => {
     if (it.rev !== rev) return;
+    it.v3Pending = false;
+    if (it.recalcBackup?.key === key) {
+      restoreRecalcBackup(it, e.name === 'AbortError' ? null : '本地重算失败，已保留静态预计算读数。');
+      renderItem(it);
+      return;
+    }
+    if (catalogFallback && e.name !== 'AbortError') {
+      Object.assign(it, { result: catalogFallback, status: 'done', error: null });
+      renderItem(it);
+      return;
+    }
     it.status = e.name === 'AbortError' ? 'cancelled' : 'failed';
     it.error = e.message;
     renderItem(it);
   });
+  if (!have && !it.forceLocalKeys?.has(key) && isCatalogEligible({ mode, rate, hit: '', odOverride: od, experimental })) {
+    tryCatalog(it, rate, { mode, od, experimental }).then(hit => {
+      if (it.rev !== rev) return;
+      if (!hit) { runLocal(); return; }
+      if (!hit.ok && RATE_FREE_REJECT.includes(hit.reason)) {
+        it.rejectAll = hit;
+        Object.assign(it, { result: hit, status: 'done' });
+        renderItem(it);
+        return;
+      }
+      rememberCatalogFlags(it, hit);
+      it.results.set(key, hit);
+      if (!scoreRequest(hit, state.starModel, state.experimental)) {
+        Object.assign(it, { result: hit, status: 'done' });
+        renderItem(it);
+        return;
+      }
+      Object.assign(it, { result: hit, status: 'done', v3Pending: state.starModel === 'both' });
+      renderItem(it);
+      runLocal(hit);
+    }, () => { if (it.rev === rev) runLocal(); });
+    return;
+  }
+  runLocal(keepCatalog ? have : null);
 }
 
 function dismissCurve(it) {
@@ -553,13 +700,13 @@ function addNotice(text) {
 function makeItem(entry, oszHasOsb, group = null) {
   const it = {
     ...entry, oszHasOsb, group, rate: state.mod, rev: 0, curves: new Map(), results: new Map(),
-    status: 'idle', result: null, stage: '', pct: 0, el: h('article', { class: 'card' }),
+    forceLocalKeys: new Set(), status: 'idle', result: null, stage: '', pct: 0, el: h('article', { class: 'card' }),
   };
   state.items.push(it);
   return it;
 }
 function currentRaw(it) {
-  const raw = resultFor(it, selectionKey(it));
+  const raw = usableResult(it, it.rate);
   return raw && !scoreRequest(raw, state.starModel, state.experimental) ? raw : null;
 }
 function syncTabs(group) {
@@ -605,7 +752,23 @@ async function calculatePack(group) {
   try {
     for (const it of missing) {
       if (group.batch !== token) break;
-      await enqueue(it, it.rate, 'batch');
+      const key = selectionKey(it);
+      let usedCatalog = false;
+      if (!usableResult(it, it.rate)) {
+        const hit = await tryCatalog(it, it.rate);
+        if (group.batch !== token) break;
+        if (hit) {
+          if (!hit.ok && RATE_FREE_REJECT.includes(hit.reason)) {
+            it.rejectAll = hit;
+            usedCatalog = true;
+          } else {
+            rememberCatalogFlags(it, hit);
+            it.results.set(key, hit);
+            if (!scoreRequest(hit, state.starModel, state.experimental)) usedCatalog = true;
+          }
+        }
+      }
+      if (!usedCatalog) await enqueue(it, it.rate, 'batch');
       if (group.batch !== token) break;
       if (it === group.active) displayScore(it);
       else syncTabs(group);
@@ -699,6 +862,8 @@ function updateProgress(it) {
   }
   const label = it.el.querySelector('.stage');
   if (label) label.textContent = `${it.stage} ${Math.round(it.pct)}%`;
+  const pending = it.el.querySelector('.v3-pending-stage');
+  if (pending) pending.textContent = `${it.stage} ${Math.round(it.pct)}%`;
 }
 function exactReading(raw) {
   if (!raw?.ok) return null;
@@ -711,10 +876,11 @@ function ratePanel(it, result, onPreview) {
   const curveKey = state.starModel + '|' + String(activeOd());
   if (!it.curves.has(curveKey)) it.curves.set(curveKey, createRateCurveState());
   const counts = result || it.header;
+  const isCatalog = (result?.v4?.backend || it.result?.v4?.backend) === 'catalog';
   return createRatePanel({
     state: it.curves.get(curveKey), rate: it.rate, references: referencesFor(result || { model: state.starModel === 'both' ? 'v4' : state.starModel }).data,
     nActions: counts.nActions ?? ((counts.nObjects || 0) + (counts.nLongNotes || 0)), nLongNotes: counts.nLongNotes ?? Math.round(counts.nNotes * counts.lnFrac || 0),
-    seconds: result?.seconds, onPreview,
+    seconds: isCatalog ? null : result?.seconds, onPreview,
     getPoints() {
       const points = [];
       for (const [key, raw] of it.results) {
@@ -769,7 +935,7 @@ function renderItem(it) {
   stat('物件与长条', Number.isFinite(ln) && n ? `${n} · ${ln} 长条（${Math.round(100 * ln / n)}%）` : String(n ?? '—'));
   const od = activeOd() ?? r?.od ?? it.header.od;
   stat('OD', Number.isFinite(od) ? od.toFixed(1) + (activeOd() === null ? '' : ' 自定义') : '—');
-  stat('计算耗时', Number.isFinite(r?.seconds) ? r.seconds.toFixed(1) + ' 秒' : '—');
+  stat('计算耗时', Number.isFinite(r?.seconds) ? (r.seconds < 0.1 ? Math.max(1, Math.round(r.seconds * 1000)) + ' ms' : r.seconds.toFixed(1) + ' 秒') : '—');
   function preview(rate) {
     const bpm = it.header.bpm ?? r?.bpm;
     const baseS = Number.isFinite(r?.durationS) ? r.durationS * (r.rate || 1) : it.header.durationS;
@@ -813,8 +979,15 @@ function renderItem(it) {
       append(h('p', { class: 'note score-caution', text }));
     }
     if (cv.notice) append(h('p', { class: 'note', text: cv.notice }));
+    if (it.recalcNotice) append(h('p', { class: 'note', text: it.recalcNotice }));
     if (it.result?.v4?.ok === false && needsV4(state.starModel)) append(button('重试星数 v4', retryLoad));
-    if (cv.comparison || cv.comparisonMessage) append(comparisonPanel(cv));
+    if (it.v3Pending && state.starModel === 'both' && !cv.comparison) {
+      append(h('section', { class: 'sub-items new-star', 'aria-label': '星数 v3 对比' },
+        h('h3', { text: '星数 v3 对比' }),
+        h('p', { class: 'muted sub-caption v3-pending-stage', text: `${it.stage || '正在本地计算星数 v3 对比'}…` })));
+    } else if (cv.comparison || cv.comparisonMessage) {
+      append(comparisonPanel(cv));
+    }
     const reasons = unreliableReasons(r);
     if (reasons.length) append(h('div', { class: 'warn' }, h('span', { class: 'tag', text: '不可靠' }),
       h('ul', null, reasons.map(text => h('li', { text })))));
@@ -822,15 +995,28 @@ function renderItem(it) {
     if (r.model === 'v4' && it.result?.v4?.multidim) append(multidimPanel(it.result.v4.multidim));
     append(patternPanel(r));
     const backend = it.result?.v4?.backend;
+    if (r.model === 'v4' && backend === 'catalog') {
+      const modelTag = it.result.v4.catalogModel || 'v4-2026-11-23';
+      append(h('div', { class: 'catalog-bar' },
+        h('span', { class: 'catalog-badge', text: `静态预计算 · ${modelTag}` }),
+        button('本地重算', () => forceLocalRecalc(it), 'recalc-local')));
+    }
     if (r.model === 'v4' && backend) append(h('details', null,
       h('summary', { text: '计算信息' }),
-      h('p', { text: backend === 'webgpu' ? '计算后端：WebGPU' : '计算后端：单核 WASM SIMD' })));
+      h('p', { text: backend === 'webgpu' ? '计算后端：WebGPU'
+        : backend === 'catalog' ? `计算来源：静态预计算（${it.result.v4.catalogModel || 'v4-2026-11-23'}）`
+          : '计算后端：单核 WASM SIMD' })));
   } else if (it.status === 'running' || it.status === 'queued') {
     append(h('div', { class: 'run-state' },
       h('div', { class: 'bar', role: 'progressbar', 'aria-label': '计算进度', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': it.pct }, h('i', { style: 'width:' + it.pct + '%' })),
       h('span', { class: 'stage muted', text: it.status === 'running' ? (it.stage + ' ' + Math.round(it.pct) + '%')
         : state.phase === 'error' ? state.initError : state.phase === 'ready' ? '排队中' : '等待计算资源' }),
-      button('取消', () => { if (it.group) stopPack(it.group); cancelDisplay(it); renderItem(it); }, 'cancel')));
+      button('取消', () => {
+        if (it.group) stopPack(it.group);
+        const restored = cancelDisplay(it);
+        if (restored && it.result?.ok && scoreRequest(it.result, state.starModel, state.experimental)) displayScore(it);
+        else renderItem(it);
+      }, 'cancel')));
   } else {
     append(h('p', { class: 'msg muted', text: cv.fail || it.result?.message || (it.status === 'cancelled' ? '已取消计算。' : it.error || '没有读数') }));
     if (it.status === 'failed' || it.status === 'cancelled') append(button('重新计算', () => displayScore(it)));
@@ -849,6 +1035,15 @@ function renderItem(it) {
         h('p', { class: 'seg-cap muted', text: segmentCaption(r) }));
       append(section);
       if (inspectable) wireInspection(section, holder, it, r);
+    } else if (inspectable && Number.isFinite(r.hardest?.startS) && Number.isFinite(r.hardest?.endS)) {
+      const section = h('section', { class: 'seg' }, h('h3', { text: '10 秒分段难度' }),
+        h('p', { class: 'seg-hard', text: `最难的一段：${fmtTime(r.hardest.startS)}–${fmtTime(r.hardest.endS)}${Number.isFinite(r.hardest.star) ? ' · ★ ' + fmtStar(r.hardest.star) : ''}` }));
+      append(section);
+      wireInspection(section, null, it, r);
+    } else if (inspectable && Number.isFinite(r.hardest?.star)) {
+      const section = h('section', { class: 'seg' }, h('h3', { text: '10 秒分段难度' }),
+        h('p', { class: 'seg-hard', text: `最难 10 秒峰值：★ ${fmtStar(r.hardest.star)}（DT 静态目录仅存峰值，点“本地重算”可看完整分段）` }));
+      append(section);
     }
     append(danReferencePanel(r));
     if (state.experimental) append(subPanel(r));
@@ -878,8 +1073,10 @@ function wireInspection(section, plot, it, result) {
     event.preventDefault();
     open({chartTime: Number(point.dataset.startS) * it.rate});
   };
-  plot.addEventListener('click', pick);
-  plot.addEventListener('keydown', pick);
+  if (plot) {
+    plot.addEventListener('click', pick);
+    plot.addEventListener('keydown', pick);
+  }
   section.append(button('直视最难 10 秒', () => open({hardest: true}), 'inspect-hardest'), host);
   if (it.inspection) open(it.inspection);
 }
