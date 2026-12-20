@@ -98,11 +98,12 @@ export function comparisonView(cv, refs) {
 
 export function cardCopyText(cv, refs, v3Refs, opts) {
   const r = cv.r;
-  if (r?.model !== 'v4') return legacyCopy(cv, refs, v3Refs, opts);
+  const useV4 = r?.model === 'v4' || (!r?.ok && (r?.fromCatalog || r?.catalogHit || opts?.mode === 'v4' || opts?.mode === 'both'));
+  if (!useV4) return legacyCopy(cv, refs, v3Refs, opts);
   const { header, name, ladderLine = null, withSub = false } = opts || {};
   const version = { version: V4_VERSION, frozen: V4_FROZEN };
   const lines = [buildCopyText(r, header, name, version, selectDanReferences(r, refs), ladderLine, withSub, danEstimate(r, refs))];
-  if (r.untested) lines.push(`提示：${V4_UNTESTED_NOTE}`);
+  if (r?.ok && r.untested) lines.push(`提示：${V4_UNTESTED_NOTE}`);
   const comparison = comparisonView(cv, v3Refs);
   if (comparison) {
     const { star, delta, reliable, dan } = comparison;

@@ -1,1 +1,50 @@
-{"schema_version":1,"model_version":"v4-2026-11-23","enabled":false,"count":0,"rev":"pending"}
+{
+  "schema_version": 1,
+  "model_version": "v4-2026-11-23",
+  "enabled": true,
+  "rev": "20261220",
+  "source_cutoff": "2026-12-01",
+  "count": 22668,
+  "counts_by_status": {
+    "ok": 21184,
+    "unreliable": 1483,
+    "excluded": 1
+  },
+  "counts_by_approved": {
+    "1": 19875,
+    "4": 2793
+  },
+  "warning_counts": {
+    "has_sv": 721,
+    "has_sb": 177,
+    "has_osb": 775,
+    "oor_nm": 10,
+    "oor_dt": 3
+  },
+  "all_jsonl_gz": {
+    "path": "all.jsonl.gz",
+    "size_bytes": 7876135,
+    "sha256": "514e61fdbe911cd0413171bcbbf78cd31948f50b999ecd475a63c52c83f65b4c"
+  },
+  "search_index": {
+    "path": "search-index.json.gz",
+    "encoding": "gzip",
+    "size_bytes": 1340771,
+    "sha256": "c9ddd4d7796ef9154a0501a3dadadc98f9f9c78a24e532c38ca41985dac4b1cc"
+  },
+  "shards": {
+    "md5": {
+      "count": 256,
+      "dir": "md5",
+      "ext": ".json.gz",
+      "encoding": "gzip"
+    },
+    "bid": {
+      "count": 100,
+      "dir": "bid",
+      "mode": "md5_pointer",
+      "ext": ".json.gz",
+      "encoding": "gzip"
+    }
+  }
+}

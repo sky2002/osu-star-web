@@ -116,7 +116,10 @@ export function multidimPanel({ axes, profile }) {
   const panel = element('details', 'md-panel');
   const visible = axes.filter(a => axisNames[a.axis] && Number.isFinite(a.star));
   const summary = element('summary');
-  summary.append(element('span', 'md-heading', '八类键型分项'), element('small', 'md-summary-note', '分项星数、细类与逐秒高亮'));
+  summary.append(
+    element('span', 'md-heading', '八类键型分项'),
+    element('small', 'md-summary-note', profile ? '分项星数、细类与逐秒高亮' : '分项星数与失分占比')
+  );
   panel.append(summary);
   panel.addEventListener('toggle', () => {
     if (!panel.open || panel.childElementCount > 1) return;
@@ -129,20 +132,24 @@ export function multidimPanel({ axes, profile }) {
     } else {
       body.append(element('p', 'md-help', '这张谱各类动作的样本较少，暂无分项星数。'));
     }
-    const fine = element('dl', 'md-fine');
-    const { ln6, tech3 } = profile.community;
-    if (ln6 && fineNames[ln6.label] && profile.features.ln_frac > 0) fine.append(fineRow('长条六细类', ln6));
-    if (tech3 && fineNames[tech3.label]) fine.append(fineRow('技巧三细类', tech3));
-    const { v_j: value, label } = profile.volatility;
-    if (Number.isFinite(value)) {
-      const row = element('div', 'md-fine-row');
-      const estimate = element('dd', null, value.toFixed(2) + (volatilityNames[label] ? ' · ' + volatilityNames[label] : ''));
-      estimate.append(element('small', null, '数值越高，预计同一位玩家重打这张谱时，准确率越容易起伏。'));
-      row.append(element('dt', null, '谱内波动度'), estimate);
-      fine.append(row);
+    if (profile) {
+      const fine = element('dl', 'md-fine');
+      const { ln6, tech3 } = profile.community || {};
+      if (ln6 && fineNames[ln6.label] && profile.features?.ln_frac > 0) fine.append(fineRow('长条六细类', ln6));
+      if (tech3 && fineNames[tech3.label]) fine.append(fineRow('技巧三细类', tech3));
+      const { v_j: value, label } = profile.volatility || {};
+      if (Number.isFinite(value)) {
+        const row = element('div', 'md-fine-row');
+        const estimate = element('dd', null, value.toFixed(2) + (volatilityNames[label] ? ' · ' + volatilityNames[label] : ''));
+        estimate.append(element('small', null, '数值越高，预计同一位玩家重打这张谱时，准确率越容易起伏。'));
+        row.append(element('dt', null, '谱内波动度'), estimate);
+        fine.append(row);
+      }
+      if (fine.childElementCount) body.append(fine);
+      if (Array.isArray(profile.timeline)) body.append(timelineDetails(profile.timeline));
+    } else {
+      body.append(element('p', 'md-help', '长条 / 技巧细类、谱内波动度与逐秒键型高亮需读取本地 .osu 文件，拖入本地谱面即可查看。'));
     }
-    if (fine.childElementCount) body.append(fine);
-    body.append(timelineDetails(profile.timeline));
     panel.append(body);
   });
   return panel;

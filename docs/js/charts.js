@@ -153,6 +153,7 @@ export function createRateChart({ points, rate, references, onRate }) {
 }
 
 export function createRatePanel({ state, rate = 1, references, nActions = 0, nLongNotes = 0, seconds,
+  catalogOnly = false, onUnsupported = null,
   getPoints, onPreview, onSelect, computeAnchor, cancelAnchor }) {
   const section = node('section', 'rate-panel');
   section.setAttribute('aria-label', '倍速调节');
@@ -166,7 +167,7 @@ export function createRatePanel({ state, rate = 1, references, nActions = 0, nLo
     slider.value = value;
     if (format) number.value = value.toFixed(2);
     for (const chip of chips.children) chip.setAttribute('aria-pressed', Number(chip.value) === value);
-    longNote.hidden = !longChart || cached(value);
+    longNote.hidden = catalogOnly || !longChart || cached(value);
     onPreview?.(value);
   }
   function select(value) {
@@ -225,7 +226,7 @@ export function createRatePanel({ state, rate = 1, references, nActions = 0, nLo
       const children = [];
       if (phase === 'failed') children.push(node('p', 'chart-note dan-caution', `计算中断：${state.error}。已完成的倍速已保留。`));
       if (phase === 'stopped') children.push(node('p', 'chart-note', `已停止全倍速计算，已保留 ${7 - missing.length} 个锚点。`));
-      children.push(button('生成全倍速曲线（0.50×–2.00×）', 'curve-generate', state.request));
+      children.push(button('生成全倍速曲线（0.50×–2.00×）', 'curve-generate', catalogOnly ? () => onUnsupported?.('curve') : state.request));
       curveArea.replaceChildren(...children);
     }
     if (focusRole) {
@@ -242,6 +243,6 @@ export function createRatePanel({ state, rate = 1, references, nActions = 0, nLo
   lifecycle.append(curveArea);
   section.append(lifecycle);
   for (const chip of chips.children) chip.setAttribute('aria-pressed', Number(chip.value) === current);
-  longNote.hidden = !longChart || cached(current);
+  longNote.hidden = catalogOnly || !longChart || cached(current);
   return section;
 }

@@ -1,4 +1,5 @@
 // Static MD5-sharded v4 catalog lookup with strict validation and silent local fallback.
+import { Inflate } from '../vendor/fflate/fflate.mjs';
 import { md5Hex } from './md5.js';
 import { AXES } from './md-display.mjs';
 import { prepareFeatureNotes } from './features.js';
@@ -9,7 +10,7 @@ import { needsV4 } from './v4-star.js';
 
 export const CATALOG_TIMEOUT_MS = 1500;
 const SV_LIMIT = 0.10;
-const ALLOWED_MODEL_VERSIONS = new Set(['v4-2026-11-23']);
+export const ALLOWED_MODEL_VERSIONS = new Set(['v4-2026-11-23']);
 const DIM_IDS = ['jack', 'stream', 'chordstream', 'tech', 'ln', 'stamina'];
 const SUPPORT = {
   nm: { starMax: 8.635111934080124, thMin: -1.038256169075212, thMax: 2.5563537885862537, scope: '排名谱读数' },
@@ -20,6 +21,8 @@ const REJECT_MSG = {
   not_4k: '不是 4K 谱面，无法计算（只支持 4 键）。',
   too_few_notes: '物件少于 20 个，无法计算。',
 };
+const DIM_STAR_MIN = -1.0;
+const AXIS_STAR_MIN = -0.25;
 const MD5_RE = /^[0-9a-f]{32}$/;
 
 const hasOwn = (obj, key) => Object.hasOwn(obj, key);
@@ -47,14 +50,196 @@ export function isCatalogEligible({ mode, rate = 1, hit = '', odOverride = null,
   return true;
 }
 
-async function fetchJsonWithTimeout(url, fetchImpl, timeoutMs) {
+const ALLOWED_SHARD_EXTS = new Set(['.json', '.json.gz']);
+
+export function shardExt(manifest, kind) {
+  const ext = manifest?.shards?.[kind]?.ext;
+  return typeof ext === 'string' && ALLOWED_SHARD_EXTS.has(ext) ? ext : '.json';
+}
+
+let crc32Table = null;
+
+function ieeeCrc32(bytes) {
+  if (!crc32Table) {
+    crc32Table = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      crc32Table[i] = c >>> 0;
+    }
+  }
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = crc32Table[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function gunzipFallbackVerified(buf) {
+  if (buf.length < 18) throw new Error('gzip data too short');
+  if (buf[0] !== 0x1f || buf[1] !== 0x8b || buf[2] !== 8) {
+    throw new Error('invalid gzip header');
+  }
+  const flg = buf[3];
+  if (flg & 0xe0) throw new Error('invalid gzip header flags');
+  const trailerStart = buf.length - 8;
+  let off = 10;
+  if (flg & 0x04) {
+    if (off + 2 > trailerStart) throw new Error('truncated gzip extra field');
+    const xlen = buf[off] | (buf[off + 1] << 8);
+    off += 2 + xlen;
+    if (off > trailerStart) throw new Error('truncated gzip extra payload');
+  }
+  if (flg & 0x08) {
+    while (off < trailerStart && buf[off] !== 0) off++;
+    if (off >= trailerStart) throw new Error('unterminated gzip filename');
+    off++;
+  }
+  if (flg & 0x10) {
+    while (off < trailerStart && buf[off] !== 0) off++;
+    if (off >= trailerStart) throw new Error('unterminated gzip comment');
+    off++;
+  }
+  if (flg & 0x02) {
+    if (off + 2 > trailerStart) throw new Error('truncated gzip header crc');
+    const expectedHcrc = buf[off] | (buf[off + 1] << 8);
+    const actualHcrc = ieeeCrc32(buf.subarray(0, off)) & 0xffff;
+    if (actualHcrc !== expectedHcrc) throw new Error('gzip header CRC16 mismatch');
+    off += 2;
+  }
+  if (off >= trailerStart) throw new Error('empty gzip deflate payload');
+
+  const chunks = [];
+  let total = 0;
+  const inf = new Inflate((chunk) => {
+    chunks.push(chunk);
+    total += chunk.byteLength;
+  });
+  inf.push(buf.subarray(off, trailerStart), true);
+  const expectedRemBytes = inf.s.p > 0 ? 1 : 0;
+  if (!inf.s.f || inf.s.l || inf.p.length !== expectedRemBytes) {
+    throw new Error('invalid or trailing gzip deflate stream');
+  }
+
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const c of chunks) {
+    out.set(c, pos);
+    pos += c.byteLength;
+  }
+
+  const trailer = new DataView(buf.buffer, buf.byteOffset + trailerStart, 8);
+  const expectedCrc = trailer.getUint32(0, true);
+  const expectedSize = trailer.getUint32(4, true);
+  if ((out.length >>> 0) !== expectedSize) {
+    throw new Error('gzip ISIZE mismatch');
+  }
+  if (ieeeCrc32(out) !== expectedCrc) {
+    throw new Error('gzip CRC32 mismatch');
+  }
+  return out;
+}
+
+async function gunzipNativeStream(ds, buf, timeoutMs) {
+  const reader = ds.readable.getReader();
+  const writer = ds.writable.getWriter();
+  let timer;
+  let timedOut = false;
+
+  const readAll = (async () => {
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) {
+      out.set(c, off);
+      off += c.byteLength;
+    }
+    return out;
+  })();
+
+  const writeAll = (async () => {
+    await writer.write(buf);
+    await writer.close();
+  })();
+
+  writeAll.catch(() => {});
+  readAll.catch(() => {});
+  const work = Promise.all([writeAll, readAll]).then(([, out]) => out);
+  work.catch(() => {});
+
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      reader.cancel().catch(() => {});
+      writer.abort().catch(() => {});
+      const err = new Error('gzip decompression timeout');
+      err.name = 'AbortError';
+      reject(err);
+    }, Math.max(1, timeoutMs));
+  });
+
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+    if (!timedOut) {
+      try { reader.releaseLock(); } catch { /* ignore */ }
+    }
+  }
+}
+
+export async function decompressGzipBytes(bytes, { timeoutMs = CATALOG_TIMEOUT_MS, forceFallback = false } = {}) {
+  const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (buf.length < 18) throw new Error('gzip data too short');
+  if (!forceFallback && typeof DecompressionStream === 'function') {
+    let ds = null;
+    try {
+      ds = new DecompressionStream('gzip');
+    } catch {
+      ds = null;
+    }
+    if (ds) {
+      // Once native gzip stream is supported, NEVER fall back on CRC/data/truncation/timeout failures!
+      return await gunzipNativeStream(ds, buf, timeoutMs);
+    }
+  }
+  return gunzipFallbackVerified(buf);
+}
+
+export async function parseJsonBytes(bytes, { timeoutMs = CATALOG_TIMEOUT_MS, forceFallback = false } = {}) {
+  const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (buf.length === 0) return null;
+  const isGzip = buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+  const plain = isGzip ? await decompressGzipBytes(buf, { timeoutMs, forceFallback }) : buf;
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(plain);
+  return JSON.parse(text);
+}
+
+export async function fetchJsonWithTimeout(url, fetchImpl, timeoutMs) {
   if (!(timeoutMs > 0)) return null;
+  const deadline = performance.now() + timeoutMs;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetchImpl(url, { signal: controller.signal });
     if (!res || !res.ok) return null;
-    return await res.json();
+    if (typeof res.arrayBuffer === 'function') {
+      const buf = new Uint8Array(await res.arrayBuffer());
+      const rem = deadline - performance.now();
+      if (!(rem > 0)) return null;
+      return await parseJsonBytes(buf, { timeoutMs: rem });
+    }
+    if (typeof res.json === 'function') {
+      return await res.json();
+    }
+    return null;
   } catch {
     return null;
   } finally {
@@ -90,7 +275,7 @@ export function validManifest(data) {
   return { ...data, enabled, rev };
 }
 
-function catalogBase(baseUrl) {
+export function catalogBase(baseUrl) {
   return baseUrl ? new URL(baseUrl) : new URL('../catalog/v4/', import.meta.url);
 }
 
@@ -108,34 +293,45 @@ export function getCatalogManifest({ fetchImpl = globalThis.fetch, baseUrl = nul
   return promise;
 }
 
-function parseShardPayload(data, manifest) {
+function parseShardPayload(data, manifest, expectedPrefix = null) {
   if (!isPlainObj(data)) return null;
+  let maps;
   // Wrapped format: { schema_version, model_version, maps: { <md5>: record } }
   if (hasOwn(data, 'maps') || hasOwn(data, 'schema_version') || hasOwn(data, 'model_version')) {
     if (data.schema_version !== 1) return null;
     if (data.model_version !== manifest.model_version) return null;
     if (!isPlainObj(data.maps)) return null;
-    return data.maps;
+    maps = data.maps;
+  } else {
+    // Flat production format: { "<32-hex-md5>": record, ... }
+    maps = data;
   }
-  // Flat production format: { "<32-hex-md5>": record, ... }
-  for (const key of Object.keys(data)) {
+  const keys = Object.keys(maps);
+  if (keys.length === 0) return null;
+  for (const key of keys) {
     if (!MD5_RE.test(key)) return null;
+    if (expectedPrefix && key.slice(0, 2) !== expectedPrefix) return null;
   }
-  return data;
+  return maps;
 }
 
-async function loadShard(prefix, manifest, { fetchImpl, baseUrl, timeoutMs, useCache }) {
+export async function loadCatalogShard(prefix, manifest, { fetchImpl = globalThis.fetch, baseUrl = null, timeoutMs = CATALOG_TIMEOUT_MS, useCache = true } = {}) {
   const cacheKey = `${manifest.rev}:${prefix}`;
   if (useCache && !baseUrl && shardCache.has(cacheKey)) return shardCache.get(cacheKey);
-  const url = new URL(`md5/${prefix}.json?r=${encodeURIComponent(manifest.rev)}`, catalogBase(baseUrl));
+  const ext = shardExt(manifest, 'md5');
+  const url = new URL(`md5/${prefix}${ext}?r=${encodeURIComponent(manifest.rev)}`, catalogBase(baseUrl));
   const promise = fetchJsonWithTimeout(url, fetchImpl, timeoutMs)
-    .then(data => parseShardPayload(data, manifest), () => null)
+    .then(data => parseShardPayload(data, manifest, prefix), () => null)
     .then(val => {
       if (!val && useCache && !baseUrl && shardCache.get(cacheKey) === promise) shardCache.delete(cacheKey);
       return val;
     });
   if (useCache && !baseUrl) shardCache.set(cacheKey, promise);
   return promise;
+}
+
+export function evictCatalogShard(prefix, manifest) {
+  if (manifest?.rev) shardCache.delete(`${manifest.rev}:${prefix}`);
 }
 
 function loadFineProfile() {
@@ -210,7 +406,7 @@ function matchPeakWindow(segments, explicitPeak) {
   return best ? { startS: best.startS, endS: best.endS, star: explicitPeak.star } : explicitPeak;
 }
 
-export function decodeSeg10s(seg10s, durationS, peak10s = null, localWindows = null) {
+export function decodeSeg10s(seg10s, durationS, peak10s = null, localWindows = null, { allowSyntheticWindows = false } = {}) {
   const peakInfo = normalizePeak(peak10s);
   if (peakInfo.kind === 'invalid') return null;
 
@@ -221,31 +417,67 @@ export function decodeSeg10s(seg10s, durationS, peak10s = null, localWindows = n
     return { segments: [], hardest: peakInfo.value };
   }
 
-  // Flat production format: signed integer array aligned 1:1 with chartWindows
+  // Flat production format: signed integer array aligned 1:1 with chartWindows (or synthetic 5s/10s windows without local .osu)
   if (Array.isArray(seg10s)) {
-    if (!Array.isArray(localWindows) || seg10s.length !== localWindows.length) return null;
     const segments = [];
     let dense = null, sparseBest = null;
-    for (let i = 0; i < seg10s.length; i++) {
-      const code = seg10s[i];
-      if (!isInt(code)) return null;
-      const win = localWindows[i];
-      const nObj = win.to - win.from;
-      if (nObj === 0) {
-        if (code !== 0) return null;
+    if (Array.isArray(localWindows)) {
+      if (seg10s.length !== localWindows.length) return null;
+      for (let i = 0; i < seg10s.length; i++) {
+        const code = seg10s[i];
+        if (!isInt(code)) return null;
+        const win = localWindows[i];
+        const nObj = win.to - win.from;
+        if (nObj === 0) {
+          if (code !== 0) return null;
+        } else {
+          if (code === 0) return null;
+          if ((code < 0) !== Boolean(win.sparse)) return null;
+        }
+        const startS = win.startMs / 1000;
+        const endS = win.endMs / 1000;
+        const sparse = nObj < 8;
+        const star = code === 0 ? null : Math.abs(code) / 100;
+        segments.push({ startS, endS, star, nObj, sparse });
+        if (star !== null) {
+          if (!sparse && (!dense || star > dense.star)) dense = { startS, endS, star };
+          if (sparse && (!sparseBest || star > sparseBest.star)) sparseBest = { startS, endS, star };
+        }
+      }
+    } else if (allowSyntheticWindows) {
+      const n = seg10s.length;
+      if (n === 0 || !isNum(durationS) || durationS < 0) return null;
+      if (n === 1) {
+        if (durationS > 10.01) return null;
       } else {
-        if (code === 0) return null;
-        if ((code < 0) !== Boolean(win.sparse)) return null;
+        if (!(5 * (n - 2) < durationS - 10 + 0.01 && durationS - 10 - 0.01 <= 5 * (n - 1))) return null;
       }
-      const startS = win.startMs / 1000;
-      const endS = win.endMs / 1000;
-      const sparse = nObj < 8;
-      const star = code === 0 ? null : Math.abs(code) / 100;
-      segments.push({ startS, endS, star, nObj, sparse });
-      if (star !== null) {
-        if (!sparse && (!dense || star > dense.star)) dense = { startS, endS, star };
-        if (sparse && (!sparseBest || star > sparseBest.star)) sparseBest = { startS, endS, star };
+      for (let i = 0; i < n; i++) {
+        const code = seg10s[i];
+        if (!isInt(code)) return null;
+        let startS, endS;
+        if (n === 1) {
+          startS = 0;
+          endS = durationS > 0 ? Math.round(durationS * 100) / 100 : 10;
+        } else if (i < n - 1) {
+          startS = i * 5;
+          endS = startS + 10;
+        } else {
+          endS = Math.round(Math.max(durationS, (n - 2) * 5 + 10) * 100) / 100;
+          startS = Math.round(Math.max(0, endS - 10) * 100) / 100;
+        }
+        const empty = code === 0;
+        const sparse = code <= 0;
+        const star = empty ? null : Math.abs(code) / 100;
+        const nObj = empty ? 0 : sparse ? 1 : 8;
+        segments.push({ startS, endS, star, nObj, sparse });
+        if (star !== null) {
+          if (!sparse && (!dense || star > dense.star)) dense = { startS, endS, star };
+          if (sparse && (!sparseBest || star > sparseBest.star)) sparseBest = { startS, endS, star };
+        }
       }
+    } else {
+      return null;
     }
     let hardest = dense ?? sparseBest;
     if (peakInfo.kind === 'number') {
@@ -354,7 +586,7 @@ function parseDimEntry(id, raw) {
     return null;
   }
   if (share < 0 || share > 1) return null;
-  if (star !== null && star < 0) return null;
+  if (star !== null && star < DIM_STAR_MIN) return null;
   return { id, star: display ? star : null, share, display: display && star !== null };
 }
 
@@ -382,7 +614,7 @@ export function decodeDims(dims, isSv = false) {
 
 function validAxisNums(s, sh) {
   if (!s.ok || !sh.ok) return false;
-  if (s.value !== null && s.value < 0) return false;
+  if (s.value !== null && s.value < AXIS_STAR_MIN) return false;
   if (sh.value !== null && (sh.value < 0 || sh.value > 1)) return false;
   return true;
 }
@@ -512,7 +744,7 @@ export async function lookupV4Catalog({
   };
   const shardBudget = remainingMs();
   if (!(shardBudget > 0)) return null;
-  const maps = await loadShard(prefix, manifest, { fetchImpl, baseUrl, timeoutMs: shardBudget, useCache });
+  const maps = await loadCatalogShard(prefix, manifest, { fetchImpl, baseUrl, timeoutMs: shardBudget, useCache });
   if (!maps || !hasOwn(maps, md5)) return null;
   const record = maps[md5];
   if (!isPlainObj(record)) return rejectShard();
@@ -522,8 +754,9 @@ export async function lookupV4Catalog({
   const meta = metadata(text);
   const base = {
     title: meta.title, artist: meta.artist, version: meta.version, creator: meta.creator,
-    beatmapId: meta.beatmapId || (isInt(record.beatmap_id) && record.beatmap_id > 0 ? String(record.beatmap_id) : null),
-    beatmapSetId: meta.beatmapSetId, md5, mode: meta.mode, keys: meta.keys,
+    beatmapId: (isInt(record.beatmap_id) && record.beatmap_id > 0 ? String(record.beatmap_id) : null) || meta.beatmapId,
+    beatmapSetId: (isInt(record.beatmapset_id) && record.beatmapset_id > 0 ? String(record.beatmapset_id) : null) || meta.beatmapSetId,
+    md5, mode: meta.mode, keys: meta.keys,
   };
 
   let chart, parsed;
@@ -534,7 +767,7 @@ export async function lookupV4Catalog({
   } catch (e) {
     if (e instanceof ChartError && REJECT_MSG[e.reason]) {
       return {
-        ok: false, reason: e.reason, message: REJECT_MSG[e.reason], detail: e.message,
+        ok: false, model: 'v4', reason: e.reason, message: REJECT_MSG[e.reason], detail: e.message,
         rate, ...base, catalogHit: true,
       };
     }
@@ -673,6 +906,154 @@ export async function lookupV4Catalog({
     v4,
     v4Computed: true,
     legacyPending: !v2,
+    seconds: elapsedMs / 1000,
+  };
+}
+
+export function buildCatalogOnlyResult({ record, manifest, meta = null, rate = 1, elapsedMs = 0 } = {}) {
+  if (!isPlainObj(record) || !isPlainObj(manifest)) return null;
+  if (rate !== 1 && rate !== 1.5) return null;
+  const md5 = typeof record.md5 === 'string' && MD5_RE.test(record.md5.toLowerCase()) ? record.md5.toLowerCase() : null;
+  if (!md5) return null;
+
+  const bidNum = isInt(record.beatmap_id) && record.beatmap_id > 0 ? record.beatmap_id : null;
+  const bsidNum = isInt(record.beatmapset_id) && record.beatmapset_id > 0 ? record.beatmapset_id : null;
+  const approved = isInt(record.approved) ? record.approved : (isInt(meta?.approved) ? meta.approved : null);
+  const title = meta?.displayTitle || meta?.titleUnicode || meta?.title || '';
+  const artist = meta?.displayArtist || meta?.artistUnicode || meta?.artist || '';
+  const base = {
+    title,
+    artist,
+    version: meta?.version || '',
+    creator: meta?.creator || '',
+    beatmapId: bidNum ? String(bidNum) : (meta?.beatmapId ? String(meta.beatmapId) : null),
+    beatmapSetId: bsidNum ? String(bsidNum) : (meta?.beatmapSetId ? String(meta.beatmapSetId) : null),
+    approved,
+    md5,
+    mode: '3',
+    keys: '4',
+  };
+
+  if (record.status === 'excluded') {
+    const reason = typeof record.excluded_reason === 'string' && REJECT_MSG[record.excluded_reason]
+      ? record.excluded_reason
+      : 'too_few_notes';
+    return {
+      ok: false,
+      model: 'v4',
+      reason,
+      message: REJECT_MSG[reason],
+      detail: typeof record.excluded_reason === 'string' ? record.excluded_reason : reason,
+      rate,
+      ...base,
+      catalogHit: true,
+      fromCatalog: true,
+    };
+  }
+  if (record.status !== 'ok' && record.status !== 'unreliable') return null;
+  if (!isNum(record.od)) return null;
+  if (record.warnings !== undefined) {
+    if (!Array.isArray(record.warnings) || record.warnings.some(w => typeof w !== 'string')) return null;
+  }
+  if (record.set_sb !== undefined && record.set_sb !== 0 && record.set_sb !== 1 && !isBool(record.set_sb)) return null;
+
+  const block = rate === 1 ? record.nm : record.dt;
+  if (!isPlainObj(block)) return null;
+  if (!isNum(block.total) || block.total < 0 || !isNum(block.theta)) return null;
+  if (block.oor !== undefined && !isBool(block.oor) &&
+      !(Array.isArray(block.oor) && block.oor.every(s => typeof s === 'string'))) {
+    return null;
+  }
+
+  const nNotes = record.n_obj !== undefined ? record.n_obj : record.n_notes;
+  const nLongNotes = record.n_ln;
+  const durNm = record.dur_s;
+  if (!isInt(nNotes) || nNotes < 0) return null;
+  if (!isInt(nLongNotes) || nLongNotes < 0 || nLongNotes > nNotes) return null;
+  if (!isNum(durNm) || durNm < 0) return null;
+  const durationS = durNm / rate;
+  const nActions = nNotes + nLongNotes;
+
+  const warnSet = new Set((record.warnings || []).map(s => s.toLowerCase()));
+  const sv = warnSet.has('has_sv') || warnSet.has('sv') || (isNum(record.sv_frac) && record.sv_frac > SV_LIMIT);
+  const hasOsb = warnSet.has('has_osb') || warnSet.has('osb') || record.set_sb === 1 || record.set_sb === true;
+  const sbCount = isInt(record.sb_lines) ? record.sb_lines : 0;
+  const storyboard = warnSet.has('has_sb') || warnSet.has('sb') || warnSet.has('storyboard') || hasOsb || sbCount >= 1;
+  const flags = {
+    sv,
+    svFrac: isNum(record.sv_frac) ? record.sv_frac : 0,
+    storyboard,
+    sbLines: sbCount,
+    oszHasOsb: hasOsb,
+    jackHeavy: false,
+    jackShare: 0,
+  };
+
+  const warnOor = warnSet.has('oor') || (rate === 1
+    ? (warnSet.has('oor_nm') || warnSet.has('out_of_range_nm'))
+    : (warnSet.has('oor_dt') || warnSet.has('out_of_range_dt')));
+  const outOfRangeReasons = oorReasons(block.total, block.theta, block.oor, warnOor, rate);
+  const outOfRange = outOfRangeReasons.length > 0;
+
+  const segDecoded = decodeSeg10s(block.seg_10s, durationS, block.peak_10s, null, { allowSyntheticWindows: true });
+  if (segDecoded === null) return null;
+
+  const dimsDecoded = decodeDims(block.dims, flags.sv);
+  if (dimsDecoded === null) return null;
+
+  const axesDecoded = decodeAxes8(block.axes8, flags.sv);
+  if (axesDecoded === false) return null;
+  const multidim = axesDecoded ? { axes: axesDecoded, profile: null, lossSource: 'static_catalog' } : null;
+
+  const v2Parsed = parseV2Field(block.v2);
+  if (!v2Parsed.ok) return null;
+  const v2 = v2Parsed.value;
+
+  const odGt10 = warnSet.has('od_gt_10') || record.od > 10;
+  const reliable = !(flags.sv || flags.storyboard || outOfRange);
+  const blockFlag = typeof block.flag === 'string' ? block.flag : '';
+  const v4 = {
+    ok: true,
+    star: block.total,
+    theta: block.theta,
+    flag: blockFlag,
+    thetaFlag: blockFlag,
+    untested: odGt10,
+    itemsUntested: rate !== 1 || odGt10,
+    items: dimsDecoded.items,
+    stamina: dimsDecoded.stamina,
+    segments: segDecoded.segments,
+    hardest: segDecoded.hardest,
+    multidim,
+    v2,
+    outOfRange,
+    outOfRangeReasons,
+    reliable,
+    backend: 'catalog',
+    catalogModel: manifest.model_version,
+    catalogRev: manifest.rev,
+    ms: elapsedMs,
+  };
+
+  return {
+    ok: true,
+    ...base,
+    rate,
+    hit: '',
+    odOverride: null,
+    od: record.od,
+    nNotes,
+    nActions,
+    nLongNotes,
+    lnFrac: nNotes ? nLongNotes / nNotes : 0,
+    durationS,
+    repairs: [],
+    bpm: null,
+    flags,
+    v4,
+    v4Computed: true,
+    legacyPending: false,
+    fromCatalog: true,
     seconds: elapsedMs / 1000,
   };
 }

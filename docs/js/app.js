@@ -24,6 +24,12 @@ import { createAccChart, createRatePanel } from './charts.js';
 import { normalizeRate, settingKey, createRateCurveState } from './rate-curve.js';
 import { droppedRecords, fileRecords } from './app-import.js';
 import { isCatalogEligible, lookupV4Catalog } from './v4-catalog.js';
+import {
+  CATALOG_LOCAL_ONLY_NOTE, catalogIdentityMatchesRecord, catalogNotFoundMessage,
+  catalogRecordMatchesQuery, createCatalogSelectGuard, evictSearchIndex,
+  getLoadedSearchIndex, loadSearchIndex, lookupCatalogBeatmap, metaFromIndexEntry,
+  parseSearchQuery, parseUrlBeatmapParam, rebuildCatalogResultForRate, searchCatalogIndex,
+} from './v4-search.js';
 
 const EXP_KEY = 'osu-star-experimental';
 const RATES = [1, 0.75, 1.5];
@@ -66,6 +72,7 @@ const state = {
   jobs: [],
   loadErrors: new Map(),
   importEpoch: 0,
+  selectGuard: createCatalogSelectGuard(),
   uid: 0,
   job: 0,
   mod: loadMod(),
@@ -131,6 +138,7 @@ function usableResult(it, rate, { mode = state.starModel, od = activeOd(), exper
   const key = settingKey(rate, od);
   const have = resultFor(it, key);
   if (!have || !have.ok) return have;
+  if (it.fromCatalog && !it.bytes) return have;
   if (have.v4?.backend === 'catalog' && !isCatalogEligible({ mode, rate, hit: '', odOverride: od, experimental })) {
     if (have.legacyComputed || have.v3Computed || have.cnnComputed || have.subComputed) {
       const stripped = { ...have, v4Computed: false };
@@ -356,6 +364,7 @@ const isVisible = it => !it.group || it.group.active === it;
 const selectionKey = it => settingKey(it.rate, activeOd());
 
 function enqueue(it, rate, kind, {mode = state.starModel, sub = state.experimental, od = activeOd()} = {}) {
+  if (!it.bytes) return Promise.reject(new Error(CATALOG_LOCAL_ONLY_NOTE));
   const key = settingKey(rate, od);
   const have = usableResult(it, rate, { mode, od, experimental: sub });
   if (have && !(kind === 'legacy' && have.legacyPending) && !scoreRequest(have, mode, sub)) return Promise.resolve(have);
@@ -401,6 +410,11 @@ function pump() {
       renderItem(job.it);
     }
     try {
+      if (!job.it.bytes) {
+        state.current = null;
+        job.reject(new Error(CATALOG_LOCAL_ONLY_NOTE));
+        continue;
+      }
       const bytes = job.it.bytes.slice();
       state.worker.postMessage({ ...request, id: job.id, bytes, name: job.it.name, oszHasOsb: job.it.oszHasOsb,
         rate: job.rate, odOverride: job.od, theta: have?.theta }, [bytes.buffer]);
@@ -518,7 +532,47 @@ function forceLocalRecalc(it) {
   displayScore(it);
 }
 
+function displayCatalogOnly(it) {
+  it.rev++;
+  it.v3Pending = false;
+  it.recalcNotice = null;
+  if (it.rejectAll) {
+    it.catalogLimitNotice = null;
+    Object.assign(it, { status: 'done', result: it.rejectAll, error: null });
+    renderItem(it);
+    return;
+  }
+  const mode = state.starModel;
+  const od = activeOd();
+  const rate = it.rate;
+  const rateOk = rate === 1 || rate === 1.5;
+  const odOk = od === null;
+  const hasV4 = rateOk && odOk && needsV4(mode);
+  const limited = !rateOk || !odOk || mode !== 'v4' || state.experimental;
+  it.catalogLimitNotice = limited ? CATALOG_LOCAL_ONLY_NOTE : null;
+
+  if (hasV4 && it.catalogRecord && it.catalogManifest) {
+    const key = settingKey(rate, null);
+    let res = it.results.get(key);
+    if (!res) {
+      res = rebuildCatalogResultForRate(it.catalogRecord, it.catalogManifest, it.catalogMeta, rate);
+      if (res) it.results.set(key, res);
+    }
+    if (res) {
+      Object.assign(it, { status: 'done', result: res, error: null });
+      renderItem(it);
+      return;
+    }
+  }
+  Object.assign(it, { status: 'catalog_limited', result: null, error: null });
+  renderItem(it);
+}
+
 function displayScore(it) {
+  if (it.fromCatalog && !it.bytes) {
+    displayCatalogOnly(it);
+    return;
+  }
   const rev = ++it.rev;
   const key = selectionKey(it);
   const mode = state.starModel, od = activeOd(), experimental = state.experimental, rate = it.rate;
@@ -876,11 +930,18 @@ function ratePanel(it, result, onPreview) {
   const curveKey = state.starModel + '|' + String(activeOd());
   if (!it.curves.has(curveKey)) it.curves.set(curveKey, createRateCurveState());
   const counts = result || it.header;
-  const isCatalog = (result?.v4?.backend || it.result?.v4?.backend) === 'catalog';
+  const isCatalog = (result?.v4?.backend || it.result?.v4?.backend) === 'catalog' || Boolean(it.fromCatalog);
+  const catalogOnly = Boolean(it.fromCatalog && !it.bytes);
   return createRatePanel({
     state: it.curves.get(curveKey), rate: it.rate, references: referencesFor(result || { model: state.starModel === 'both' ? 'v4' : state.starModel }).data,
     nActions: counts.nActions ?? ((counts.nObjects || 0) + (counts.nLongNotes || 0)), nLongNotes: counts.nLongNotes ?? Math.round(counts.nNotes * counts.lnFrac || 0),
-    seconds: isCatalog ? null : result?.seconds, onPreview,
+    seconds: isCatalog ? null : result?.seconds,
+    catalogOnly,
+    onUnsupported() {
+      it.catalogLimitNotice = CATALOG_LOCAL_ONLY_NOTE;
+      renderItem(it);
+    },
+    onPreview,
     getPoints() {
       const points = [];
       for (const [key, raw] of it.results) {
@@ -910,7 +971,7 @@ function renderItem(it) {
   if (!isVisible(it)) { syncTabs(it.group); return; }
   const cv = it.status === 'done' ? cardView(it.result, state.starModel) : {};
   const r = cv.r?.ok && !cv.fail ? cv.r : null;
-  const meta = mergeMeta(it.header, r);
+  const meta = mergeMeta(it.header, r || cv.r);
   const el = it.el;
   el.className = 'card';
   const score = h('div', { class: 'score-block' },
@@ -918,10 +979,29 @@ function renderItem(it) {
     h('span', { class: 'mod-tag', text: MODEL_NAMES[r?.model || (r ? 'p1h' : state.starModel)] + ' · ' + it.rate.toFixed(2) + '×' }));
   if (cv.comparison) score.append(h('small', { class: 'star-alt', text: 'v3 ★ ' + fmtStar(cv.comparison.star) + ' · ' + fmtDelta(cv.comparison.star - r.star) }));
   if (state.experimental && Number.isFinite(r?.sub?.v2?.star)) score.append(h('small', { class: 'star-alt', text: 'LN 口径 ★ ' + fmtStar(r.sub.v2.star) }));
+  const approved = r?.approved ?? it.header.approved ?? null;
+  const approvedBadge = approved === 1
+    ? h('span', { class: 'approved-badge ranked', text: 'Ranked' })
+    : approved === 4
+      ? h('span', { class: 'approved-badge loved', text: 'Loved' })
+      : null;
+  const beatmapIdStr = meta.beatmapId && /^[1-9]\d*$/.test(String(meta.beatmapId)) ? String(meta.beatmapId) : null;
+  const subParts = [];
+  if (meta.creator) subParts.push(h('span', { text: '谱师 ' + meta.creator }));
+  if (it.fromCatalog && beatmapIdStr) {
+    subParts.push(h('a', {
+      class: 'catalog-link',
+      href: 'https://osu.ppy.sh/b/' + beatmapIdStr,
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      text: 'osu! 官网 ↗',
+    }));
+  }
   const head = h('div', { class: 'card-head' },
     h('div', { class: 'info' }, h('span', { class: 'key-badge', text: it.header.circleSize ? it.header.circleSize + 'K' : '谱面' }),
+      approvedBadge,
       h('h3', { class: 'name', text: displayName(meta, it.name) }),
-      meta.creator ? h('p', { class: 'sub muted', text: '谱师 ' + meta.creator }) : null), score);
+      subParts.length ? h('p', { class: 'sub muted' }, ...subParts) : null), score);
   const strip = h('div', { class: 'meta-strip' });
   function stat(label, text) {
     const value = h('strong', { text });
@@ -950,7 +1030,7 @@ function renderItem(it) {
   if (r) {
     const de = danEstimateRow(r);
     if (de) head.append(h('div', { class: 'score-details' }, de));
-    if (it.result.legacyPending) {
+    if (it.result.legacyPending && it.bytes) {
       const key = selectionKey(it), rev = it.rev;
       const pending = it.legacyTask?.key === key;
       const more = button(pending ? '取消面段位与旧版补算' : '计算面段位与旧版读数', () => {
@@ -980,12 +1060,13 @@ function renderItem(it) {
     }
     if (cv.notice) append(h('p', { class: 'note', text: cv.notice }));
     if (it.recalcNotice) append(h('p', { class: 'note', text: it.recalcNotice }));
+    if (it.catalogLimitNotice) append(h('p', { class: 'note catalog-limit-note', text: it.catalogLimitNotice }));
     if (it.result?.v4?.ok === false && needsV4(state.starModel)) append(button('重试星数 v4', retryLoad));
     if (it.v3Pending && state.starModel === 'both' && !cv.comparison) {
       append(h('section', { class: 'sub-items new-star', 'aria-label': '星数 v3 对比' },
         h('h3', { text: '星数 v3 对比' }),
         h('p', { class: 'muted sub-caption v3-pending-stage', text: `${it.stage || '正在本地计算星数 v3 对比'}…` })));
-    } else if (cv.comparison || cv.comparisonMessage) {
+    } else if ((cv.comparison || cv.comparisonMessage) && (it.bytes || cv.comparison)) {
       append(comparisonPanel(cv));
     }
     const reasons = unreliableReasons(r);
@@ -998,8 +1079,8 @@ function renderItem(it) {
     if (r.model === 'v4' && backend === 'catalog') {
       const modelTag = it.result.v4.catalogModel || 'v4-2026-11-23';
       append(h('div', { class: 'catalog-bar' },
-        h('span', { class: 'catalog-badge', text: `静态预计算 · ${modelTag}` }),
-        button('本地重算', () => forceLocalRecalc(it), 'recalc-local')));
+        h('span', { class: 'catalog-badge', text: it.bytes ? `静态预计算 · ${modelTag}` : `静态目录 · ${modelTag}` }),
+        it.bytes ? button('本地重算', () => forceLocalRecalc(it), 'recalc-local') : null));
     }
     if (r.model === 'v4' && backend) append(h('details', null,
       h('summary', { text: '计算信息' }),
@@ -1017,15 +1098,17 @@ function renderItem(it) {
         if (restored && it.result?.ok && scoreRequest(it.result, state.starModel, state.experimental)) displayScore(it);
         else renderItem(it);
       }, 'cancel')));
+  } else if (it.status === 'catalog_limited') {
+    append(h('p', { class: 'note catalog-limit-note', text: it.catalogLimitNotice || CATALOG_LOCAL_ONLY_NOTE }));
   } else {
     append(h('p', { class: 'msg muted', text: cv.fail || it.result?.message || (it.status === 'cancelled' ? '已取消计算。' : it.error || '没有读数') }));
-    if (it.status === 'failed' || it.status === 'cancelled') append(button('重新计算', () => displayScore(it)));
+    if ((it.status === 'failed' || it.status === 'cancelled') && it.bytes) append(button('重新计算', () => displayScore(it)));
   }
   if (!it.rejectAll && !it.skip) append(ratePanel(it, r, preview));
   if (r) {
     if (state.ladder) append(createAccChart({ params: state.ladder, result: r, references: referencesFor(r).data, acc: it.ladderT ?? 96, onAcc(acc) { it.ladderT = acc; } }));
     else append(h('p', { class: 'muted', text: state.ladderPhase === 'loading' ? '正在加载准确率曲线…' : '准确率曲线数据暂不可用。' }));
-    const inspectable = r.model === 'v4';
+    const inspectable = r.model === 'v4' && Boolean(it.bytes);
     const svg = buildSegmentsSvg(r.segments, r.hardest, inspectable);
     if (svg) {
       const holder = h('div', { class: 'seg-svg' });
@@ -1040,15 +1123,16 @@ function renderItem(it) {
         h('p', { class: 'seg-hard', text: `最难的一段：${fmtTime(r.hardest.startS)}–${fmtTime(r.hardest.endS)}${Number.isFinite(r.hardest.star) ? ' · ★ ' + fmtStar(r.hardest.star) : ''}` }));
       append(section);
       wireInspection(section, null, it, r);
-    } else if (inspectable && Number.isFinite(r.hardest?.star)) {
+    } else if (r.model === 'v4' && Number.isFinite(r.hardest?.star)) {
+      const peakHint = it.bytes ? '点“本地重算”可看完整分段' : '拖入本地 .osu 可看完整分段';
       const section = h('section', { class: 'seg' }, h('h3', { text: '10 秒分段难度' }),
-        h('p', { class: 'seg-hard', text: `最难 10 秒峰值：★ ${fmtStar(r.hardest.star)}（DT 静态目录仅存峰值，点“本地重算”可看完整分段）` }));
+        h('p', { class: 'seg-hard', text: `最难 10 秒峰值：★ ${fmtStar(r.hardest.star)}（DT 静态目录仅存峰值，${peakHint}）` }));
       append(section);
     }
     append(danReferencePanel(r));
     if (state.experimental) append(subPanel(r));
   }
-  if (it.status === 'done') append(copyRow(it));
+  if (it.status === 'done' || (it.status === 'catalog_limited' && beatmapIdStr)) append(copyRow(it, beatmapIdStr));
   syncTabs(it.group);
 }
 function button(text, action, cls = '') {
@@ -1257,30 +1341,60 @@ function danReferencePanel(result) {
   return panel;
 }
 
-function copyRow(it) {
-  const btn = h('button', { type: 'button', class: 'btn small', text: '复制读数信息' });
-  const row = h('div', { class: 'actions' }, btn);
-  btn.addEventListener('click', async () => {
-    const cv = cardView(it.result, state.starModel);
-    const text = cardCopyText(cv, referencesFor(cv.r).data, state.v3References, {
-      header: it.header, name: it.name, p1hVer: state.ver,
-      ladderLine: state.ladder && cv.r?.ok ? ladderCopyLine(state.ladder, cv.r) : null, withSub: state.experimental,
+function shareUrlForBeatmap(beatmapId) {
+  const url = new URL(location.href);
+  url.search = '?b=' + encodeURIComponent(String(beatmapId));
+  url.hash = '';
+  return url.href;
+}
+
+function copyRow(it, beatmapIdStr = null) {
+  const row = h('div', { class: 'actions' });
+  if (it.status === 'done') {
+    const btn = h('button', { type: 'button', class: 'btn small', text: '复制读数信息' });
+    row.append(btn);
+    btn.addEventListener('click', async () => {
+      const cv = cardView(it.result, state.starModel);
+      const text = cardCopyText(cv, referencesFor(cv.r).data, state.v3References, {
+        header: it.header, name: it.name, p1hVer: state.ver, mode: state.starModel,
+        ladderLine: state.ladder && cv.r?.ok ? ladderCopyLine(state.ladder, cv.r) : null, withSub: state.experimental,
+      });
+      const ok = await copyText(text);
+      row.querySelector('textarea')?.remove();
+      if (ok) {
+        btn.textContent = '已复制';
+        btn.disabled = true;
+        setTimeout(() => { btn.textContent = '复制读数信息'; btn.disabled = false; }, 2000);
+      } else {
+        btn.textContent = '复制失败，请手动复制下面的文字';
+        const ta = h('textarea', { class: 'manual', readonly: true, rows: '8' });
+        ta.value = text;
+        row.append(ta);
+        ta.focus();
+        ta.select();
+      }
     });
-    const ok = await copyText(text);
-    row.querySelector('textarea')?.remove();
-    if (ok) {
-      btn.textContent = '已复制';
-      btn.disabled = true;
-      setTimeout(() => { btn.textContent = '复制读数信息'; btn.disabled = false; }, 2000);
-    } else {
-      btn.textContent = '复制失败，请手动复制下面的文字';
-      const ta = h('textarea', { class: 'manual', readonly: true, rows: '8' });
-      ta.value = text;
-      row.append(ta);
-      ta.focus();
-      ta.select();
-    }
-  });
+  }
+  if (it.fromCatalog && beatmapIdStr) {
+    const shareBtn = h('button', { type: 'button', class: 'btn small share-link-btn', text: '复制分享链接' });
+    row.append(shareBtn);
+    shareBtn.addEventListener('click', async () => {
+      const url = shareUrlForBeatmap(beatmapIdStr);
+      const ok = await copyText(url);
+      if (ok) {
+        shareBtn.textContent = '已复制分享链接';
+        shareBtn.disabled = true;
+        setTimeout(() => { shareBtn.textContent = '复制分享链接'; shareBtn.disabled = false; }, 2000);
+      } else {
+        row.querySelector('textarea')?.remove();
+        const ta = h('textarea', { class: 'manual', readonly: true, rows: '2' });
+        ta.value = url;
+        row.append(ta);
+        ta.focus();
+        ta.select();
+      }
+    });
+  }
   return row;
 }
 
@@ -1386,8 +1500,11 @@ function setupUi() {
   syncOdUi();
 
   syncAdvanced();
+  setupCatalogSearch();
   $('#clear').addEventListener('click', () => {
     state.importEpoch++;
+    state.selectGuard.invalidate();
+    setSearchStatus('');
     for (const it of state.items) {
       it.rev++;
       dismissCurve(it);
@@ -1400,8 +1517,452 @@ function setupUi() {
   });
 }
 
+function setSearchStatus(text, kind = 'muted') {
+  const el = $('#search-status');
+  if (!el) return;
+  if (!text) {
+    el.hidden = true;
+    el.textContent = '';
+    el.className = 'search-status muted';
+    return;
+  }
+  el.hidden = false;
+  el.className = 'search-status ' + kind;
+  el.textContent = text;
+}
+
+function applyCatalogMeta(it, meta) {
+  it.catalogMeta = meta;
+  Object.assign(it.header, {
+    title: meta.displayTitle || meta.title || it.header.title,
+    artist: meta.displayArtist || meta.artist || it.header.artist,
+    version: meta.version || it.header.version,
+    creator: meta.creator || it.header.creator,
+    beatmapId: meta.beatmapId || it.header.beatmapId,
+    beatmapSetId: meta.beatmapSetId || it.header.beatmapSetId,
+    approved: meta.approved ?? it.header.approved,
+  });
+  const patchResult = res => {
+    if (!res) return;
+    res.title = meta.displayTitle || meta.title || res.title;
+    res.artist = meta.displayArtist || meta.artist || res.artist;
+    res.version = meta.version || res.version;
+    res.creator = meta.creator || res.creator;
+    res.beatmapId = meta.beatmapId || res.beatmapId;
+    res.beatmapSetId = meta.beatmapSetId || res.beatmapSetId;
+    res.approved = meta.approved ?? res.approved;
+  };
+  patchResult(it.rejectAll);
+  for (const res of it.results.values()) patchResult(res);
+}
+
+let closeSearchDropdown = null;
+
+function hydrateCatalogItemMeta(it, entry, sourceIndex = null) {
+  if (!it || !entry || !state.items.includes(it)) return false;
+  if (!catalogIdentityMatchesRecord(it.catalogRecord, entry)) {
+    evictSearchIndex(sourceIndex);
+    closeSearchDropdown?.();
+    return false;
+  }
+  const meta = metaFromIndexEntry(entry);
+  if (!meta || !catalogIdentityMatchesRecord(it.catalogRecord, meta)) {
+    evictSearchIndex(sourceIndex);
+    closeSearchDropdown?.();
+    return false;
+  }
+  applyCatalogMeta(it, meta);
+  renderItem(it);
+  return true;
+}
+
+async function openCatalogBeatmap({ beatmapId = null, md5 = null, meta = null, fromSearchIndex = false, silentMiss = false, selectSeq = null } = {}) {
+  const epoch = state.importEpoch;
+  const seq = selectSeq === null ? state.selectGuard.next() : selectSeq;
+  const isStale = () => !state.selectGuard.isCurrent(seq) || epoch !== state.importEpoch;
+  const effectiveBid = beatmapId ?? meta?.beatmapId ?? null;
+  const bidStr = effectiveBid ? String(effectiveBid) : null;
+  const md5Low = typeof md5 === 'string' ? md5.toLowerCase() : null;
+  const effectiveMd5 = md5Low ?? (typeof meta?.md5 === 'string' ? meta.md5.toLowerCase() : null);
+
+  const existing = state.items.find(x =>
+    x.fromCatalog && !x.bytes &&
+    catalogRecordMatchesQuery(x.catalogRecord, { beatmapId: effectiveBid, md5: effectiveMd5 }) &&
+    (!meta || catalogIdentityMatchesRecord(x.catalogRecord, meta))
+  );
+  if (existing) {
+    if (isStale()) return { opened: false, status: 'aborted' };
+    if (meta && !existing.catalogMeta && catalogIdentityMatchesRecord(existing.catalogRecord, meta)) {
+      applyCatalogMeta(existing, meta);
+    }
+    existing.rate = state.mod;
+    showResultsSec();
+    resultsEl().prepend(existing.el);
+    displayCatalogOnly(existing);
+    existing.el.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    return { opened: true, status: 'ok', item: existing };
+  }
+
+  const fetchRate = state.mod === 1.5 ? 1.5 : 1;
+  const out = await lookupCatalogBeatmap({ beatmapId, md5: md5Low, meta, fromSearchIndex, rate: fetchRate });
+  if (isStale()) return { opened: false, status: 'aborted' };
+
+  if (out.status === 'not_found') {
+    if (!silentMiss) setSearchStatus(out.message, 'notice');
+    return { opened: false, status: 'not_found', message: out.message, sourceCutoff: out.sourceCutoff };
+  }
+  if (out.status === 'disabled' || out.status === 'error') {
+    setSearchStatus(out.message, 'error');
+    return { opened: false, status: out.status, message: out.message };
+  }
+
+  const rec = out.record;
+  const res = out.result;
+  const finalBid = res.beatmapId || bidStr;
+  const dup = state.items.find(x =>
+    x.fromCatalog && !x.bytes &&
+    catalogRecordMatchesQuery(x.catalogRecord, { beatmapId: rec.beatmap_id, md5: rec.md5 })
+  );
+  if (dup) {
+    if (out.meta && !dup.catalogMeta && catalogIdentityMatchesRecord(dup.catalogRecord, out.meta)) {
+      applyCatalogMeta(dup, out.meta);
+    }
+    dup.rate = state.mod;
+    showResultsSec();
+    resultsEl().prepend(dup.el);
+    displayCatalogOnly(dup);
+    return { opened: true, status: out.status, item: dup };
+  }
+  const header = {
+    mode: 3,
+    circleSize: 4,
+    od: Number.isFinite(rec.od) ? rec.od : null,
+    title: res.title || '',
+    artist: res.artist || '',
+    version: res.version || '',
+    creator: res.creator || '',
+    beatmapId: finalBid,
+    beatmapSetId: res.beatmapSetId || null,
+    approved: res.approved ?? rec.approved ?? null,
+    nObjects: Number.isInteger(rec.n_obj) ? rec.n_obj : null,
+    nLongNotes: Number.isInteger(rec.n_ln) ? rec.n_ln : null,
+    durationS: Number.isFinite(rec.dur_s) ? rec.dur_s : null,
+    bpm: null,
+  };
+  const it = {
+    name: finalBid ? `谱面 #${finalBid}` : '静态目录谱面',
+    bytes: null,
+    header,
+    skip: null,
+    oszHasOsb: false,
+    group: null,
+    fromCatalog: true,
+    catalogRecord: rec,
+    catalogManifest: out.manifest,
+    catalogMeta: out.meta || null,
+    catalogLimitNotice: null,
+    rate: state.mod,
+    rev: 0,
+    curves: new Map(),
+    results: new Map(),
+    forceLocalKeys: new Set(),
+    status: 'idle',
+    result: null,
+    stage: '',
+    pct: 0,
+    el: h('article', { class: 'card' }),
+  };
+  if (out.status === 'rejected') it.rejectAll = res;
+  else it.results.set(settingKey(res.rate, null), res);
+
+  state.items.unshift(it);
+  showResultsSec();
+  resultsEl().prepend(it.el);
+  displayCatalogOnly(it);
+
+  if (!it.catalogMeta && finalBid) {
+    const bidInt = Number(finalBid);
+    loadSearchIndex().then(index => {
+      if (!index) return;
+      const entry = index.byBid.get(bidInt);
+      if (entry) hydrateCatalogItemMeta(it, entry, index);
+    });
+  }
+
+  return { opened: true, status: out.status, item: it };
+}
+
+function setupCatalogSearch() {
+  const box = $('#catalog-search');
+  const form = $('#search-form');
+  const input = $('#search-input');
+  const list = $('#search-results');
+  if (!box || !form || !input || !list) return;
+
+  let currentItems = [];
+  let activeIdx = -1;
+  let renderedQuery = '';
+  let searchSeq = 0;
+
+  function closeDropdown() {
+    currentItems = [];
+    activeIdx = -1;
+    renderedQuery = '';
+    list.hidden = true;
+    list.replaceChildren();
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+  }
+  closeSearchDropdown = closeDropdown;
+
+  function setActiveOption(idx) {
+    const options = list.querySelectorAll('.search-option');
+    if (!options.length) {
+      activeIdx = -1;
+      input.removeAttribute('aria-activedescendant');
+      return;
+    }
+    activeIdx = ((idx % options.length) + options.length) % options.length;
+    options.forEach((opt, i) => {
+      const selected = i === activeIdx;
+      opt.setAttribute('aria-selected', String(selected));
+      if (selected) {
+        input.setAttribute('aria-activedescendant', opt.id);
+        opt.scrollIntoView?.({ block: 'nearest' });
+      }
+    });
+  }
+
+  async function selectCandidate(entry, selectSeq = null) {
+    const seq = selectSeq === null ? state.selectGuard.next() : selectSeq;
+    closeDropdown();
+    const liveIndex = getLoadedSearchIndex();
+    const freshEntry = liveIndex?.byBid.get(entry.bid) || null;
+    setSearchStatus(`正在读取谱面 #${entry.bid}…`, 'muted');
+    const out = await openCatalogBeatmap({
+      beatmapId: entry.bid,
+      md5: freshEntry ? freshEntry.md5 : null,
+      meta: freshEntry ? metaFromIndexEntry(freshEntry) : null,
+      fromSearchIndex: Boolean(freshEntry),
+      selectSeq: seq,
+    });
+    if (state.selectGuard.isCurrent(seq) && out.opened) setSearchStatus('');
+  }
+
+  function renderCandidates(res, index, query = input.value) {
+    if (!index || index !== getLoadedSearchIndex()) {
+      closeDropdown();
+      return;
+    }
+    currentItems = res.items;
+    activeIdx = -1;
+    renderedQuery = res.items.length ? query : '';
+    list.replaceChildren();
+    const truncNote = res.truncated ? '（查询过长，已按前 200 字 / 12 个关键词去重筛选）' : '';
+    if (!res.items.length) {
+      list.hidden = true;
+      input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
+      setSearchStatus(catalogNotFoundMessage(index?.sourceCutoff || '2026-12-01') + truncNote, 'notice');
+      return;
+    }
+
+    if (res.parsed.kind === 'beatmapset' || (res.parsed.kind === 'id' && !res.exactBid && res.exactSet)) {
+      const setId = res.parsed.kind === 'beatmapset' ? res.parsed.beatmapSetId : res.parsed.id;
+      const setCount = res.exactSetCount || res.items.length;
+      const extraCount = res.items.length - setCount;
+      const extraNote = extraCount > 0 ? `（另含 ${extraCount} 条相关匹配）` : '';
+      setSearchStatus(`谱集 #${setId} 共 ${setCount} 个 4K 上架难度${extraNote}，点选查看：`, 'muted');
+    } else if (res.total > res.items.length) {
+      setSearchStatus(`找到 ${res.total} 张 4K 上架谱（显示最相关的前 ${res.items.length} 条）${truncNote}`, 'muted');
+    } else {
+      setSearchStatus(`找到 ${res.total} 张 4K 上架谱${truncNote}`, 'muted');
+    }
+
+    const frag = document.createDocumentFragment();
+    res.items.forEach((entry, idx) => {
+      const badge = entry.approved === 1
+        ? h('span', { class: 'approved-badge ranked', text: 'Ranked' })
+        : h('span', { class: 'approved-badge loved', text: 'Loved' });
+      const nmText = entry.statusCode === 2
+        ? '暂不支持'
+        : Number.isFinite(entry.nmStar) ? 'NM ★' + fmtStar(entry.nmStar) : 'NM —';
+      const dtText = entry.statusCode !== 2 && Number.isFinite(entry.dtStar)
+        ? 'DT ★' + fmtStar(entry.dtStar)
+        : '';
+      const subText = [entry.displayArtist, entry.creator, '#' + entry.bid].filter(Boolean).join(' · ');
+      const opt = h('li', {
+        id: 'search-opt-' + idx,
+        class: 'search-option',
+        role: 'option',
+        'aria-selected': 'false',
+        tabindex: '-1',
+      },
+      h('div', { class: 'search-option-main' },
+        h('div', { class: 'search-option-title' },
+          h('span', { text: `${entry.displayTitle} [${entry.version}]` }),
+          badge),
+        h('div', { class: 'search-option-sub muted', text: subText })),
+      h('div', { class: 'search-option-stars' },
+        h('span', { class: 'search-star-nm', text: nmText }),
+        dtText ? h('span', { class: 'search-star-dt', text: dtText }) : null));
+      opt.addEventListener('click', () => { selectCandidate(entry); });
+      frag.append(opt);
+    });
+    list.append(frag);
+    list.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+  }
+
+  async function ensureIndex({ showLoading = false, isCurrent = () => true } = {}) {
+    const existing = getLoadedSearchIndex();
+    if (existing) return existing;
+    if (showLoading && isCurrent()) setSearchStatus('正在加载全站 4K 上架谱索引（首次约 1.3 MB）…', 'muted');
+    const idx = await loadSearchIndex();
+    if (!idx || idx !== getLoadedSearchIndex()) {
+      if (showLoading && isCurrent()) {
+        setSearchStatus('全站上架谱索引加载失败，点击「查询」可重试。', 'error');
+      }
+      return null;
+    }
+    return idx;
+  }
+
+  function runLiveSearch() {
+    const raw = input.value;
+    const parsed = parseSearchQuery(raw);
+    if (parsed.kind === 'empty') {
+      closeDropdown();
+      setSearchStatus('');
+      return;
+    }
+    const idx = getLoadedSearchIndex();
+    if (!idx) {
+      closeDropdown();
+      const seq = ++searchSeq;
+      const selAtStart = state.selectGuard.current();
+      const isCurrent = () => seq === searchSeq && state.selectGuard.isCurrent(selAtStart);
+      ensureIndex({ showLoading: true, isCurrent }).then(loaded => {
+        if (!isCurrent() || !loaded || loaded !== getLoadedSearchIndex() || !input.value.trim()) return;
+        renderCandidates(searchCatalogIndex(loaded, input.value, { limit: 25 }), loaded, input.value);
+      });
+      return;
+    }
+    renderCandidates(searchCatalogIndex(idx, raw, { limit: 25 }), idx, raw);
+  }
+
+  input.addEventListener('focus', () => {
+    ensureIndex({ showLoading: false });
+    if (input.value.trim() && getLoadedSearchIndex()) runLiveSearch();
+  });
+
+  input.addEventListener('input', () => {
+    searchSeq++;
+    closeDropdown();
+    runLiveSearch();
+  });
+
+  input.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown') {
+      if (!currentItems.length) return;
+      e.preventDefault();
+      setActiveOption(activeIdx < 0 ? 0 : activeIdx + 1);
+    } else if (e.key === 'ArrowUp') {
+      if (!currentItems.length) return;
+      e.preventDefault();
+      setActiveOption(activeIdx < 0 ? currentItems.length - 1 : activeIdx - 1);
+    } else if (e.key === 'Escape') {
+      closeDropdown();
+    }
+  });
+
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const seq = ++searchSeq;
+    const selectSeq = state.selectGuard.next();
+    if (activeIdx >= 0 && currentItems[activeIdx] && renderedQuery === input.value) {
+      await selectCandidate(currentItems[activeIdx], selectSeq);
+      return;
+    }
+    const raw = input.value;
+    const parsed = parseSearchQuery(raw);
+    if (parsed.kind === 'empty') {
+      closeDropdown();
+      setSearchStatus('');
+      return;
+    }
+    if (parsed.kind === 'beatmap') {
+      closeDropdown();
+      const loaded = getLoadedSearchIndex();
+      const entry = loaded?.byBid.get(parsed.beatmapId) || null;
+      setSearchStatus(`正在查询谱面 #${parsed.beatmapId}…`, 'muted');
+      const out = await openCatalogBeatmap({
+        beatmapId: parsed.beatmapId,
+        md5: entry?.md5 || null,
+        meta: metaFromIndexEntry(entry),
+        fromSearchIndex: Boolean(entry),
+        selectSeq,
+      });
+      if (seq === searchSeq && state.selectGuard.isCurrent(selectSeq) && out.opened) setSearchStatus('');
+      return;
+    }
+    if (parsed.kind === 'id') {
+      const loaded = getLoadedSearchIndex();
+      if (loaded) {
+        const exact = loaded.byBid.get(parsed.id);
+        if (exact) {
+          await selectCandidate(exact, selectSeq);
+          return;
+        }
+        renderCandidates(searchCatalogIndex(loaded, raw, { limit: 25 }), loaded, raw);
+        return;
+      }
+      closeDropdown();
+      setSearchStatus(`正在查询 #${parsed.id}…`, 'muted');
+      const fast = await openCatalogBeatmap({ beatmapId: parsed.id, silentMiss: true, selectSeq });
+      if (seq !== searchSeq || !state.selectGuard.isCurrent(selectSeq)) return;
+      if (fast.opened) {
+        setSearchStatus('');
+        return;
+      }
+      if (fast.status === 'not_found') {
+        const isCurrent = () => seq === searchSeq && state.selectGuard.isCurrent(selectSeq);
+        const index = await ensureIndex({ showLoading: true, isCurrent });
+        if (!isCurrent() || !index || index !== getLoadedSearchIndex()) return;
+        renderCandidates(searchCatalogIndex(index, raw, { limit: 25 }), index, raw);
+      }
+      return;
+    }
+    const isCurrent = () => seq === searchSeq && state.selectGuard.isCurrent(selectSeq);
+    const index = await ensureIndex({ showLoading: true, isCurrent });
+    if (!isCurrent() || !index || index !== getLoadedSearchIndex()) return;
+    const res = searchCatalogIndex(index, raw, { limit: 25 });
+    if (parsed.kind === 'text' && res.items.length === 1) {
+      await selectCandidate(res.items[0], selectSeq);
+      return;
+    }
+    renderCandidates(res, index, raw);
+    if (res.items.length) setActiveOption(0);
+  });
+
+  document.addEventListener('click', e => {
+    if (!box.contains(e.target)) closeDropdown();
+  });
+}
+
+function handleInitialUrlQuery() {
+  const initialBid = parseUrlBeatmapParam(location.search);
+  if (!initialBid) return;
+  const selectSeq = state.selectGuard.next();
+  setSearchStatus(`正在加载分享谱面 #${initialBid}…`, 'muted');
+  openCatalogBeatmap({ beatmapId: initialBid, selectSeq }).then(out => {
+    if (state.selectGuard.isCurrent(selectSeq) && out.opened) setSearchStatus('');
+  });
+}
+
 setupUi();
 startWorker();
 loadDanReferences();
 loadLadder();
 loadSelectedReferences();
+handleInitialUrlQuery();

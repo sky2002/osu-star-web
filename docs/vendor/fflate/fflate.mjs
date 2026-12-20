@@ -250,7 +250,16 @@ var inflt = function (dat, st, buf, dict) {
             pos += 3;
             if (!type) {
                 // go to end of byte boundary
-                var s = shft(pos) + 4, l = dat[s - 4] | (dat[s - 3] << 8), t = s + l;
+                var s = shft(pos) + 4;
+                if (s > sl) {
+                    if (noSt)
+                        err(0);
+                    break;
+                }
+                var l = dat[s - 4] | (dat[s - 3] << 8), nl = dat[s - 2] | (dat[s - 1] << 8);
+                if (nl !== (l ^ 0xffff))
+                    err(2, 'invalid stored block length');
+                var t = s + l;
                 if (t > sl) {
                     if (noSt)
                         err(0);

@@ -33,6 +33,19 @@
   </div>
   <section id="marathon-workbench" aria-label="整套段位联排" hidden></section>
   <div id="single-workbench">
+  <section id="catalog-search" class="catalog-search" aria-label="搜索全站上架谱">
+    <form id="search-form" class="search-form" autocomplete="off">
+      <div class="search-input-wrap">
+        <input id="search-input" type="search" class="search-input"
+          placeholder="搜索 4K 上架谱（歌名 / 曲师 / 难度 / 谱师 / 谱面 ID 或 osu! 链接）"
+          aria-label="搜索 4K 上架谱" aria-autocomplete="list" aria-controls="search-results" aria-expanded="false"
+          spellcheck="false">
+        <button type="submit" id="search-submit" class="btn primary search-btn">查询</button>
+      </div>
+    </form>
+    <div id="search-status" class="search-status muted" role="status" hidden></div>
+    <ul id="search-results" class="search-results" role="listbox" aria-label="搜索候选谱面" hidden></ul>
+  </section>
   <div id="drop" class="drop">
     <input id="file-input" type="file" accept=".osu,.osz" multiple hidden>
     <div class="drop-copy">
@@ -181,7 +194,7 @@
     </details>
     <details>
       <summary>隐私</summary>
-      <p>所有计算都在你本机的浏览器里完成，文件不上传。开启静态预计算目录时，浏览器仅用本地算出的 MD5 前两位请求对应静态分片，不上传 .osu 文件与完整哈希。模型与静态目录文件均为公开资源。</p>
+      <p>所有计算都在你本机的浏览器里完成，文件不上传。拖入本地文件命中静态预计算目录时，浏览器仅用本地算出的 MD5 前两位请求对应静态分片，不上传 .osu 文件与完整哈希。搜索全站上架谱时，浏览器按需下载公开静态索引并在本机筛选，不向任何服务器发送搜索词。模型与静态目录文件均为公开资源。</p>
     </details>
   </section>
 </main>
