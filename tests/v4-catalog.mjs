@@ -154,7 +154,8 @@ test('catalog eligibility enforces mode, rate, hit, custom OD, and experimental 
   assert.equal(isCatalogEligible({ mode: 'both', rate: 1.5, hit: '', odOverride: null, experimental: false }), true);
   assert.equal(isCatalogEligible({ mode: 'v3', rate: 1 }), false);
   assert.equal(isCatalogEligible({ mode: 'p1h', rate: 1 }), false);
-  assert.equal(isCatalogEligible({ mode: 'v4', rate: 0.75 }), false);
+  assert.equal(isCatalogEligible({ mode: 'v4', rate: 0.75 }), true);
+  assert.equal(isCatalogEligible({ mode: 'v4', rate: 0.5 }), false);
   assert.equal(isCatalogEligible({ mode: 'v4', rate: 1.25 }), false);
   assert.equal(isCatalogEligible({ mode: 'v4', rate: 1, hit: 'hr' }), false);
   assert.equal(isCatalogEligible({ mode: 'v4', rate: 1, hit: 'ez' }), false);

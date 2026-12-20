@@ -15,7 +15,7 @@ export const CATALOG_LOOKUP_TIMEOUT_MS = 8000;
 export const MAX_SEARCH_QUERY_LEN = 200;
 export const MAX_SEARCH_TOKENS = 12;
 export const CATALOG_LOCAL_ONLY_NOTE =
-  '当前为静态目录查询结果（已收录 NoMod 与 DT 的 v4 星数）；如需计算其他倍速、自定义 OD、对比旧版或直视谱面，请拖入本地 .osu / .osz 文件。';
+  '当前为静态目录查询结果（已收录 HT / NoMod 与 DT 的 v4 星数）；如需计算其他倍速、自定义 OD、对比旧版或直视谱面，请拖入本地 .osu / .osz 文件。';
 
 const MD5_RE = /^[0-9a-f]{32}$/;
 const POS_INT_RE = /^[1-9]\d{0,14}$/;
@@ -438,6 +438,15 @@ export function metaFromIndexEntry(entry) {
   };
 }
 
+export function availableCatalogRates(record) {
+  if (!isPlainObj(record)) return [];
+  const out = [];
+  if (isPlainObj(record.ht)) out.push(0.75);
+  if (isPlainObj(record.nm)) out.push(1);
+  if (isPlainObj(record.dt)) out.push(1.5);
+  return out;
+}
+
 export function rebuildCatalogResultForRate(record, manifest, meta, rate) {
   return buildCatalogOnlyResult({ record, manifest, meta, rate, elapsedMs: 0 });
 }
@@ -572,7 +581,12 @@ export async function lookupCatalogBeatmap({
     return { status: 'error', message: '静态目录记录身份不匹配，请稍后重试或拖入本地 .osu 文件计算。' };
   }
 
-  const cardRate = rate === 1.5 ? 1.5 : 1;
+  let cardRate = (rate === 0.75 || rate === 1 || rate === 1.5) ? rate : 1;
+  let requestedRateAvailable = true;
+  if (cardRate === 0.75 && !hasOwn(record, 'ht')) {
+    cardRate = 1;
+    requestedRateAvailable = false;
+  }
   const elapsedMs = performance.now() - t0;
   const result = buildCatalogOnlyResult({ record, manifest, meta: resolvedMeta, rate: cardRate, elapsedMs });
   if (!result) {
@@ -587,5 +601,6 @@ export async function lookupCatalogBeatmap({
     manifest,
     meta: resolvedMeta,
     sourceCutoff,
+    requestedRateAvailable,
   };
 }

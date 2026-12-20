@@ -7,10 +7,17 @@ import { ChartError, decodeOsu, loadChart, metadata, parseOsuFeat, primaryBpm, s
 import { tokensFromNotes } from './tokens.js';
 import { chartWindows, sortItems } from './v4-items.js';
 import { needsV4 } from './v4-star.js';
+import { decodeAccCurve, validateAccCurveGrid } from './acc-curve.js';
 
 export const CATALOG_TIMEOUT_MS = 1500;
 const SV_LIMIT = 0.10;
 export const ALLOWED_MODEL_VERSIONS = new Set(['v4-2026-11-23']);
+export const RATE_STAR_ANCHORS = Object.freeze([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]);
+const CATALOG_RATES = new Set([0.75, 1, 1.5]);
+const SAFE_CATALOG_REL_RE = /^[a-z0-9._-]+\.json(?:\.gz)?$/i;
+const SHA256_RE = /^[0-9a-f]{64}$/i;
+const RATE_STAR_MAX_CENTI = 100000;
+const SEG_MAX_CENTI = 100000;
 const DIM_IDS = ['jack', 'stream', 'chordstream', 'tech', 'ln', 'stamina'];
 const SUPPORT = {
   nm: { starMax: 8.635111934080124, thMin: -1.038256169075212, thMax: 2.5563537885862537, scope: '排名谱读数' },
@@ -41,9 +48,16 @@ export function resetCatalogCache() {
   fineLoader = null;
 }
 
+export function rateBlockKey(rate) {
+  if (rate === 0.75) return 'ht';
+  if (rate === 1) return 'nm';
+  if (rate === 1.5) return 'dt';
+  return null;
+}
+
 export function isCatalogEligible({ mode, rate = 1, hit = '', odOverride = null, experimental = false }) {
   if (!needsV4(mode)) return false;
-  if (rate !== 1 && rate !== 1.5) return false;
+  if (!CATALOG_RATES.has(rate)) return false;
   if (hit !== '') return false;
   if (odOverride !== null && odOverride !== undefined) return false;
   if (experimental) return false;
@@ -222,8 +236,93 @@ export async function parseJsonBytes(bytes, { timeoutMs = CATALOG_TIMEOUT_MS, fo
   return JSON.parse(text);
 }
 
-export async function fetchJsonWithTimeout(url, fetchImpl, timeoutMs) {
+let sha256Const = null;
+
+function getSha256Const() {
+  if (sha256Const) return sha256Const;
+  const k = new Uint32Array(64);
+  const init = new Uint32Array(8);
+  let found = 0;
+  for (let cand = 2; found < 64; cand++) {
+    let prime = true;
+    for (let d = 2; d * d <= cand; d++) {
+      if (cand % d === 0) { prime = false; break; }
+    }
+    if (!prime) continue;
+    if (found < 8) {
+      const sq = Math.sqrt(cand);
+      init[found] = Math.floor((sq - Math.floor(sq)) * 4294967296) >>> 0;
+    }
+    const cb = Math.cbrt(cand);
+    k[found] = Math.floor((cb - Math.floor(cb)) * 4294967296) >>> 0;
+    found++;
+  }
+  sha256Const = { k, init };
+  return sha256Const;
+}
+
+function sha256HexSync(bytes) {
+  const { k: roundK, init } = getSha256Const();
+  const src = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const bitLenHi = Math.floor(src.length / 0x20000000);
+  const bitLenLo = (src.length << 3) >>> 0;
+  const paddedLen = (((src.length + 9 + 63) >> 6) << 6);
+  const buf = new Uint8Array(paddedLen);
+  buf.set(src, 0);
+  buf[src.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(paddedLen - 8, bitLenHi >>> 0, false);
+  view.setUint32(paddedLen - 4, bitLenLo, false);
+
+  let h0 = init[0], h1 = init[1], h2 = init[2], h3 = init[3];
+  let h4 = init[4], h5 = init[5], h6 = init[6], h7 = init[7];
+  const w = new Uint32Array(64);
+  const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+
+  for (let off = 0; off < paddedLen; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ ((~e) & g);
+      const temp1 = (h + S1 + ch + roundK[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map(v => v.toString(16).padStart(8, '0')).join('');
+}
+
+export async function sha256Hex(bytes, { forceSync = false } = {}) {
+  const src = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (!forceSync && globalThis.crypto?.subtle?.digest) {
+    try {
+      const digest = await globalThis.crypto.subtle.digest('SHA-256', src);
+      const arr = new Uint8Array(digest);
+      let hex = '';
+      for (let i = 0; i < arr.length; i++) hex += arr[i].toString(16).padStart(2, '0');
+      return hex;
+    } catch { /* fall back to pure JS SHA-256 */ }
+  }
+  return sha256HexSync(src);
+}
+
+export async function fetchJsonWithTimeout(url, fetchImpl, timeoutMs, { expectedSha256 = null } = {}) {
   if (!(timeoutMs > 0)) return null;
+  const wantSha = typeof expectedSha256 === 'string' && SHA256_RE.test(expectedSha256)
+    ? expectedSha256.toLowerCase()
+    : null;
+  if (expectedSha256 !== null && expectedSha256 !== undefined && !wantSha) return null;
   const deadline = performance.now() + timeoutMs;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -232,10 +331,15 @@ export async function fetchJsonWithTimeout(url, fetchImpl, timeoutMs) {
     if (!res || !res.ok) return null;
     if (typeof res.arrayBuffer === 'function') {
       const buf = new Uint8Array(await res.arrayBuffer());
+      if (wantSha) {
+        const actualSha = await sha256Hex(buf);
+        if (actualSha !== wantSha) return null;
+      }
       const rem = deadline - performance.now();
       if (!(rem > 0)) return null;
       return await parseJsonBytes(buf, { timeoutMs: rem });
     }
+    if (wantSha) return null;
     if (typeof res.json === 'function') {
       return await res.json();
     }
@@ -271,6 +375,20 @@ export function validManifest(data) {
     rev = data.source_cutoff.trim();
   }
   if (!rev) return null;
+
+  if (data.acc_curve_dtheta !== undefined && data.acc_curve_dtheta !== null) {
+    if (!validateAccCurveGrid(data.acc_curve_dtheta)) return null;
+  }
+
+  if (data.pp_index !== undefined && data.pp_index !== null) {
+    const pi = data.pp_index;
+    if (!isPlainObj(pi)) return null;
+    if (typeof pi.path !== 'string' || !SAFE_CATALOG_REL_RE.test(pi.path)) return null;
+    if (pi.encoding !== undefined && pi.encoding !== 'gzip' && pi.encoding !== 'plain') return null;
+    if (pi.count !== undefined && (!isInt(pi.count) || pi.count < 0)) return null;
+    if (pi.size_bytes !== undefined && (!isInt(pi.size_bytes) || pi.size_bytes < 0)) return null;
+    if (pi.sha256 !== undefined && (typeof pi.sha256 !== 'string' || !SHA256_RE.test(pi.sha256))) return null;
+  }
 
   return { ...data, enabled, rev };
 }
@@ -406,6 +524,122 @@ function matchPeakWindow(segments, explicitPeak) {
   return best ? { startS: best.startS, endS: best.endS, star: explicitPeak.star } : explicitPeak;
 }
 
+export function encodeSeg10sDiff(codes) {
+  if (!Array.isArray(codes) || codes.length === 0) return null;
+  const d = [];
+  const e = [];
+  const sp = [];
+  let prev = 0;
+  for (let i = 0; i < codes.length; i++) {
+    const code = codes[i];
+    if (!isInt(code)) return null;
+    if (code === 0) {
+      e.push(i);
+      continue;
+    }
+    const mag = Math.abs(code);
+    if (mag < 1 || mag > SEG_MAX_CENTI) return null;
+    if (code < 0) sp.push(i);
+    d.push(d.length === 0 ? mag : mag - prev);
+    prev = mag;
+  }
+  const out = { d };
+  if (e.length) out.e = e;
+  if (sp.length) out.sp = sp;
+  return out;
+}
+
+function expandDiffSeg10s(obj) {
+  const keys = Object.keys(obj);
+  for (const k of keys) {
+    if (k !== 'd' && k !== 'e' && k !== 'sp') return null;
+  }
+  if (!Array.isArray(obj.d)) return null;
+  const eArr = obj.e === undefined ? [] : obj.e;
+  const spArr = obj.sp === undefined ? [] : obj.sp;
+  if (!Array.isArray(eArr) || !Array.isArray(spArr)) return null;
+
+  const totalLen = obj.d.length + eArr.length;
+  if (totalLen === 0) return null;
+
+  const emptySet = new Set();
+  for (let i = 0; i < eArr.length; i++) {
+    const idx = eArr[i];
+    if (!isInt(idx) || idx < 0 || idx >= totalLen) return null;
+    if (i > 0 && !(idx > eArr[i - 1])) return null;
+    emptySet.add(idx);
+  }
+
+  const sparseSet = new Set();
+  for (let i = 0; i < spArr.length; i++) {
+    const idx = spArr[i];
+    if (!isInt(idx) || idx < 0 || idx >= totalLen) return null;
+    if (i > 0 && !(idx > spArr[i - 1])) return null;
+    if (emptySet.has(idx)) return null;
+    sparseSet.add(idx);
+  }
+
+  const mags = new Array(obj.d.length);
+  let cur = 0;
+  for (let i = 0; i < obj.d.length; i++) {
+    const delta = obj.d[i];
+    if (!isInt(delta)) return null;
+    cur = i === 0 ? delta : cur + delta;
+    if (!isInt(cur) || cur < 1 || cur > SEG_MAX_CENTI) return null;
+    mags[i] = cur;
+  }
+
+  const codes = new Array(totalLen);
+  let ptr = 0;
+  for (let i = 0; i < totalLen; i++) {
+    if (emptySet.has(i)) {
+      codes[i] = 0;
+    } else {
+      const mag = mags[ptr++];
+      codes[i] = sparseSet.has(i) ? -mag : mag;
+    }
+  }
+  if (ptr !== mags.length) return null;
+  return codes;
+}
+
+export function decodeRateStars(rs, record = null) {
+  if (rs === null || rs === undefined) return null;
+  if (!Array.isArray(rs) || rs.length !== RATE_STAR_ANCHORS.length) return false;
+  const values = new Array(RATE_STAR_ANCHORS.length);
+  for (let i = 0; i < RATE_STAR_ANCHORS.length; i++) {
+    const v = rs[i];
+    if (v === null) {
+      values[i] = null;
+      continue;
+    }
+    if (!isInt(v) || v < 0 || v > RATE_STAR_MAX_CENTI) return false;
+    values[i] = v / 100;
+  }
+  if (isPlainObj(record)) {
+    const pairs = [['ht', 1], ['nm', 2], ['dt', 4]];
+    for (const [key, idx] of pairs) {
+      const blk = record[key];
+      if (values[idx] !== null && isPlainObj(blk) && isNum(blk.total)) {
+        if (Math.abs(values[idx] - blk.total) > 0.006) return false;
+        values[idx] = blk.total;
+      }
+    }
+  }
+  const points = [];
+  for (let i = 0; i < RATE_STAR_ANCHORS.length; i++) {
+    if (values[i] !== null) points.push({ rate: RATE_STAR_ANCHORS[i], star: values[i] });
+  }
+  return { values, points };
+}
+
+function decodeBlockAccCurve(block, manifest) {
+  if (!isPlainObj(block) || block.ac === undefined || block.ac === null) return null;
+  if (!manifest?.acc_curve_dtheta) return false;
+  const curve = decodeAccCurve(manifest.acc_curve_dtheta, block.ac);
+  return curve || false;
+}
+
 export function decodeSeg10s(seg10s, durationS, peak10s = null, localWindows = null, { allowSyntheticWindows = false } = {}) {
   const peakInfo = normalizePeak(peak10s);
   if (peakInfo.kind === 'invalid') return null;
@@ -417,14 +651,22 @@ export function decodeSeg10s(seg10s, durationS, peak10s = null, localWindows = n
     return { segments: [], hardest: peakInfo.value };
   }
 
-  // Flat production format: signed integer array aligned 1:1 with chartWindows (or synthetic 5s/10s windows without local .osu)
+  let flatCodes = null;
   if (Array.isArray(seg10s)) {
+    flatCodes = seg10s;
+  } else if (isPlainObj(seg10s) && hasOwn(seg10s, 'd')) {
+    flatCodes = expandDiffSeg10s(seg10s);
+    if (!flatCodes) return null;
+  }
+
+  // Flat production format (or expanded lossless diff format) aligned 1:1 with chartWindows or synthetic 5s/10s windows
+  if (flatCodes !== null) {
     const segments = [];
     let dense = null, sparseBest = null;
     if (Array.isArray(localWindows)) {
-      if (seg10s.length !== localWindows.length) return null;
-      for (let i = 0; i < seg10s.length; i++) {
-        const code = seg10s[i];
+      if (flatCodes.length !== localWindows.length) return null;
+      for (let i = 0; i < flatCodes.length; i++) {
+        const code = flatCodes[i];
         if (!isInt(code)) return null;
         const win = localWindows[i];
         const nObj = win.to - win.from;
@@ -445,7 +687,7 @@ export function decodeSeg10s(seg10s, durationS, peak10s = null, localWindows = n
         }
       }
     } else if (allowSyntheticWindows) {
-      const n = seg10s.length;
+      const n = flatCodes.length;
       if (n === 0 || !isNum(durationS) || durationS < 0) return null;
       if (n === 1) {
         if (durationS > 10.01) return null;
@@ -453,7 +695,7 @@ export function decodeSeg10s(seg10s, durationS, peak10s = null, localWindows = n
         if (!(5 * (n - 2) < durationS - 10 + 0.01 && durationS - 10 - 0.01 <= 5 * (n - 1))) return null;
       }
       for (let i = 0; i < n; i++) {
-        const code = seg10s[i];
+        const code = flatCodes[i];
         if (!isInt(code)) return null;
         let startS, endS;
         if (n === 1) {
@@ -784,13 +1026,21 @@ export async function lookupV4Catalog({
     return rejectShard();
   }
 
-  const block = rate === 1 ? record.nm : record.dt;
+  const blockKey = rateBlockKey(rate);
+  if (!blockKey) return null;
+  if (blockKey === 'ht' && !hasOwn(record, 'ht')) return null;
+  const block = record[blockKey];
   if (!isPlainObj(block)) return rejectShard();
   if (!isNum(block.total) || block.total < 0 || !isNum(block.theta)) return rejectShard();
   if (block.oor !== undefined && !isBool(block.oor) &&
       !(Array.isArray(block.oor) && block.oor.every(s => typeof s === 'string'))) {
     return rejectShard();
   }
+
+  const rateStarsDecoded = decodeRateStars(record.rs, record);
+  if (rateStarsDecoded === false) return rejectShard();
+  const accCurveDecoded = decodeBlockAccCurve(block, manifest);
+  if (accCurveDecoded === false) return rejectShard();
 
   const tk = tokensFromNotes(chart.notes, rate);
   const nNotes = tk.nNotes;
@@ -822,14 +1072,19 @@ export async function lookupV4Catalog({
     jackHeavy: false, jackShare: 0,
   };
 
-  const warnOor = warnSet.has('oor') || (rate === 1
-    ? (warnSet.has('oor_nm') || warnSet.has('out_of_range_nm'))
-    : (warnSet.has('oor_dt') || warnSet.has('out_of_range_dt')));
+  const warnOor = warnSet.has('oor') || (
+    rate === 0.75
+      ? (warnSet.has('oor_ht') || warnSet.has('out_of_range_ht'))
+      : rate === 1
+        ? (warnSet.has('oor_nm') || warnSet.has('out_of_range_nm'))
+        : (warnSet.has('oor_dt') || warnSet.has('out_of_range_dt'))
+  );
   const outOfRangeReasons = oorReasons(block.total, block.theta, block.oor, warnOor, rate);
   const outOfRange = outOfRangeReasons.length > 0;
 
   let localWindows = null;
-  if (Array.isArray(block.seg_10s)) {
+  const segNeedsLocal = Array.isArray(block.seg_10s) || (isPlainObj(block.seg_10s) && hasOwn(block.seg_10s, 'd'));
+  if (segNeedsLocal) {
     const start = new Float64Array(nNotes);
     let p = 0;
     for (let i = 0; i < nActions; i++) if (!tk.comp[i]) start[p++] = tk.times[i];
@@ -863,6 +1118,7 @@ export async function lookupV4Catalog({
 
   const elapsedMs = performance.now() - t0;
   const odGt10 = warnSet.has('od_gt_10') || chart.od > 10;
+  const rateUntested = rate !== 1 && rate !== 1.5;
   const reliable = !(flags.sv || flags.storyboard || outOfRange);
   const blockFlag = typeof block.flag === 'string' ? block.flag : '';
   const v4 = {
@@ -871,7 +1127,7 @@ export async function lookupV4Catalog({
     theta: block.theta,
     flag: blockFlag,
     thetaFlag: blockFlag,
-    untested: odGt10,
+    untested: rateUntested || odGt10,
     itemsUntested: rate !== 1 || odGt10,
     items: dimsDecoded.items,
     stamina: dimsDecoded.stamina,
@@ -879,6 +1135,8 @@ export async function lookupV4Catalog({
     hardest: segDecoded.hardest,
     multidim,
     v2,
+    rateStars: rateStarsDecoded,
+    accCurve: accCurveDecoded,
     outOfRange,
     outOfRangeReasons,
     reliable,
@@ -912,7 +1170,8 @@ export async function lookupV4Catalog({
 
 export function buildCatalogOnlyResult({ record, manifest, meta = null, rate = 1, elapsedMs = 0 } = {}) {
   if (!isPlainObj(record) || !isPlainObj(manifest)) return null;
-  if (rate !== 1 && rate !== 1.5) return null;
+  const blockKey = rateBlockKey(rate);
+  if (!blockKey) return null;
   const md5 = typeof record.md5 === 'string' && MD5_RE.test(record.md5.toLowerCase()) ? record.md5.toLowerCase() : null;
   if (!md5) return null;
 
@@ -957,13 +1216,18 @@ export function buildCatalogOnlyResult({ record, manifest, meta = null, rate = 1
   }
   if (record.set_sb !== undefined && record.set_sb !== 0 && record.set_sb !== 1 && !isBool(record.set_sb)) return null;
 
-  const block = rate === 1 ? record.nm : record.dt;
+  const block = record[blockKey];
   if (!isPlainObj(block)) return null;
   if (!isNum(block.total) || block.total < 0 || !isNum(block.theta)) return null;
   if (block.oor !== undefined && !isBool(block.oor) &&
       !(Array.isArray(block.oor) && block.oor.every(s => typeof s === 'string'))) {
     return null;
   }
+
+  const rateStarsDecoded = decodeRateStars(record.rs, record);
+  if (rateStarsDecoded === false) return null;
+  const accCurveDecoded = decodeBlockAccCurve(block, manifest);
+  if (accCurveDecoded === false) return null;
 
   const nNotes = record.n_obj !== undefined ? record.n_obj : record.n_notes;
   const nLongNotes = record.n_ln;
@@ -989,9 +1253,13 @@ export function buildCatalogOnlyResult({ record, manifest, meta = null, rate = 1
     jackShare: 0,
   };
 
-  const warnOor = warnSet.has('oor') || (rate === 1
-    ? (warnSet.has('oor_nm') || warnSet.has('out_of_range_nm'))
-    : (warnSet.has('oor_dt') || warnSet.has('out_of_range_dt')));
+  const warnOor = warnSet.has('oor') || (
+    rate === 0.75
+      ? (warnSet.has('oor_ht') || warnSet.has('out_of_range_ht'))
+      : rate === 1
+        ? (warnSet.has('oor_nm') || warnSet.has('out_of_range_nm'))
+        : (warnSet.has('oor_dt') || warnSet.has('out_of_range_dt'))
+  );
   const outOfRangeReasons = oorReasons(block.total, block.theta, block.oor, warnOor, rate);
   const outOfRange = outOfRangeReasons.length > 0;
 
@@ -1010,6 +1278,7 @@ export function buildCatalogOnlyResult({ record, manifest, meta = null, rate = 1
   const v2 = v2Parsed.value;
 
   const odGt10 = warnSet.has('od_gt_10') || record.od > 10;
+  const rateUntested = rate !== 1 && rate !== 1.5;
   const reliable = !(flags.sv || flags.storyboard || outOfRange);
   const blockFlag = typeof block.flag === 'string' ? block.flag : '';
   const v4 = {
@@ -1018,7 +1287,7 @@ export function buildCatalogOnlyResult({ record, manifest, meta = null, rate = 1
     theta: block.theta,
     flag: blockFlag,
     thetaFlag: blockFlag,
-    untested: odGt10,
+    untested: rateUntested || odGt10,
     itemsUntested: rate !== 1 || odGt10,
     items: dimsDecoded.items,
     stamina: dimsDecoded.stamina,
@@ -1026,6 +1295,8 @@ export function buildCatalogOnlyResult({ record, manifest, meta = null, rate = 1
     hardest: segDecoded.hardest,
     multidim,
     v2,
+    rateStars: rateStarsDecoded,
+    accCurve: accCurveDecoded,
     outOfRange,
     outOfRangeReasons,
     reliable,

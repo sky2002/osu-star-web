@@ -45,6 +45,27 @@ export function ladderStar(P, star96, t, rate = 1) {
   return star96 + P.star_b * (yOf(P, 96) - yOf(P, t)) / s;
 }
 
+/** 给定玩家实力星数（同总星数刻度），反解在 star96 谱面上预计打出的 ScoreV1 准确率（0..1）。 */
+export function ladderAccAtSkill(P, star96, skillStar, rate = 1) {
+  const s = Math.exp(logSlope(P, star96, rate));
+  const y = yOf(P, 96) - s * (skillStar - star96) / P.star_b;
+  const acc = 1 + P.eps - Math.exp(y);
+  return Math.max(0, Math.min(1, acc));
+}
+
+/** 可选逐谱准度曲线开关：默认走人群通用 ladder，开启且存在实测逐谱曲线时走 accCurve。 */
+export function ladderWithCurve(P, star96, t, rate = 1, { accCurve = null, useChartCurve = false } = {}) {
+  if (useChartCurve && accCurve && typeof accCurve.solveDthetaDetail === 'function') {
+    const solved = accCurve.solveDthetaDetail(t / 100);
+    if (solved) {
+      const star = star96 + P.star_b * solved.dtheta;
+      const label = solved.extrapolated ? 'extrap' : ladderLabel(P, star96, t, rate);
+      return { star, below: star < P.below, label, source: 'chart' };
+    }
+  }
+  return { ...ladder(P, star96, t, rate), source: 'population' };
+}
+
 function tIndex(P, t) {
   const g = P.coverage.t_grid;
   const tt = Math.floor(t * 2 + 0.5) / 2;

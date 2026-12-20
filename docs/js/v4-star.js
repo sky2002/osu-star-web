@@ -75,7 +75,11 @@ export function v4ViewResult(raw) {
   const view = shiftedResult(raw, {
     model: 'v4', star: v.star, reading: v.reading, reasons: v.outOfRangeReasons,
     extraOutOfRange: !!v.outOfRange, dropBase: true,
-    extra: { untested: !!v.untested, theta: v.theta, thetaFlag: v.thetaFlag, segments: v.segments, hardest: v.hardest },
+    extra: {
+      untested: !!v.untested, theta: v.theta, thetaFlag: v.thetaFlag,
+      segments: v.segments, hardest: v.hardest,
+      rateStars: v.rateStars || null, accCurve: v.accCurve || null,
+    },
   });
   if (!view.v2 && v.v2 && Number.isFinite(v.v2.star)) view.v2 = v.v2;
   view.items = null;

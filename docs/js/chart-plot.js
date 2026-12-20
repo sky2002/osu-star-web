@@ -36,7 +36,7 @@ function yScale(values) {
 
 /** 一个可用指针和键盘读取的坐标系。横轴标签过近时分两行，纵轴右侧留给段位名。 */
 export function createPlot({ title, yTitle, min, max, step, ticks, tickLabel, describe, lines, marks = [],
-  tiers, anchor, selected, initial, valueAt, onMove, onPick }) {
+  tiers, anchor, selected, initial, valueAt, onMove, onPick, resetOnLeave = false }) {
   const svg = svgNode('svg', { class: 'interactive-chart', role: 'slider', tabindex: 0, width: '100%', height: HEIGHT,
     'aria-label': title, 'aria-valuemin': min, 'aria-valuemax': max, 'aria-orientation': 'horizontal' });
   const grid = svgNode('g', { 'aria-hidden': true });
@@ -117,6 +117,14 @@ export function createPlot({ title, yTitle, min, max, step, ticks, tickLabel, de
     move(fromPointer(e));
   });
   svg.addEventListener('pointermove', e => move(fromPointer(e)));
+  if (resetOnLeave && selected != null) {
+    svg.addEventListener('pointerleave', () => {
+      if (document.activeElement !== svg) move(selected);
+    });
+    svg.addEventListener('blur', () => {
+      if (svg.isConnected !== false) move(selected);
+    });
+  }
   if (onPick) svg.addEventListener('click', e => { move(fromPointer(e)); onPick(current); });
   svg.addEventListener('keydown', e => {
     const stride = step * (e.shiftKey ? 10 : 1);

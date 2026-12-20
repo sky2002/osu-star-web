@@ -286,9 +286,14 @@ h2 { font-size: 1.12rem; margin: 0; }
 .curve-progress { margin-bottom: 6px; font-size: 0.88rem; }
 .chart-legend { margin-top: 4px; color: var(--muted); font-size: 0.77rem; }
 .chart-legend > span { display: inline-flex; align-items: center; gap: 5px; }
-.legend-observed::before, .legend-extrap::before, .legend-dan::before { content: ""; width: 14px; border-top: 2px solid var(--accent); }
+.legend-observed::before, .legend-extrap::before, .legend-dan::before, .legend-model-ref::before { content: ""; width: 14px; border-top: 2px solid var(--accent); }
 .legend-extrap::before { border-top-style: dashed; }
 .legend-dan::before { border-top: 1px dashed var(--accent-line); }
+.legend-model-ref::before { border-top: 2px dashed var(--star); }
+.acc-curve-toggle { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 0.82rem; color: var(--text); cursor: pointer; }
+.acc-curve-toggle input { accent-color: var(--star); margin: 0; }
+.acc-model-ref-val { color: var(--star); font-weight: 600; font-size: 0.84rem; }
+.acc-curve-ref-note { margin-top: 2px; }
 .chart-readout { display: block; margin: 4px 0; font-size: 0.88rem; font-weight: 650; min-height: 1.4em; }
 .chart-note { margin: 4px 0 0; color: var(--muted); font-size: 0.8rem; }
 .chart-note:empty { display: none; }
@@ -319,6 +324,7 @@ h2 { font-size: 1.12rem; margin: 0; }
 .plot-anchor-label { fill: var(--star); font-weight: 750; paint-order: stroke; stroke: var(--panel); stroke-width: 3px; }
 .plot-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .plot-line.extrap { stroke-dasharray: 5 4; }
+.plot-line.model-ref { stroke: var(--star); stroke-width: 1.8; stroke-dasharray: 6 3 2 3; opacity: 0.92; }
 .plot-dot, .plot-anchor, .plot-cursor-dot { fill: var(--accent); stroke: var(--panel); stroke-width: 1.3; }
 .plot-anchor { fill: var(--star); stroke-width: 1.8; }
 .plot-selected { stroke: var(--star); stroke-width: 1.3; stroke-dasharray: 5 3; }
@@ -588,6 +594,172 @@ details ul { padding-left: 1.2em; }
   border: 1px solid var(--accent-line);
 }
 
+/* ---------------------------------------------------------------- PP 选谱工作台 */
+.pp-workbench { min-width: 0; margin-bottom: 16px; }
+.pp-shell {
+  min-width: 0; padding: clamp(12px, 2.6vw, 20px);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow);
+}
+.pp-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px 16px;
+  flex-wrap: wrap; padding-bottom: 10px; border-bottom: 1px solid var(--line); margin-bottom: 12px;
+}
+.pp-head-sub { margin: 2px 0 0; font-size: 0.84rem; }
+.pp-subtabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.pp-subtab-btn { font-size: 0.9rem; }
+.pp-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 12px; padding: 10px 12px; border-radius: 9px; font-size: 0.88rem;
+}
+.pp-banner.notice { background: var(--surface); border: 1px solid var(--line); color: var(--text); }
+.pp-banner.error { background: var(--danger-bg); border: 1px solid var(--danger-line); color: var(--err); }
+
+.pp-primary-bar {
+  padding: 10px 12px; margin-bottom: 10px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+}
+.pp-primary-row { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.pp-inline-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.pp-field-label { display: inline-flex; align-items: center; gap: 6px; font-size: 0.88rem; font-weight: 600; flex-wrap: wrap; }
+.pp-num-input, .pp-bound-in {
+  width: 5.5em; min-height: 34px; padding: 4px 7px; font: inherit; font-size: 0.9rem;
+  color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 7px;
+  font-variant-numeric: tabular-nums;
+}
+.pp-bound-in { width: 4.8em; }
+.pp-skill-range { width: 170px; max-width: 48vw; accent-color: var(--accent); margin: 0; }
+.pp-mini-pill { padding: 3px 11px; min-height: 32px; font-size: 0.84rem; }
+.pp-check-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; min-height: 32px;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--panel);
+  font-size: 0.84rem; cursor: pointer; user-select: none;
+}
+.pp-check-pill input { margin: 0; accent-color: var(--accent); }
+.pp-check-pill:has(input:checked) { border-color: var(--accent); background: var(--note-bg); color: var(--accent); font-weight: 600; }
+.pp-sub-note { margin: 6px 0 0; font-size: 0.8rem; line-height: 1.45; }
+
+.pp-filters { display: grid; gap: 10px; margin-bottom: 10px; }
+.pp-filter-row { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
+.pp-quick-switches { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pp-search-input {
+  width: 100%; min-width: 0; min-height: 38px; padding: 7px 11px; font: inherit; font-size: 0.9rem;
+  color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 9px;
+}
+.pp-search-input:focus { border-color: var(--accent); }
+
+/* 双向连续时长滑块 */
+.pp-dur-box { flex: 1 1 220px; min-width: 0; max-width: 340px; }
+.pp-dur-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 2px; }
+.pp-dur-readout { font-size: 0.82rem; font-weight: 650; color: var(--accent); font-variant-numeric: tabular-nums; }
+.pp-dual-slider { position: relative; height: 28px; display: flex; align-items: center; }
+.pp-dual-track { position: relative; width: 100%; height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.pp-dual-fill { position: absolute; top: 0; bottom: 0; background: var(--accent); border-radius: 999px; }
+.pp-dual-input {
+  position: absolute; inset: 0; width: 100%; margin: 0; background: transparent;
+  -webkit-appearance: none; appearance: none; pointer-events: none;
+}
+.pp-dual-input::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; pointer-events: auto; cursor: pointer;
+  width: 18px; height: 18px; border-radius: 50%;
+  background: var(--accent); border: 2px solid var(--panel); box-shadow: 0 1px 4px rgba(0, 0, 0, .25);
+}
+.pp-dual-input::-moz-range-thumb {
+  pointer-events: auto; cursor: pointer;
+  width: 16px; height: 16px; border-radius: 50%;
+  background: var(--accent); border: 2px solid var(--panel); box-shadow: 0 1px 4px rgba(0, 0, 0, .25);
+}
+
+.pp-more-filters { margin: 0; }
+.pp-more-grid {
+  display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap;
+  padding: 6px 0 12px; border-top: 1px solid var(--line);
+}
+.pp-bound-group { display: inline-flex; align-items: center; gap: 5px; font-size: 0.84rem; }
+
+/* 离线标定抽屉 */
+.pp-calib-drawer { margin: 0 0 10px; border-color: var(--accent-line); }
+.pp-calib-body { padding: 4px 0 12px; border-top: 1px solid var(--line); display: grid; gap: 10px; }
+.pp-calib-picker { position: relative; }
+.pp-calib-results { margin-top: 4px; max-height: 260px; }
+.pp-calib-plays { display: grid; gap: 8px; }
+.pp-calib-play {
+  padding: 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface);
+  display: grid; gap: 8px; min-width: 0;
+}
+.pp-calib-play-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.pp-calib-controls { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.pp-calib-inputs { display: grid; gap: 6px; }
+.pp-paste-input {
+  width: 100%; min-width: 0; padding: 6px 10px; font: inherit; font-size: 0.85rem;
+  color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 7px;
+}
+.pp-six-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+.pp-six-cell { display: grid; gap: 2px; font-size: 0.76rem; color: var(--muted); }
+.pp-six-in {
+  width: 100%; min-width: 0; padding: 4px 6px; font: inherit; font-size: 0.85rem;
+  color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.pp-calib-out { font-size: 0.84rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.pp-calib-hit-row { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; margin-top: 4px; }
+.pp-calib-info { font-size: 0.79rem; font-weight: 450; }
+.pp-calib-warn { margin: 4px 0 0; font-size: 0.8rem; font-weight: 500; color: var(--warn-text); }
+.pp-calib-hit-row .pp-calib-warn { margin-top: 0; }
+.pp-method-notes { margin: 0 0 10px; }
+.pp-notes-list { margin: 0 0 10px; padding-left: 1.2em; font-size: 0.81rem; line-height: 1.55; }
+.pp-notes-list li + li { margin-top: 3px; }
+.pp-calib-summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap;
+  padding: 8px 10px; border-radius: 8px; background: var(--note-bg); font-size: 0.86rem;
+}
+.pp-calib-stat { display: grid; gap: 2px; min-width: 0; }
+
+/* 清单工具栏与撤销栏 */
+.pp-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.pp-undo {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  margin-bottom: 8px; padding: 7px 10px; border: 1px solid var(--accent-line); border-radius: 8px;
+  background: var(--note-bg); font-size: 0.84rem;
+}
+.pp-summary { margin: 0 0 8px; font-size: 0.84rem; font-variant-numeric: tabular-nums; }
+
+/* 结果卡片列表 */
+.pp-list { display: grid; gap: 8px; }
+.pp-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 14px; align-items: center;
+  padding: 11px 13px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel);
+  min-width: 0;
+}
+.pp-row.is-done { background: var(--surface); opacity: 0.86; }
+.pp-row-main { min-width: 0; }
+.pp-row-badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-bottom: 3px; }
+.pp-rank { font-size: 0.78rem; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pp-row-title { margin: 0; font-size: 0.98rem; font-weight: 700; line-height: 1.35; }
+.pp-row-sub { margin: 2px 0 0; font-size: 0.8rem; }
+.pp-row-tol { margin: 5px 0 0; font-size: 0.86rem; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.pp-row-meta {
+  display: flex; flex-wrap: wrap; gap: 3px 10px; margin-top: 4px;
+  font-size: 0.78rem; font-variant-numeric: tabular-nums;
+}
+.pp-row-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; }
+.pp-hero { text-align: right; }
+.pp-hero small { display: block; font-size: 0.74rem; }
+.pp-hero-val { display: block; font-size: 1.45rem; font-weight: 780; color: var(--star); line-height: 1.15; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pp-row-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
+.pp-osu-link { text-decoration: none; display: inline-flex; align-items: center; }
+.pp-mark-btn {
+  font: inherit; font-size: 0.78rem; padding: 3px 8px; min-height: 30px; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--muted);
+}
+.pp-mark-btn:hover { border-color: var(--accent); color: var(--text); }
+.pp-mark-btn[aria-pressed="true"] { border-color: var(--accent); background: var(--note-bg); color: var(--accent); font-weight: 650; }
+
+.pp-pager { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.pp-page-info { font-size: 0.84rem; font-variant-numeric: tabular-nums; }
+
 @media (max-width: 540px) {
   .search-input-wrap { flex-wrap: wrap; }
   .search-input { width: 100%; font-size: 0.9rem; }
@@ -609,6 +781,13 @@ details ul { padding-left: 1.2em; }
   .chart-chips { gap: 6px; }
   .chart-chips button { padding-inline: 9px; }
   .dan-groups { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .pp-shell { padding: 10px; }
+  .pp-dur-box { flex-basis: 100%; max-width: 100%; }
+  .pp-six-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .pp-row { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px; }
+  .pp-row-side { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; width: 100%; border-top: 1px solid var(--line); padding-top: 8px; }
+  .pp-hero { text-align: left; }
+  .pp-row-actions { justify-content: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) {
   .status.loading .dot { animation: none; }

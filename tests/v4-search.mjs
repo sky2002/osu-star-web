@@ -324,18 +324,33 @@ test('real built .json.gz catalog: bid pointers, full beatmapset 724338 (35 diff
   assert.equal(calls.some(u => u.includes('/bid/27.json.gz')), true);
   assert.equal(calls.some(u => u.includes('/md5/2a.json.gz')), true);
 
-  // Instant 0-network DT switch from cached record
+  // Instant 0-network DT & HT switches from cached record (upgraded 20261220b includes full HT/NM/DT seg_10s, 7-anchor rs, and 6-pt ac)
   const beforeDtCalls = calls.length;
   const dt193 = rebuildCatalogResultForRate(hit193.record, hit193.manifest, hit193.meta, 1.5);
   assert.equal(calls.length, beforeDtCalls);
   assert.equal(dt193.ok, true);
   assert.equal(dt193.v4.star.toFixed(2), '3.11');
-  assert.equal(dt193.v4.segments.length, 0);
+  assert.equal(dt193.v4.segments.length, 12);
   assert.equal(dt193.v4.hardest.star.toFixed(2), '3.52');
+  assert.equal(dt193.v4.rateStars?.points?.length, 7);
+  assert.ok(dt193.v4.accCurve && dt193.v4.accCurve.evalAcc(0) === 0.96);
 
-  assert.equal(rebuildCatalogResultForRate(hit193.record, hit193.manifest, hit193.meta, 0.75), null);
+  const ht193 = rebuildCatalogResultForRate(hit193.record, hit193.manifest, hit193.meta, 0.75);
+  assert.equal(calls.length, beforeDtCalls);
+  assert.equal(ht193.ok, true);
+  assert.equal(ht193.rate, 0.75);
+  assert.ok(ht193.v4.star > 0 && ht193.v4.segments.length > 0);
+  assert.ok(ht193.v4.hardest?.star > 0);
+  assert.equal(ht193.v4.rateStars?.points?.length, 7);
+  assert.ok(ht193.v4.accCurve && ht193.v4.accCurve.evalAcc(0) === 0.96);
+
+  // Unsupported rates & legacy records lacking ht remain cleanly rejected
+  assert.equal(rebuildCatalogResultForRate(hit193.record, hit193.manifest, hit193.meta, 0.5), null);
   assert.equal(rebuildCatalogResultForRate(hit193.record, hit193.manifest, hit193.meta, 1.25), null);
-  assert.ok(CATALOG_LOCAL_ONLY_NOTE.includes('NoMod 与 DT'));
+  const legacyNoHt = { ...hit193.record };
+  delete legacyNoHt.ht;
+  assert.equal(rebuildCatalogResultForRate(legacyNoHt, hit193.manifest, hit193.meta, 0.75), null);
+  assert.ok(CATALOG_LOCAL_ONLY_NOTE.includes('HT') && CATALOG_LOCAL_ONLY_NOTE.includes('NoMod 与 DT'));
 
   // 2. SV 373650, OSB 383040, OOR 350277
   const hitSv = await lookupCatalogBeatmap({ beatmapId: 373650, fetchImpl: fn, baseUrl, useCache: false });
@@ -405,6 +420,7 @@ test('P2-2: empty/corrupt search-index, empty/wrong-bucket bid shards, and misma
   resetCatalogCache();
   resetSearchCache();
   const md5A = '2af9474cdc00229d9cbc30b7a5d9dd57';
+  const realManifest = JSON.parse(fs.readFileSync(path.join(CATALOG_DIR, 'manifest.json'), 'utf8'));
   const manifest = {
     schema_version: 1,
     model_version: 'v4-2026-11-23',
@@ -412,6 +428,7 @@ test('P2-2: empty/corrupt search-index, empty/wrong-bucket bid shards, and misma
     rev: 'test-p22',
     source_cutoff: '2026-12-01',
     count: 1,
+    acc_curve_dtheta: realManifest.acc_curve_dtheta,
     search_index: { path: 'search-index.json.gz', encoding: 'gzip' },
     shards: {
       md5: { count: 256, dir: 'md5', ext: '.json.gz', encoding: 'gzip' },
@@ -490,6 +507,7 @@ test('P2-2: empty/corrupt search-index, empty/wrong-bucket bid shards, and misma
 
 test('P1 cache recovery: forged CRC32 gzip shard is rejected without caching and recovers 1.93 on both native and fallback paths', async () => {
   const md5A = '2af9474cdc00229d9cbc30b7a5d9dd57';
+  const realManifest = JSON.parse(fs.readFileSync(path.join(CATALOG_DIR, 'manifest.json'), 'utf8'));
   const manifest = {
     schema_version: 1,
     model_version: 'v4-2026-11-23',
@@ -497,6 +515,7 @@ test('P1 cache recovery: forged CRC32 gzip shard is rejected without caching and
     rev: 'test-p1-crc',
     source_cutoff: '2026-12-01',
     count: 1,
+    acc_curve_dtheta: realManifest.acc_curve_dtheta,
     shards: {
       md5: { count: 256, dir: 'md5', ext: '.json.gz', encoding: 'gzip' },
       bid: { count: 100, dir: 'bid', mode: 'md5_pointer', ext: '.json.gz', encoding: 'gzip' },
@@ -553,6 +572,7 @@ test('P2-2 real search entry: swapped search-index MD5s evict searchIndex on mis
   resetSearchCache();
   const md5A = '2af9474cdc00229d9cbc30b7a5d9dd57'; // 193127
   const md5B = '383029a705f65cfca86b7e3cb9df2e51'; // 193128
+  const realManifest = JSON.parse(fs.readFileSync(path.join(CATALOG_DIR, 'manifest.json'), 'utf8'));
   const manifest = {
     schema_version: 1,
     model_version: 'v4-2026-11-23',
@@ -560,6 +580,7 @@ test('P2-2 real search entry: swapped search-index MD5s evict searchIndex on mis
     rev: 'test-p22-search',
     source_cutoff: '2026-12-01',
     count: 2,
+    acc_curve_dtheta: realManifest.acc_curve_dtheta,
     search_index: { path: 'search-index.json.gz', encoding: 'gzip' },
     shards: {
       md5: { count: 256, dir: 'md5', ext: '.json.gz', encoding: 'gzip' },
@@ -666,6 +687,7 @@ test('P1 dedupe & hydration identity: authoritative catalogRecord match blocks s
   assert.equal(catalogIdentityMatchesRecord(rec193127, { beatmapId: '193127', md5: md5A }), true);
 
   // 2. End-to-end simulation of ?b=193128 open + swapped index hydration/dropdown/ID/URL attacks + clean recovery
+  const realManifest = JSON.parse(fs.readFileSync(path.join(CATALOG_DIR, 'manifest.json'), 'utf8'));
   const manifest = {
     schema_version: 1,
     model_version: 'v4-2026-11-23',
@@ -673,6 +695,7 @@ test('P1 dedupe & hydration identity: authoritative catalogRecord match blocks s
     rev: 'test-p1-dedupe',
     source_cutoff: '2026-12-01',
     count: 2,
+    acc_curve_dtheta: realManifest.acc_curve_dtheta,
     search_index: { path: 'search-index.json.gz', encoding: 'gzip' },
     shards: {
       md5: { count: 256, dir: 'md5', ext: '.json.gz', encoding: 'gzip' },
@@ -788,6 +811,7 @@ test('P2 stored DEFLATE block NLEN one-complement check rejects tampered NLEN on
   await assert.rejects(() => parseJsonBytes(badNlenGz, { timeoutMs: 2000, forceFallback: true }), /invalid stored block length/);
 
   // Cache-recovery verification across BOTH native and disabled-native fallback paths
+  const realManifest = JSON.parse(fs.readFileSync(path.join(CATALOG_DIR, 'manifest.json'), 'utf8'));
   const manifest = {
     schema_version: 1,
     model_version: 'v4-2026-11-23',
@@ -795,6 +819,7 @@ test('P2 stored DEFLATE block NLEN one-complement check rejects tampered NLEN on
     rev: 'test-p2-nlen',
     source_cutoff: '2026-12-01',
     count: 1,
+    acc_curve_dtheta: realManifest.acc_curve_dtheta,
     shards: {
       md5: { count: 256, dir: 'md5', ext: '.json.gz', encoding: 'gzip' },
       bid: { count: 100, dir: 'bid', mode: 'md5_pointer', ext: '.json.gz', encoding: 'gzip' },
@@ -1162,4 +1187,37 @@ test('Bug B: shared in-flight search-index evicted by concurrent hydration fails
 
   resetCatalogCache();
   resetSearchCache();
+});
+
+test('Curve C contract: rejects records with ac when manifest lacks acc_curve_dtheta or when ac is corrupted, while allowing ac=null', async () => {
+  const md5A = '2af9474cdc00229d9cbc30b7a5d9dd57';
+  const realManifest = JSON.parse(fs.readFileSync(path.join(CATALOG_DIR, 'manifest.json'), 'utf8'));
+  const raw2a = fs.readFileSync(path.join(CATALOG_DIR, 'md5/2a.json.gz'));
+  const real193 = JSON.parse(new TextDecoder().decode(await decompressGzipBytes(raw2a)))[md5A];
+  assert.ok(Array.isArray(real193.nm.ac) && real193.nm.ac.length === realManifest.acc_curve_dtheta.length);
+
+  // 1. Missing manifest.acc_curve_dtheta with non-null record block.ac -> strictly rejected
+  const noGridManifest = { ...realManifest };
+  delete noGridManifest.acc_curve_dtheta;
+  assert.equal(rebuildCatalogResultForRate(real193, noGridManifest, null, 1), null, 'record with ac must fail without acc_curve_dtheta');
+
+  // 2. Corrupted ac arrays (non-monotone, wrong length, out of bounds) -> strictly rejected
+  const badLenRec = { ...real193, nm: { ...real193.nm, ac: real193.nm.ac.slice(0, 3) } };
+  assert.equal(rebuildCatalogResultForRate(badLenRec, realManifest, null, 1), null, 'wrong-length ac must be rejected');
+
+  const nonMonoAc = [...real193.nm.ac];
+  nonMonoAc[0] = nonMonoAc[1] + 50;
+  const badMonoRec = { ...real193, nm: { ...real193.nm, ac: nonMonoAc } };
+  assert.equal(rebuildCatalogResultForRate(badMonoRec, realManifest, null, 1), null, 'non-monotone ac must be rejected');
+
+  const oobAc = [...real193.nm.ac];
+  oobAc[oobAc.length - 1] = 10050;
+  const badOobRec = { ...real193, nm: { ...real193.nm, ac: oobAc } };
+  assert.equal(rebuildCatalogResultForRate(badOobRec, realManifest, null, 1), null, 'out-of-range ac must be rejected');
+
+  // 3. Legitimate ac: null succeeds cleanly with accCurve === null
+  const nullAcRec = { ...real193, nm: { ...real193.nm, ac: null } };
+  const okNull = rebuildCatalogResultForRate(nullAcRec, realManifest, null, 1);
+  assert.ok(okNull && okNull.ok === true);
+  assert.equal(okNull.v4.accCurve, null);
 });

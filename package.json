@@ -20,7 +20,7 @@
     "test:v4": "node --test tests/v4-star.mjs tests/v4-references.mjs tests/v4-fast-root.mjs",
     "test:catalog": "node --test tests/v4-catalog.mjs",
     "test:tizhi": "node --test tests/tizhi-zip.mjs tests/tizhi-replays.mjs tests/tizhi-local-catalog.mjs tests/tizhi-timers.mjs tests/tizhi-total-star.mjs tests/tizhi-rating-cache.mjs tests/tizhi-gpu-total.mjs",
-    "test:unit": "node --test tests/acc-ladder.mjs tests/dan-reference.mjs tests/dan-estimate.mjs tests/pattern-hints.mjs tests/v3-star.mjs tests/v3-references.mjs tests/v4-star.mjs tests/v4-references.mjs tests/v4-catalog.mjs tests/v4-search.mjs tests/v4-fast-root.mjs tests/osu-repair.mjs tests/rate-curve.mjs tests/worker-control.mjs"
+    "test:unit": "node --test tests/acc-ladder.mjs tests/dan-reference.mjs tests/dan-estimate.mjs tests/pattern-hints.mjs tests/v3-star.mjs tests/v3-references.mjs tests/v4-star.mjs tests/v4-references.mjs tests/v4-catalog.mjs tests/v4-search.mjs tests/v4-fast-root.mjs tests/osu-repair.mjs tests/rate-curve.mjs tests/worker-control.mjs tests/pp-workbench.mjs"
   },
   "dependencies": {
     "fflate": "0.8.3",

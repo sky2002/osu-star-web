@@ -2,7 +2,7 @@
   "schema_version": 1,
   "model_version": "v4-2026-11-23",
   "enabled": true,
-  "rev": "20261220",
+  "rev": "20261220b",
   "source_cutoff": "2026-12-01",
   "count": 22668,
   "counts_by_status": {
@@ -18,19 +18,35 @@
     "has_sv": 721,
     "has_sb": 177,
     "has_osb": 775,
+    "oor_ht": 10,
     "oor_nm": 10,
     "oor_dt": 3
   },
+  "acc_curve_dtheta": [
+    -2.5,
+    -1.25,
+    -0.6,
+    -0.25,
+    0.5,
+    1.0
+  ],
   "all_jsonl_gz": {
     "path": "all.jsonl.gz",
-    "size_bytes": 7876135,
-    "sha256": "514e61fdbe911cd0413171bcbbf78cd31948f50b999ecd475a63c52c83f65b4c"
+    "size_bytes": 11581768,
+    "sha256": "315a769794a90af1107cc8ebf457eef116d37523b13eac36a09c8aa57444695c"
   },
   "search_index": {
     "path": "search-index.json.gz",
     "encoding": "gzip",
-    "size_bytes": 1340771,
-    "sha256": "c9ddd4d7796ef9154a0501a3dadadc98f9f9c78a24e532c38ca41985dac4b1cc"
+    "size_bytes": 1340770,
+    "sha256": "bf5b8b2c3e51e65e69bbb2809ca993ca63fa2d2956f31377b49ac855ce43174d"
+  },
+  "pp_index": {
+    "path": "pp-index.json.gz",
+    "encoding": "gzip",
+    "count": 22667,
+    "size_bytes": 697438,
+    "sha256": "778adb54e63fcb4a15cd74b6867f6c63162ad3bcfd12f66fe5e89c3c9d46fe84"
   },
   "shards": {
     "md5": {

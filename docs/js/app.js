@@ -23,9 +23,9 @@ import {
 import { createAccChart, createRatePanel } from './charts.js';
 import { normalizeRate, settingKey, createRateCurveState } from './rate-curve.js';
 import { droppedRecords, fileRecords } from './app-import.js';
-import { isCatalogEligible, lookupV4Catalog } from './v4-catalog.js';
+import { decodeRateStars, isCatalogEligible, lookupV4Catalog } from './v4-catalog.js';
 import {
-  CATALOG_LOCAL_ONLY_NOTE, catalogIdentityMatchesRecord, catalogNotFoundMessage,
+  availableCatalogRates, CATALOG_LOCAL_ONLY_NOTE, catalogIdentityMatchesRecord, catalogNotFoundMessage,
   catalogRecordMatchesQuery, createCatalogSelectGuard, evictSearchIndex,
   getLoadedSearchIndex, loadSearchIndex, lookupCatalogBeatmap, metaFromIndexEntry,
   parseSearchQuery, parseUrlBeatmapParam, rebuildCatalogResultForRate, searchCatalogIndex,
@@ -76,6 +76,7 @@ const state = {
   uid: 0,
   job: 0,
   mod: loadMod(),
+  modSeq: 0,
   experimental: loadExperimental(),
   odCustom: false, // 实验性功能：true 时用 odValue 代替谱面文件 OD
   odValue: loadOd(),
@@ -166,6 +167,7 @@ async function loadDanReferences() {
     for (const item of state.items) {
       if (item.status === 'done' && item.result?.ok) renderItem(item);
     }
+    ppWorkbenchApi?.notifyLadderReady?.();
   }
 }
 
@@ -185,6 +187,7 @@ async function loadModelReferences(prefix, file, expect) {
     for (const item of state.items) {
       if (item.status === 'done' && item.result?.ok) renderItem(item);
     }
+    ppWorkbenchApi?.notifyLadderReady?.();
   }
 }
 const loadCnnReferences = () => loadModelReferences('cnn', 'dan-references-cnn36.json', CNN_REFERENCES);
@@ -197,19 +200,31 @@ function loadSelectedReferences() {
   if (needsV4(state.starModel)) loadV4References();
 }
 
+let ladderTask = null;
 async function loadLadder() {
-  try {
-    const response = await fetch(new URL('../model/acc-ladder.json', import.meta.url));
-    if (!response.ok) throw new Error('达成水平参数加载失败');
-    state.ladder = validateLadder(await response.json());
-    state.ladderPhase = 'ready';
-  } catch {
-    state.ladderPhase = 'error';
-  } finally {
-    for (const item of state.items) {
-      if (item.status === 'done' && item.result?.ok) renderItem(item);
+  if (state.ladderPhase === 'ready' && state.ladder) return state.ladder;
+  if (ladderTask) return ladderTask;
+  state.ladderPhase = 'loading';
+  ppWorkbenchApi?.notifyLadderReady?.();
+  ladderTask = (async () => {
+    try {
+      const response = await fetch(new URL('../model/acc-ladder.json', import.meta.url));
+      if (!response.ok) throw new Error('达成水平参数加载失败');
+      state.ladder = validateLadder(await response.json());
+      state.ladderPhase = 'ready';
+    } catch {
+      state.ladder = null;
+      state.ladderPhase = 'error';
+    } finally {
+      ladderTask = null;
+      for (const item of state.items) {
+        if (item.status === 'done' && item.result?.ok) renderItem(item);
+      }
+      ppWorkbenchApi?.notifyLadderReady?.();
     }
-  }
+    return state.ladder;
+  })();
+  return ladderTask;
 }
 
 
@@ -545,7 +560,8 @@ function displayCatalogOnly(it) {
   const mode = state.starModel;
   const od = activeOd();
   const rate = it.rate;
-  const rateOk = rate === 1 || rate === 1.5;
+  const availRates = availableCatalogRates(it.catalogRecord);
+  const rateOk = availRates.includes(rate);
   const odOk = od === null;
   const hasV4 = rateOk && odOk && needsV4(mode);
   const limited = !rateOk || !odOk || mode !== 'v4' || state.experimental;
@@ -662,6 +678,7 @@ function applySetting() {
 function setMod(rate) {
   if (!RATES.includes(rate)) return;
   state.mod = rate;
+  state.modSeq++;
   saveMod(rate);
   syncModButtons();
   for (const it of state.items) it.rate = rate;
@@ -926,30 +943,54 @@ function exactReading(raw) {
   if (cv.fail || !Number.isFinite(cv.r?.star) || (cv.r.model || 'p1h') !== expected) return null;
   return cv.r;
 }
+function precomputedRatePoints(it) {
+  if (!needsV4(state.starModel) || activeOd() !== null) return null;
+  if (it.catalogRecord?.rs) {
+    if (it.catalogRateStars === undefined) {
+      const dec = decodeRateStars(it.catalogRecord.rs, it.catalogRecord);
+      it.catalogRateStars = dec && dec !== false ? dec : null;
+    }
+    if (it.catalogRateStars?.points?.length) return it.catalogRateStars.points;
+  }
+  for (const raw of it.results.values()) {
+    if (raw?.v4?.rateStars?.points?.length) return raw.v4.rateStars.points;
+  }
+  return null;
+}
+
 function ratePanel(it, result, onPreview) {
   const curveKey = state.starModel + '|' + String(activeOd());
   if (!it.curves.has(curveKey)) it.curves.set(curveKey, createRateCurveState());
   const counts = result || it.header;
   const isCatalog = (result?.v4?.backend || it.result?.v4?.backend) === 'catalog' || Boolean(it.fromCatalog);
   const catalogOnly = Boolean(it.fromCatalog && !it.bytes);
+  const prePoints = precomputedRatePoints(it);
+  const hasPrecomputedCurve = Boolean(prePoints && prePoints.length >= 7);
+  const catalogRates = catalogOnly ? availableCatalogRates(it.catalogRecord) : null;
   return createRatePanel({
     state: it.curves.get(curveKey), rate: it.rate, references: referencesFor(result || { model: state.starModel === 'both' ? 'v4' : state.starModel }).data,
     nActions: counts.nActions ?? ((counts.nObjects || 0) + (counts.nLongNotes || 0)), nLongNotes: counts.nLongNotes ?? Math.round(counts.nNotes * counts.lnFrac || 0),
     seconds: isCatalog ? null : result?.seconds,
     catalogOnly,
+    catalogRates,
+    hasPrecomputedCurve,
     onUnsupported() {
       it.catalogLimitNotice = CATALOG_LOCAL_ONLY_NOTE;
       renderItem(it);
     },
     onPreview,
     getPoints() {
-      const points = [];
+      const byRate = new Map();
+      const basePts = precomputedRatePoints(it);
+      if (basePts) {
+        for (const p of basePts) byRate.set(normalizeRate(p.rate), p.star);
+      }
       for (const [key, raw] of it.results) {
         if (key !== settingKey(raw.rate ?? 1, activeOd())) continue;
         const r = exactReading(raw);
-        if (r) points.push({ rate: raw.rate || 1, star: r.star });
+        if (r) byRate.set(normalizeRate(raw.rate || 1), r.star);
       }
-      return points;
+      return [...byRate].map(([rate, star]) => ({ rate, star }));
     },
     onSelect(rate) {
       if (it.group) stopPack(it.group);
@@ -1106,7 +1147,12 @@ function renderItem(it) {
   }
   if (!it.rejectAll && !it.skip) append(ratePanel(it, r, preview));
   if (r) {
-    if (state.ladder) append(createAccChart({ params: state.ladder, result: r, references: referencesFor(r).data, acc: it.ladderT ?? 96, onAcc(acc) { it.ladderT = acc; } }));
+    if (state.ladder) append(createAccChart({
+      params: state.ladder, result: r, references: referencesFor(r).data, acc: it.ladderT ?? 96,
+      onAcc(acc) { it.ladderT = acc; },
+      showModelCurve: Boolean(it.showAccCurveOverlay),
+      onToggleModelCurve(on) { it.showAccCurveOverlay = Boolean(on); },
+    }));
     else append(h('p', { class: 'muted', text: state.ladderPhase === 'loading' ? '正在加载准确率曲线…' : '准确率曲线数据暂不可用。' }));
     const inspectable = r.model === 'v4' && Boolean(it.bytes);
     const svg = buildSegmentsSvg(r.segments, r.hardest, inspectable);
@@ -1125,8 +1171,9 @@ function renderItem(it) {
       wireInspection(section, null, it, r);
     } else if (r.model === 'v4' && Number.isFinite(r.hardest?.star)) {
       const peakHint = it.bytes ? '点“本地重算”可看完整分段' : '拖入本地 .osu 可看完整分段';
+      const rateTag = r.rate === 0.75 ? 'HT ' : r.rate === 1.5 ? 'DT ' : '';
       const section = h('section', { class: 'seg' }, h('h3', { text: '10 秒分段难度' }),
-        h('p', { class: 'seg-hard', text: `最难 10 秒峰值：★ ${fmtStar(r.hardest.star)}（DT 静态目录仅存峰值，${peakHint}）` }));
+        h('p', { class: 'seg-hard', text: `最难 10 秒峰值：★ ${fmtStar(r.hardest.star)}（${rateTag}静态目录仅存峰值，${peakHint}）` }));
       append(section);
     }
     append(danReferencePanel(r));
@@ -1165,36 +1212,77 @@ function wireInspection(section, plot, it, result) {
   if (it.inspection) open(it.inspection);
 }
 
+let selectWorkbenchMode = null;
+let ppWorkbenchApi = null;
+
 function setupWorkbenches(resetDrop) {
-  const single = $('#single-workbench'), root = $('#marathon-workbench');
-  const singleButton = $('#mode-single'), danButton = $('#mode-marathon');
-  let workbench;
-  async function select(dan) {
+  const single = $('#single-workbench');
+  const marathonRoot = $('#marathon-workbench');
+  const ppRoot = $('#pp-workbench');
+  const singleButton = $('#mode-single');
+  const danButton = $('#mode-marathon');
+  const ppButton = $('#mode-pp');
+  let marathonTask;
+  let ppTask;
+
+  async function select(mode) {
+    const target = mode === 'marathon' ? 'marathon' : mode === 'pp' ? 'pp' : 'single';
     resetDrop();
-    single.hidden = dan;
-    root.hidden = !dan;
-    singleButton.setAttribute('aria-pressed', String(!dan));
-    danButton.setAttribute('aria-pressed', String(dan));
-    if (!dan) return;
-    try {
-      workbench ??= import('./workbench-ui.js').then(module => module.startMarathon(root, {
-        enqueue, cancelJobs, cardView, ensureReady() {
-          if (state.phase === 'error') throw new Error(state.initError);
-        },
-      }));
-      await workbench;
-    } catch (error) { workbench = null; root.textContent = '工作台加载失败：' + error.message; }
+    single.hidden = target !== 'single';
+    marathonRoot.hidden = target !== 'marathon';
+    ppRoot.hidden = target !== 'pp';
+    singleButton.setAttribute('aria-pressed', String(target === 'single'));
+    danButton.setAttribute('aria-pressed', String(target === 'marathon'));
+    ppButton?.setAttribute('aria-pressed', String(target === 'pp'));
+
+    if (target === 'marathon') {
+      try {
+        marathonTask ??= import('./workbench-ui.js').then(module => module.startMarathon(marathonRoot, {
+          enqueue, cancelJobs, cardView, ensureReady() {
+            if (state.phase === 'error') throw new Error(state.initError);
+          },
+        }));
+        await marathonTask;
+      } catch (error) { marathonTask = null; marathonRoot.textContent = '工作台加载失败：' + error.message; }
+    } else if (target === 'pp') {
+      try {
+        ppTask ??= import('./pp-workbench.js').then(module => {
+          const api = module.mountPpWorkbench(ppRoot, {
+            getLadder: () => state.ladder,
+            getLadderPhase: () => state.ladderPhase,
+            retryLadder: () => loadLadder(),
+            switchToSingle: () => { void select('single'); },
+            initialSearch: location.search,
+            async openBeatmapDetail({ beatmapId, md5, meta, rate }) {
+              await select('single');
+              await openCatalogBeatmap({
+                beatmapId,
+                md5,
+                meta,
+                fromSearchIndex: Boolean(meta),
+                overrideRate: rate,
+              });
+            },
+          });
+          ppWorkbenchApi = api;
+          return api;
+        });
+        await ppTask;
+      } catch (error) { ppTask = null; ppRoot.textContent = 'PP 选谱加载失败：' + error.message; }
+    }
   }
-  singleButton.addEventListener('click', () => select(false));
-  danButton.addEventListener('click', () => select(true));
+  selectWorkbenchMode = select;
+  singleButton.addEventListener('click', () => { void select('single'); });
+  danButton.addEventListener('click', () => { void select('marathon'); });
+  ppButton?.addEventListener('click', () => { void select('pp'); });
   window.addEventListener('dragover', event => {
-    if (!root.hidden && event.dataTransfer?.types.includes('Files')) event.preventDefault();
+    if (!marathonRoot.hidden && event.dataTransfer?.types.includes('Files')) event.preventDefault();
   });
   window.addEventListener('drop', async event => {
-    if (root.hidden || !event.dataTransfer?.files.length) return;
+    if (marathonRoot.hidden || !event.dataTransfer?.files.length) return;
     event.preventDefault();
     const files = Array.from(event.dataTransfer.files);
-    const api = await workbench;
+    const api = await marathonTask;
     await api?.importFiles(files);
   });
 }
@@ -1341,9 +1429,13 @@ function danReferencePanel(result) {
   return panel;
 }
 
-function shareUrlForBeatmap(beatmapId) {
+function shareUrlForBeatmap(beatmapId, rate = 1) {
   const url = new URL(location.href);
-  url.search = '?b=' + encodeURIComponent(String(beatmapId));
+  const params = new URLSearchParams();
+  params.set('b', String(beatmapId));
+  const norm = normalizeRate(rate);
+  if (norm === 0.75 || norm === 1 || norm === 1.5) params.set('rate', String(norm));
+  url.search = '?' + params.toString();
   url.hash = '';
   return url.href;
 }
@@ -1379,7 +1471,7 @@ function copyRow(it, beatmapIdStr = null) {
     const shareBtn = h('button', { type: 'button', class: 'btn small share-link-btn', text: '复制分享链接' });
     row.append(shareBtn);
     shareBtn.addEventListener('click', async () => {
-      const url = shareUrlForBeatmap(beatmapIdStr);
+      const url = shareUrlForBeatmap(beatmapIdStr, it.rate);
       const ok = await copyText(url);
       if (ok) {
         shareBtn.textContent = '已复制分享链接';
@@ -1448,10 +1540,22 @@ function setupUi() {
     if (--depth === 0) overlay.hidden = true;
   });
   window.addEventListener('dragover', e => {
+    const hasFiles = Array.from(e.dataTransfer?.types || []).includes('Files');
+    if (hasFiles && !$('#pp-workbench').hidden) {
+      e.preventDefault();
+      return;
+    }
     if (!isFiles(e)) return;
     e.preventDefault();
   });
   window.addEventListener('drop', async e => {
+    if (!$('#pp-workbench').hidden) {
+      if (e.dataTransfer?.files?.length || Array.from(e.dataTransfer?.types || []).includes('Files')) {
+        e.preventDefault();
+        ppWorkbenchApi?.notifyFileDropBlocked?.();
+      }
+      return;
+    }
     if ($('#single-workbench').hidden) return;
     if (!depth && !isFiles(e) && !e.dataTransfer?.files?.length) return;
     e.preventDefault();
@@ -1576,7 +1680,10 @@ function hydrateCatalogItemMeta(it, entry, sourceIndex = null) {
   return true;
 }
 
-async function openCatalogBeatmap({ beatmapId = null, md5 = null, meta = null, fromSearchIndex = false, silentMiss = false, selectSeq = null } = {}) {
+async function openCatalogBeatmap({
+  beatmapId = null, md5 = null, meta = null, fromSearchIndex = false, silentMiss = false,
+  selectSeq = null, overrideRate = null,
+} = {}) {
   const epoch = state.importEpoch;
   const seq = selectSeq === null ? state.selectGuard.next() : selectSeq;
   const isStale = () => !state.selectGuard.isCurrent(seq) || epoch !== state.importEpoch;
@@ -1584,6 +1691,10 @@ async function openCatalogBeatmap({ beatmapId = null, md5 = null, meta = null, f
   const bidStr = effectiveBid ? String(effectiveBid) : null;
   const md5Low = typeof md5 === 'string' ? md5.toLowerCase() : null;
   const effectiveMd5 = md5Low ?? (typeof meta?.md5 === 'string' ? meta.md5.toLowerCase() : null);
+  const startModSeq = state.modSeq;
+  const hasExplicitRate = Number.isFinite(overrideRate);
+  const resolvedRate = () => (hasExplicitRate && state.modSeq === startModSeq) ? normalizeRate(overrideRate) : state.mod;
+  const desiredRate = resolvedRate();
 
   const existing = state.items.find(x =>
     x.fromCatalog && !x.bytes &&
@@ -1595,7 +1706,7 @@ async function openCatalogBeatmap({ beatmapId = null, md5 = null, meta = null, f
     if (meta && !existing.catalogMeta && catalogIdentityMatchesRecord(existing.catalogRecord, meta)) {
       applyCatalogMeta(existing, meta);
     }
-    existing.rate = state.mod;
+    existing.rate = resolvedRate();
     showResultsSec();
     resultsEl().prepend(existing.el);
     displayCatalogOnly(existing);
@@ -1603,7 +1714,7 @@ async function openCatalogBeatmap({ beatmapId = null, md5 = null, meta = null, f
     return { opened: true, status: 'ok', item: existing };
   }
 
-  const fetchRate = state.mod === 1.5 ? 1.5 : 1;
+  const fetchRate = (desiredRate === 0.75 || desiredRate === 1 || desiredRate === 1.5) ? desiredRate : 1;
   const out = await lookupCatalogBeatmap({ beatmapId, md5: md5Low, meta, fromSearchIndex, rate: fetchRate });
   if (isStale()) return { opened: false, status: 'aborted' };
 
@@ -1616,6 +1727,7 @@ async function openCatalogBeatmap({ beatmapId = null, md5 = null, meta = null, f
     return { opened: false, status: out.status, message: out.message };
   }
 
+  const finalRate = resolvedRate();
   const rec = out.record;
   const res = out.result;
   const finalBid = res.beatmapId || bidStr;
@@ -1627,7 +1739,7 @@ async function openCatalogBeatmap({ beatmapId = null, md5 = null, meta = null, f
     if (out.meta && !dup.catalogMeta && catalogIdentityMatchesRecord(dup.catalogRecord, out.meta)) {
       applyCatalogMeta(dup, out.meta);
     }
-    dup.rate = state.mod;
+    dup.rate = finalRate;
     showResultsSec();
     resultsEl().prepend(dup.el);
     displayCatalogOnly(dup);
@@ -1661,7 +1773,7 @@ async function openCatalogBeatmap({ beatmapId = null, md5 = null, meta = null, f
     catalogManifest: out.manifest,
     catalogMeta: out.meta || null,
     catalogLimitNotice: null,
-    rate: state.mod,
+    rate: finalRate,
     rev: 0,
     curves: new Map(),
     results: new Map(),
@@ -1951,11 +2063,18 @@ function setupCatalogSearch() {
 }
 
 function handleInitialUrlQuery() {
+  const params = new URLSearchParams(location.search || '');
+  if (params.get('tab') === 'pp') {
+    void selectWorkbenchMode?.('pp');
+    return;
+  }
   const initialBid = parseUrlBeatmapParam(location.search);
   if (!initialBid) return;
+  const rateRaw = Number(params.get('rate'));
+  const overrideRate = (rateRaw === 0.75 || rateRaw === 1 || rateRaw === 1.5) ? rateRaw : null;
   const selectSeq = state.selectGuard.next();
   setSearchStatus(`正在加载分享谱面 #${initialBid}…`, 'muted');
-  openCatalogBeatmap({ beatmapId: initialBid, selectSeq }).then(out => {
+  openCatalogBeatmap({ beatmapId: initialBid, selectSeq, overrideRate }).then(out => {
     if (state.selectGuard.isCurrent(selectSeq) && out.opened) setSearchStatus('');
   });
 }
