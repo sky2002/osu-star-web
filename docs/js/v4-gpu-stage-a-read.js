@@ -83,26 +83,35 @@ var<workgroup> coeff:array<array<vec4<f32>,8>,16>;`,`
       if(p(6u)!=0u){let a=min(abs(z)*1024.0,8192.0);let n=u32(a);
         z=max(z,0.0)-mix(w[n],w[min(n+1u,8192u)],fract(a));}
       if(p(7u)!=0u && mask[t]==0u){z=0.0;}
-      y[t*64u+c+j]=z;
+      y[p(8u)+t*64u+c+j]=z;
     }
   }`,'8,8');
 
-// Preserve the ordered single-precision reduction used to fit this readout.
-// A change of summation order affects long, dense charts after normalization.
+// Each head gets an independent workgroup. Unroll consecutive loads to hide
+// memory latency without changing the fitted column-major float32 sum order.
+const statsStep=16;
+const statsTerm=offset=>`{let z=x[base+(t+${offset}u)*64u];s+=z;sq+=z*z;}`;
 const stats=kernel(bindings(['x',f],['out',f,true]),`
   var s=0.0;var sq=0.0;
   for(var c=0u;c<64u;c++){
-    for(var t=0u;t<p(0u);t++){let z=x[t*64u+c];s+=z;sq+=z*z;}
+    let base=group*p(0u)*64u+c;
+    var t=0u;
+    for(;t+${statsStep}u<=p(0u);t+=${statsStep}u){
+      ${Array.from({length:statsStep},(_,i)=>statsTerm(i)).join('\n')}
+    }
+    for(;t<p(0u);t++)${statsTerm(0)}
   }
   let n=f32(p(1u)*64u);let mean=s/n;
-  out[0]=mean;out[1]=1.0/sqrt(max(0.0,sq/n-mean*mean)+0.00001);`,'1');
+  out[group*2u]=mean;
+  out[group*2u+1u]=1.0/sqrt(max(0.0,sq/n-mean*mean)+0.00001);`,'1');
 const scale=kernel(bindings(['x',f],['w',f],['moments',f],['mask',u],['y',f,true]),`
   let i=group*64u+lane;if(i>=p(0u)*64u){return;}
-  let c=i%64u;let a=moments[1]*w[p(1u)+c];
-  let b=w[p(2u)+c]-moments[0]*a;
-  y[i]=select(0.0,x[i]*a+b,mask[i/64u]!=0u);`);
+  let head=p(3u);let c=i%64u;
+  let a=moments[head*2u+1u]*w[p(1u)+c];
+  let b=w[p(2u)+c]-moments[head*2u]*a;
+  y[i]=select(0.0,x[head*p(0u)*64u+i]*a+b,mask[i/64u]!=0u);`);
 const residual=kernel(bindings(['z',f],['mask',u],['x',f,true]),`
-  let i=group*64u+lane;if(i<p(0u)*64u && mask[i/64u]!=0u){x[i]+=z[i];}`);
+  let i=group*64u+lane;if(i<p(0u)*64u && mask[i/64u]!=0u){x[p(1u)+i]+=z[i];}`);
 const column=kernel(bindings(['x',f],['w',f],['mask',u],['scores',f,true]),`
   let t=group*64u+lane;if(t>=p(0u)){return;}
   var s=0.0;for(var c=0u;c<64u;c++){s+=x[t*64u+c]*w[p(1u)+c];}
@@ -172,27 +181,30 @@ export async function readValues(job, model, actions, hidden, fixed, config, the
   const input=make(rows*196), mask=make(rows);
   send('format',[sums,center,input,mask],[rows],Math.ceil(rows*196/64));
   free(sums);free(center);
-  const h=make(rows*64), u=make(rows*64), v=make(rows*64), r=make(rows*64);
-  const moments=make(2), scores=make(rows), result=make(15);
+  // Only hidden states and their moments survive between layers. Keep those
+  // in disjoint head slices, and reuse scratch buffers for the other passes.
+  const stride=rows*64;
+  const h=make(stride*spec.length), u=make(stride), v=make(stride), r=make(stride);
+  const moments=make(2*spec.length), scores=make(rows), result=make(15);
   const thetaBits=new Uint32Array(Float32Array.of(theta).buffer)[0];
-  const apply=(layer,src,dest,step=0,act=0,mute=0)=>send('band',[src,readout,dest,mask],
-      [rows,layer.width,layer.taps,step,layer.w,layer.b,act,mute],Math.ceil(rows/8)*2);
-  const normalize=norm=>{
-    send('stats',[h,moments],[rows,Math.max(1,valid)],1);
-    send('scale',[h,readout,moments,mask,u],[rows,norm.w,norm.b],rows);
-  };
-  for(const [i,layer] of spec.entries()){
-    apply(layer.first,input,h,0,1,1);
-    for(const [j,pair] of layer.pairs.entries()){
-      normalize(layer.norms[j]);
-      apply(pair.a,u,v,pair.step,1);
-      apply(pair.b,v,r);
-      send('residual',[r,mask,h],[rows],rows);
+  const apply=(layer,src,dest,step=0,act=0,mute=0,offset=0)=>send('band',[src,readout,dest,mask],
+      [rows,layer.width,layer.taps,step,layer.w,layer.b,act,mute,offset],Math.ceil(rows/8)*2);
+  for(const [i,head] of spec.entries()) apply(head.first,input,h,0,1,1,i*stride);
+  for(let j=0;j<spec[0].norms.length;j++){
+    send('stats',[h,moments],[rows,Math.max(1,valid)],spec.length);
+    for(const [i,head] of spec.entries()){
+      const norm=head.norms[j], pair=head.pairs[j];
+      send('scale',[h,readout,moments,mask,u],[rows,norm.w,norm.b,i],rows);
+      if(pair){
+        apply(pair.a,u,v,pair.step,1);
+        apply(pair.b,v,r);
+        send('residual',[r,mask,h],[rows,i*stride],rows);
+      }else{
+        apply(head.last,u,v,0,1);
+        send('column',[v,readout,mask,scores],[rows,head.w,head.b,head.base],Math.ceil(rows/64));
+        send('combine',[scores,readout,result],[rows,Math.max(1,valid),i,head.base,thetaBits],1);
+      }
     }
-    normalize(layer.norms[5]);
-    apply(layer.last,u,v,0,1);
-    send('column',[v,readout,mask,scores],[rows,layer.w,layer.b,layer.base],Math.ceil(rows/64));
-    send('combine',[scores,readout,result],[rows,Math.max(1,valid),i,layer.base,thetaBits],1);
   }
   if(!withHead)return read(result,5);
   const values=await read(result,15);
