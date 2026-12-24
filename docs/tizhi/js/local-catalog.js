@@ -2,35 +2,8 @@
 (() => {
   "use strict";
   const TZ=globalThis.TZ;
-  let enginePromise,worker,serial=0;
-  const pending=new Map();
+  let enginePromise;
   const workerUrl=typeof document!=="undefined" ? new URL("js/rating-worker.js",document.baseURI) : null;
-  async function rateInWorker(bytes,{rate,md5}) {
-    const {cachedRating}=await import("./rating-cache.js");
-    let storage;
-    try {storage=localStorage;} catch {}
-    return cachedRating(storage,md5+":"+rate,()=>runWorker(bytes,rate));
-  }
-  function runWorker(bytes,rate) {
-    if (!worker) {
-      worker=new Worker(workerUrl,{type:"module"});
-      worker.onmessage=({data})=>{
-        const task=pending.get(data.id);
-        if (!task) return;
-        pending.delete(data.id);
-        if (data.error) task.reject(Error(data.error)); else task.resolve(data.result);
-      };
-      worker.onerror=event=>{
-        for (const task of pending.values()) task.reject(Error("本地评星线程失败："+event.message));
-        pending.clear();worker.terminate();worker=null;
-      };
-    }
-    return new Promise((resolve,reject)=>{
-      const id=++serial;
-      pending.set(id,{resolve,reject});
-      worker.postMessage({id,bytes,rate});
-    });
-  }
   async function engine() {
     if (!enginePromise) enginePromise=(async()=>{
       const {createEngine}=await import("../../js/engine.js");
@@ -88,18 +61,21 @@
     let done=0;
     const total=Array.from(requested.values()).reduce((n,rates)=>n+rates.size,0);
     if (!total) return {catalog:Array.from(byMd5.values()),warnings};
-    const evaluator=evaluate || (workerUrl ? rateInWorker : (bytes,options)=>engine().then(value=>value.v4Only(bytes,{...options,totalOnly:true})));
+    const {runJobs,parallelism}=await import("./import-jobs.js");
+    const {cachedRating}=await import("./rating-cache.js");
     const {memberships}=await import("../../js/md-weights.js");
+    const jobs=[];
+    let storage, useWorkers=workerUrl && typeof Worker!=="undefined", fallback=Promise.resolve();
+    try {storage=globalThis.localStorage;} catch {}
+    // Reserve entries in input order. Completion order must not determine
+    // catalog iteration, recommendations or the order of import warnings.
     for (const [md5,rates] of requested) {
       const map=maps.get(md5);
       let chart=byMd5.get(md5);
       if (!chart) {
-        const weights=memberships(map.notes.map(note=>[note.time,note.lane,note.end]));
-        const axes=Array(8).fill(0);
-        for (let i=0;i<map.notes.length;i++) for (let k=0;k<8;k++) axes[k]+=weights[10*i+k]/map.notes.length;
         chart={md5:map.md5,id:map.id,set:map.set,title:map.title,difficulty:map.difficulty,keys:4,od:map.od,
-          is_sv:map.is_sv,is_sb:map.is_sb,n_obj:map.notes.length,n_ln:map.notes.filter(note=>note.end>note.time).length,
-          axes,axis_ok:true,dominant:axes.indexOf(Math.max(...axes)),star:null,dt:null,src:"v4",dt_src:null,
+          is_sv:map.is_sv,is_sb:map.is_sb,n_obj:map.notes.length,n_ln:0,
+          axes:null,axis_ok:true,dominant:null,star:null,dt:null,src:"v4",dt_src:null,
           family:map.set>0?"s"+map.set:md5,familyBucket:null,local:true,ratings:{}};
         byMd5.set(md5,chart);
       }
@@ -107,18 +83,60 @@
       chart.ratings ||= {};
       for (const rate of rates) {
         if (Number.isFinite(chart.ratings[String(rate)])) continue;
-        progress("正在本地计算谱面星数 "+(++done)+" / "+total+" · "+rate+"×");
-        const result=await evaluator(map.bytes,{rate,md5});
-        if (result.cacheWarning && !warnings.includes(result.cacheWarning)) warnings.push(result.cacheWarning);
-        if (!result.ok || !Number.isFinite(result.star)) {
-          warnings.push((map.title || md5)+" · "+rate+"× · "+(result.text || "评星失败"));
-          continue;
-        }
-        chart.ratings[String(rate)]=result.star;
-        if (rate===1) chart.star=result.star;
-        if (rate===1.5) chart.dt=result.star;
+        jobs.push({md5,rate,chart,map});
+      }
+    }
+    let checkpoint=performance.now();
+    // If worker creation is blocked, keep the single fallback engine serialized.
+    function rateInline(bytes,rate) {
+      const next=fallback.then(async()=>(await engine()).v4Only(bytes,{rate,totalOnly:true}));
+      fallback=next.catch(()=>{});
+      return next;
+    }
+    const limit=useWorkers && !evaluate && total>=12 ? parallelism().ratings : 1;
+    progress("正在本地计算谱面星数 0 / "+total);
+    await runJobs(jobs,limit,workerUrl,async(job,request)=>{
+      const {md5,rate,chart,map}=job;
+      if (chart.local && !chart.axes) {
+        const weights=memberships(map.notes.map(note=>{
+          if (note.end>note.time) chart.n_ln++;
+          return [note.time,note.lane,note.end];
+        }));
+        const axes=Array(8).fill(0);
+        for (let i=0;i<map.notes.length;i++) for (let k=0;k<8;k++) axes[k]+=weights[10*i+k]/map.notes.length;
+        chart.axes=axes;
+        chart.dominant=axes.indexOf(Math.max(...axes));
+      }
+      let ranWorker=false;
+      job.result=evaluate ? await evaluate(map.bytes,{rate,md5}) :
+        await cachedRating(storage,md5+":"+rate,async()=>{
+          if (useWorkers) {
+            try {
+              const result=await request({bytes:map.bytes,rate});
+              ranWorker=true;
+              return result;
+            }
+            catch {useWorkers=false;}
+          }
+          return rateInline(map.bytes,rate);
+        });
+      progress("正在本地计算谱面星数 "+(++done)+" / "+total);
+      // Cache hits can run entirely as microtasks. Yield by time, not per chart.
+      if (ranWorker) checkpoint=performance.now();
+      else if (performance.now()-checkpoint>=24) {
+        checkpoint=performance.now();
         await new Promise(resolve=>setTimeout(resolve,0));
       }
+    });
+    for (const {chart,rate,map,md5,result} of jobs) {
+      if (result.cacheWarning && !warnings.includes(result.cacheWarning)) warnings.push(result.cacheWarning);
+      if (!result.ok || !Number.isFinite(result.star)) {
+        warnings.push((map.title || md5)+" · "+rate+"× · "+(result.text || "评星失败"));
+        continue;
+      }
+      chart.ratings[String(rate)]=result.star;
+      if (rate===1) chart.star=result.star;
+      if (rate===1.5) chart.dt=result.star;
     }
     return {catalog:Array.from(byMd5.values()),warnings};
   }

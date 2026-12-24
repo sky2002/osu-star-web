@@ -10,7 +10,7 @@ async function resource(name) {
   if (!response.ok) throw Error('本地评星资源加载失败：'+name);
   return response;
 }
-self.onmessage=async({data:{id,bytes,rate}})=>{
-  try {self.postMessage({id,result:await engine.v4Only(bytes,{rate,totalOnly:true})});}
-  catch(error) {self.postMessage({id,error:error.message});}
+self.onmessage=async({data:{bytes,rate}})=>{
+  try {self.postMessage({result:await engine.v4Only(bytes,{rate,totalOnly:true})});}
+  catch(error) {self.postMessage({error:error.message});}
 };

@@ -132,6 +132,7 @@
     }
     if(!supportedFiles.length){status("没有可导入的文件。请选择采集 ZIP、scores.db、scores.json、.osr、.osu 或 .osz。");return;}
     await getCatalog();
+    let checkpoint=performance.now();
     for(const file of supportedFiles){
       try{
         const bytes=new Uint8Array(await file.arrayBuffer()), name=file.name.toLowerCase();
@@ -167,31 +168,35 @@
         valid++;
       }catch(error){if(error?.code==="non4k") ignored++;else state.issues.push(file.name+" · "+(error?.message || "无法读取这个文件。"));}
       done++;
-      if(done%12===0) status("正在本地读取 "+done+" / "+supportedFiles.length+" 个文件…");
+      if(performance.now()-checkpoint>=24){
+        status("正在本地读取 "+done+" / "+supportedFiles.length+" 个文件…");
+        await new Promise(resolve=>setTimeout(resolve,0));
+        checkpoint=performance.now();
+      }
     }
     if(ignored) state.issues.push("已跳过 "+ignored+" 张其他模式或键数的谱面。");
     state.files+=valid;
     status("正在配对回放并统一重判…");
-    const replayByKey=new Map([...state.replays.values()].map(replay=>[api.scoreKey(replay),replay]));
-    let judged=0,checkpoint=performance.now();
-    for (const [key,score] of state.scores) {
-      if (score.commonCounts && score.source==="lazer") continue;
-      const replay=replayByKey.get(key), map=state.maps.get(score.md5);
-      if (!replay || !map || map.is_sv || map.is_sb) continue;
-      try {
-        const result=api.analyseReplay(replay,map), [ngeki,n300,nkatu,n100,n50,nmiss]=result.counts;
-        if (score.source==="lazer") score.commonCounts={n300,n100,n50,ngeki,nkatu,nmiss};
-        judged++;
-        if (performance.now()-checkpoint>=40) {
-          status("正在分析回放 "+judged+" / "+state.replays.size+" 局…");
-          await new Promise(resolve=>setTimeout(resolve,0));
-          checkpoint=performance.now();
-        }
-      } catch (error) { state.issues.push(error.message); }
+    const {analyseBatch}=await import("./import-jobs.js");
+    let replayStatus="", ratingStatus="", updated=0;
+    function progress(){
+      if(performance.now()-updated<100) return;
+      updated=performance.now();
+      status([replayStatus,ratingStatus].filter(Boolean).join(" · "));
     }
-    const local=await api.localCatalog(state.maps,[...state.scores.values()],catalog,status);
+    // Ratings need only map bytes and mod settings. Wait for both paths before
+    // matching scores, including on errors so a later import cannot race this one.
+    const [analysis,ratings]=await Promise.allSettled([
+      analyseBatch(state,(done,total)=>{replayStatus="分析回放 "+done+" / "+total;progress();}),
+      api.localCatalog(state.maps,[...state.scores.values()],catalog,message=>{ratingStatus=message;progress();})
+    ]);
+    if(analysis.status==="rejected") throw analysis.reason;
+    state.issues.push(...analysis.value);
+    if(ratings.status==="rejected") throw ratings.reason;
+    const local=ratings.value;
     catalog=local.catalog;chartIndex=new Map(catalog.map(chart=>[chart.md5,chart]));
     state.issues.push(...local.warnings);
+    status("正在汇总成绩和机械体检…");
     state.matched=await api.matchScores([...state.scores.values()],catalog);
     await refresh();
     const prefix=ownState?"示例已载入":"本次已读取 "+valid+" 个文件";

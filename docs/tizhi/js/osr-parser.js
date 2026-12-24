@@ -64,6 +64,10 @@
     frames[0].keys=0;
     return frames;
   }
+  const payloads=new WeakMap();
+  function decodeReplayFrames(payload) {
+    return parseFrames(TZ.decodeLzma(payload));
+  }
   function parseReplay(input,{lazy=false}={}) {
     const r=new Reader(input), s=readScoreHeader(r);
     if (s.mode!==3 || !md5Pattern.test(s.md5) || !s.player.trim()) throw Error("回放缺少有效的 mania 谱面或玩家信息。");
@@ -85,10 +89,11 @@
     if (!info.allowed) throw Error("这个回放的模组组合不支持深度分析。");
     const replay={...s,source,scoreInfo,rate:info.rate,mirror:info.mirror};
     if (lazy) {
+      payloads.set(replay,payload);
       let frames;
-      Object.defineProperty(replay,"frames",{get(){return frames ||= parseFrames(TZ.decodeLzma(payload));},configurable:true});
+      Object.defineProperty(replay,"frames",{get(){return frames ||= decodeReplayFrames(payload);},configurable:true});
       replay.releaseFrames=()=>{frames=null;};
-    } else replay.frames=parseFrames(TZ.decodeLzma(payload));
+    } else replay.frames=decodeReplayFrames(payload);
     return replay;
   }
   function for4K() { const err=Error("此谱面没有声明为 mania 四轨。"); err.code="non4k"; return err; }
@@ -246,5 +251,5 @@
     if (!maps.length) maps.warnings.push("谱面包中没有可用的 mania 四轨谱面。");
     return maps;
   }
-  Object.assign(TZ,{md5,parseReplay,parseMap,parseArchive});
+  Object.assign(TZ,{md5,parseReplay,parseMap,parseArchive,decodeReplayFrames,replayPayload:replay=>payloads.get(replay)});
 })();

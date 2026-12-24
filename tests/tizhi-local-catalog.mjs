@@ -29,3 +29,53 @@ test('a later storyboard map updates the existing catalog exclusion before match
   assert.equal(matched.plays.length,0);
   assert.match(matched.warnings[0],/特殊谱面/);
 });
+
+test('out-of-order rating jobs keep catalog order, cache successes and retry only the failed chart',async t=>{
+  const storage=new Map(), calls=[];
+  let stopped=0, attempts=0;
+  const mocks={
+    document:{baseURI:'http://localhost/tizhi/'},
+    navigator:{hardwareConcurrency:16,deviceMemory:8},
+    localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)},
+    Worker:class {
+      postMessage({bytes,rate}){
+        const id=bytes[0];
+        const failed=id===4 && attempts++===0;
+        const result=failed ? {ok:false,text:'retry'} : {ok:true,star:id+rate,theta:.25};
+        const complete=()=>{calls.push(id);this.onmessage({data:{result}});};
+        if(id===0) setImmediate(complete);
+        else queueMicrotask(complete);
+      }
+      terminate(){stopped++;}
+    }
+  };
+  const original=TZ.localCatalog;
+  t.after(()=>{TZ.localCatalog=original;});
+  for(const [key,value] of Object.entries(mocks)){
+    const before=Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{configurable:true,value});
+    t.after(()=>{
+      if(before)Object.defineProperty(globalThis,key,before);
+      else delete globalThis[key];
+    });
+  }
+  await import(new URL('local-catalog.js?parallel',root));
+  const maps=new Map(Array.from({length:12},(_,i)=>{
+    const key=i.toString(16).padStart(32,'0');
+    return [key,{...map,md5:key,bytes:Uint8Array.of(i)}];
+  }));
+  const scores=[...maps.keys()].map(md5=>({md5,mods:0}));
+  const first=await TZ.localCatalog(maps,scores,[]);
+  assert.equal(calls.at(-1),0);
+  assert.equal(stopped,4);
+  assert.equal(storage.size,11);
+  assert.equal(first.warnings.length,1);
+  assert.deepEqual(first.catalog.map(c=>c.md5),[...maps.keys()]);
+  const second=await TZ.localCatalog(maps,scores,[]);
+  assert.deepEqual(calls.slice(12),[4]);
+  assert.equal(stopped,5);
+  assert.deepEqual(second.catalog.map(c=>c.star),scores.map((_,i)=>i+1));
+  assert.deepEqual(second.warnings,[]);
+  await TZ.localCatalog(maps,scores,[]);
+  assert.equal(stopped,5,'no workers needed for a fully cached batch');
+});

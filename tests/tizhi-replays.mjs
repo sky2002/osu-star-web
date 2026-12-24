@@ -4,6 +4,8 @@ import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {runInThisContext} from 'node:vm';
+import {Worker as NodeWorker} from 'node:worker_threads';
+import {analyseBatch,runJobs,parallelism} from '../docs/tizhi/js/import-jobs.js';
 
 for (const name of ['scores-db.js','lzma.js','osr-parser.js','mechanics-engine.js']) {
   const url=new URL(`../docs/tizhi/js/${name}`,import.meta.url);
@@ -115,4 +117,74 @@ test('stable headers, accuracy and historical trailer widths retain their behavi
   const r=TZ.parseReplay(osr({version:20200101,mods:64}));assert.equal(r.source,'stable');assert.equal(r.rate,1.5);
   assert.deepEqual(r.counts,NATIVE);
   // Kills 200-to-300 weight changes, forced 64-bit historical trailers and stable regressions.
+});
+
+// Run the browser worker entry point with real structured clones in Node.
+class TestWorker {
+  static requests=0;
+  constructor(url) {
+    const src=`
+      import {parentPort} from 'node:worker_threads';
+      globalThis.self={postMessage:msg=>parentPort.postMessage(msg)};
+      await import(${JSON.stringify(String(url))});
+      parentPort.on('message',data=>self.onmessage({data}));`;
+    this.thread=new NodeWorker(new URL('data:text/javascript,'+encodeURIComponent(src)));
+    this.thread.on('message',data=>this.onmessage({data}));
+  }
+  postMessage(message,transfer){
+    TestWorker.requests++;
+    this.thread.postMessage(message,transfer);
+  }
+  terminate(){this.thread.terminate();}
+}
+
+test('parallel batches match serial analysis, preserve lazy frames and reuse the per-map cache',async t=>{
+  const original=globalThis.Worker;
+  t.after(()=>{globalThis.Worker=original;});
+  globalThis.Worker=TestWorker;
+  const map={mode:3,keys:4,od:5,notes:[{time:1000,end:1000,lane:0},{time:1500,end:1500,lane:1}]};
+  const maps=new Map([[MD5,map]]), replays=new Map(), scores=new Map();
+  const expected=[];
+  for(let i=0;i<12;i++){
+    const bytes=osr(i%2 ? {} : {version:20200101,mods:0});
+    const replay=TZ.parseReplay(bytes,{lazy:true});
+    replay.player='fixture'+i;
+    replays.set(i,replay);
+    scores.set(TZ.scoreKey(replay),{...replay});
+    expected.push(TZ.analyseReplay(TZ.parseReplay(bytes),map));
+  }
+  let end;
+  assert.deepEqual(await analyseBatch({maps,replays,scores},(...args)=>end=args),[]);
+  assert.deepEqual(end,[12,12]);
+  assert.equal(TestWorker.requests,2);
+  for(const [i,replay] of replays){
+    assert.deepEqual(TZ.cachedAnalysis(replay,map),expected[i]);
+    assert.equal(TZ.cachedAnalysis(replay,{...map}),null);
+    assert.deepEqual(replay.frames.map(({time,keys})=>({time,keys})),FRAMES);
+    const score=scores.get(TZ.scoreKey(replay));
+    assert.deepEqual(score.counts,NATIVE);
+    if(i%2) assert.equal(score.commonCounts.ngeki,2);
+    else assert.equal(score.commonCounts,undefined);
+  }
+  await analyseBatch({maps,replays,scores},()=>assert.fail('cache hit was scheduled again'));
+  globalThis.Worker=class {constructor(){throw Error('blocked');}};
+  maps.set(MD5,{...map});
+  assert.deepEqual(await analyseBatch({maps,replays,scores},()=>{}),[]);
+  assert.deepEqual(TZ.cachedAnalysis(replays.get(0),maps.get(MD5)),expected[0]);
+});
+
+test('job lanes are bounded and drained before a failure returns',async()=>{
+  assert.equal(parallelism(1).replays,1);
+  assert.ok(parallelism(64).replays<=8 && parallelism(64).ratings<=4);
+  let active=0, max=0, finished=0;
+  await assert.rejects(runJobs([0,1,2,3,4],2,null,async i=>{
+    max=Math.max(max,++active);
+    if(i===0) await new Promise(resolve=>setImmediate(resolve));
+    active--;
+    if(i===1)throw Error('failure');
+    finished++;
+  }),/failure/);
+  assert.equal(max,2);
+  assert.equal(active,0);
+  assert.equal(finished,1);
 });

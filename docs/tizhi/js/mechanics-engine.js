@@ -181,8 +181,8 @@
     return null;
   }
   const timingBin=x=>Math.min(1199,Math.max(0,Math.trunc((x+300)*2)));
-  const emptyTiming=()=>({press:new Float64Array(1200),tail:new Float64Array(1200),same:0,sync:0});
-  const emptyCell=()=>({hist:new Float64Array(100),n:0,sum:0});
+  const emptyTiming=(ArrayType=Float64Array)=>({press:new ArrayType(1200),tail:new ArrayType(1200),same:0,sync:0});
+  const emptyCell=(ArrayType=Float64Array)=>({hist:new ArrayType(100),n:0,sum:0});
   const evenRound = x => x-Math.floor(x)===0.5 ? Math.floor(x/2+0.5)*2 : Math.round(x);
   function features(states,rate) {
     const heads=states.map(s=>({t:s.start/rate,end:s.end/rate,col:s.column,err:s.headError,ln:s.hold}))
@@ -227,7 +227,9 @@
     return heads;
   }
   function playStats(result) {
-    const {states,rate}=result, timing=emptyTiming(), cells=new Map();
+    // A single play contributes at most one count per note. Keep the larger
+    // Float64 histograms only for aggregates spanning multiple plays.
+    const {states,rate}=result, timing=emptyTiming(Uint32Array), cells=new Map();
     const hs=[[],[],[],[]], te=[[],[],[],[]];
     for (const s of states) {
       if (s.headError!==null) timing.press[timingBin(s.headError)]++;
@@ -258,7 +260,7 @@
         const z=Math.log(Math.max(1e-6,Math.abs(h.err-m)/scale));
         const bin=Math.min(99,Math.max(0,Math.trunc((z+4)/0.07)));
         const key=((base*DF.length+h.db)*DR.length+h.dr)*4+h.typ;
-        if (!cells.has(key)) cells.set(key,emptyCell());
+        if (!cells.has(key)) cells.set(key,emptyCell(Uint32Array));
         const cell=cells.get(key);
         cell.hist[bin]++; cell.n++; cell.sum+=h.logD;
       }
@@ -419,6 +421,12 @@
   async function kneeFor(plays,player) {
     const buckets=Array.from({length:20},()=>new Map()), families=new Set();
     const ids=new Map();
+    let checkpoint=performance.now();
+    async function yieldToPage() {
+      if (globalThis.scheduler?.yield) await globalThis.scheduler.yield();
+      else await new Promise(resolve=>setTimeout(resolve,0));
+      checkpoint=performance.now();
+    }
     // Public family codes identify clusters; their original registered names
     // determined the reference buckets before catalogue anonymization.
     for (const p of plays) {
@@ -426,6 +434,7 @@
         ids.set(p.family,p.familyBucket);
     }
     for (const p of plays) if (p.cells.size) {
+      if (performance.now()-checkpoint>=24) await yieldToPage();
       if (!ids.has(p.family)) ids.set(p.family,await hash32('tizhi-bucket:'+p.family)%20);
       families.add(p.family); accumulate(buckets[ids.get(p.family)],p.cells,1);
     }
@@ -454,6 +463,7 @@
     const used=buckets.map((v,i)=>v.size ? i : -1).filter(i=>i>=0);
     const cache=new Map();
     for (let b=0;b<200;b++) {
+      if (performance.now()-checkpoint>=24) await yieldToPage();
       const counts=new Uint8Array(20);
       for (let j=0;j<20;j++) counts[draw(20)]++;
       const key=used.map(i=>counts[i]).join(',');
@@ -476,14 +486,20 @@
     return result;
   }
   const replayStats=new WeakMap();
-  function analyseReplay(replay,map) {
+  function cachedAnalysis(replay,map) {
     const cached=replayStats.get(replay);
-    if (cached?.map===map) return cached.result;
+    return cached?.map===map ? cached.result : null;
+  }
+  function storeAnalysis(replay,map,result) {
+    replayStats.set(replay,{map,result});
+    return result;
+  }
+  function analyseReplay(replay,map) {
+    const cached=cachedAnalysis(replay,map);
+    if (cached) return cached;
     try {
       const judged=rejudge(replay,map);
-      const result={counts:judged.counts,stats:playStats(judged)};
-      replayStats.set(replay,{map,result});
-      return result;
+      return storeAnalysis(replay,map,{counts:judged.counts,stats:playStats(judged)});
     } finally { replay.releaseFrames?.(); }
   }
   async function mechanics(replays,maps,selectedPlayers) {
@@ -535,5 +551,5 @@
     if (family && family!==map.md5 && family!=='s'+map.set) return family;
     return Number(map.set)>0 ? 'set:'+map.set : 'md5:'+map.md5;
   }
-  Object.assign(TZ,{mechanics,rejudge,analyseReplay});
+  Object.assign(TZ,{mechanics,rejudge,analyseReplay,cachedAnalysis,storeAnalysis});
 })();
