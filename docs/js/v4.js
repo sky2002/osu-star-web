@@ -283,6 +283,10 @@ export class V4 {
     return this.pools.get(pool);
   }
 
+  dispose() {
+    return this.route.close();
+  }
+
   async run(notes, { od, rate = 1, hit = '', odOverride = null, flags = {}, pool = null,
     onProgress = null, debug = false, tokens = null, isCancelled = null, backend = backendMode() } = {}, supportOnly = null) {
     const config = this.config;
@@ -305,7 +309,7 @@ export class V4 {
         } finally {
           parts.dispose();
         }
-      }, isCancelled);
+      }, isCancelled, totalOnly);
       if (value) return value;
     }
     const { h, pre, blocks, ...outputs } = await this.actions.run(actions, p => onProgress?.(60 * p), debug, isCancelled);
@@ -431,7 +435,7 @@ export class V4 {
     const star = config.sc[0] + config.sc[1] * mean;
     if (!Number.isFinite(star) || !Number.isFinite(theta)) throw new Error('读数异常');
     await checkpoint(isCancelled);
-    if (supportOnly === 'star') return { star, theta, flag };
+    if (supportOnly === 'star') return { star, theta, flag, backend: 'wasm' };
     const losses = withItems ? Float32Array.from(value.rootScores??await scorer.readRows([theta], isCancelled), value => 1 - value) : null;
     const items = withItems ? itemReadout({ weights, roots: itemRoots, losses, star, theta, config }) : { items: null, stamina: null };
     const segments = segmentReadout({ windows, roots: windowRoots, star, theta, config });

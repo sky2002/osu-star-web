@@ -45,38 +45,45 @@
     // Collector objects are usually adjacent. Reuse a bounded read window instead
     // of crossing the browser's file IO boundary twice for every small entry.
     const windowSize=4*MB;
-    let windowStart=0, windowBytes=new Uint8Array(0);
-    async function range(start,length) {
-      if (start<windowStart || start+length>windowStart+windowBytes.length) {
-        // Random reads (e.g. shuffled manifest order) must not pull in 4 MiB
-        // per object. Read ahead only for neighboring ranges.
-        const sequential=Math.abs(start-windowStart-windowBytes.length)<65536;
-        const size=sequential ? windowSize : Math.max(65536,length);
-        const bytes=await blob.slice(start,Math.min(start+size,offset)).arrayBuffer();
-        windowStart=start;
-        windowBytes=new Uint8Array(bytes);
-      }
-      return windowBytes.subarray(start-windowStart,start-windowStart+length);
+    let previousEnd=-1, windowStart=0, windowBytes=null;
+    function reset() {
+      windowBytes=null;
+      previousEnd=-1;
+    }
+    async function range(start,length,runEnd) {
+      if (windowBytes && start>=windowStart && start+length<=windowStart+windowBytes.length)
+        return windowBytes.subarray(start-windowStart,start-windowStart+length);
+      if (start+length>runEnd || length>windowSize) return null;
+      const bytes=await blob.slice(start,Math.min(start+windowSize,runEnd,offset)).arrayBuffer();
+      windowStart=start;
+      windowBytes=new Uint8Array(bytes);
+      return windowBytes.subarray(0,length);
     }
     async function read(entry) {
       if (entry.flags & 1 || ![0,8].includes(entry.method)) throw Error("ZIP 条目加密或压缩方式不支持："+entry.name);
       if (entry.size>64*MB || entry.local+30>offset) throw Error("ZIP 条目体积或位置无效："+entry.name);
-      const raw=await range(entry.local,30);
+      // Decide once per entry. Its own header must never trigger read-ahead.
+      const runEnd=entry.local===previousEnd && entry.compressed<=windowSize ? (entry.runEnd ?? offset) : 0;
+      const raw=await range(entry.local,30,runEnd) ??
+        new Uint8Array(await blob.slice(entry.local,entry.local+30).arrayBuffer());
       const header=new DataView(raw.buffer,raw.byteOffset,raw.byteLength);
       if (header.byteLength!==30 || header.getUint32(0,true)!==0x04034b50 || header.getUint16(8,true)!==entry.method)
         throw Error("ZIP 本地条目头无效："+entry.name);
       const start=entry.local+30+header.getUint16(26,true)+header.getUint16(28,true);
       if (start+entry.compressed>offset || entry.method===0 && entry.compressed!==entry.size) throw Error("ZIP 条目内容被截断："+entry.name);
+      entry.end=start+entry.compressed;
+      // A backward seek within the same manifest run breaks read-ahead on the next entry too.
+      previousEnd=entry.local<previousEnd && previousEnd<=entry.runEnd ? -1 : entry.end;
+      const body=await range(start,entry.compressed,runEnd);
       // Return independent bytes. Retaining a lazy replay must not pin a whole window.
-      if (entry.method===0) return entry.size>windowSize ? blob.slice(start,start+entry.size).arrayBuffer()
-        : (await range(start,entry.size)).slice().buffer;
-      return inflate(blob.slice(start,start+entry.compressed),entry.size);
+      if (entry.method===0) return body ? body.slice().buffer : blob.slice(start,start+entry.size).arrayBuffer();
+      return inflate(body ? new Blob([body]) : blob.slice(start,start+entry.compressed),entry.size);
     }
-    return {entries,read};
+    return {entries,read,reset};
   }
   async function openCollectorZip(input,progress=()=>{}) {
     const blob=input instanceof Blob ? input : new Blob([input]);
-    const {entries,read}=await zipEntries(blob);
+    const {entries,read,reset}=await zipEntries(blob);
     const manifest=entries.get("manifest.json");
     if (!manifest || manifest.size>16*MB) throw Error("请选择收集器导出的 ZIP：缺少有效的 manifest.json。");
     const data=JSON.parse(text.decode(await read(manifest)));
@@ -97,7 +104,7 @@
     // Read in physical order, return in manifest order. Bound outstanding digests
     // by both object count and size, and never expose a partially validated ZIP.
     const ordered=files.slice().sort((a,b)=>a.entry.local-b.entry.local);
-    let last=0;
+    let last=performance.now();
     for (let i=0;i<ordered.length;) {
       const batch=[];
       let size=0;
@@ -113,8 +120,16 @@
       }));
       if (i===ordered.length || performance.now()-last>=50) {
         progress("正在校验采集 ZIP "+i+" / "+ordered.length+" 个对象…");
+        if (i<ordered.length) await new Promise(resolve=>setTimeout(resolve,0));
         last=performance.now();
       }
+    }
+    reset();
+    // Validation read the actual local headers (including variable-length extras).
+    // In manifest order even an adjacent pair can be followed by a backward seek.
+    for (let i=files.length-1;i>=0;i--) {
+      const {entry}=files[i], next=files[i+1]?.entry;
+      entry.runEnd=entry.end===next?.local ? next.runEnd : entry.end;
     }
     return files;
   }

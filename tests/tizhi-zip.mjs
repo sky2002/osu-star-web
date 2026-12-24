@@ -58,3 +58,74 @@ test('adjacent stored entries reuse bounded reads without sharing mutable buffer
   broken[92]={...objects[92],bytes:objects[93].bytes};
   await assert.rejects(TZ.openCollectorZip(archive(manifest(objects),broken,0)),/SHA-256/);
 });
+
+class CountingBlob extends Blob {
+  ranges=[];
+  slice(start,end) {
+    this.ranges.push([start,end??this.size]);
+    return super.slice(start,end);
+  }
+  get bytesRead(){return this.ranges.reduce((sum,[a,b])=>sum+b-a,0);}
+}
+
+test('reverse and shuffled 80 KiB stored objects do not trigger per-body read-ahead',async()=>{
+  const objects=Array.from({length:128},(_,i)=>object('replay',new Uint8Array(80*1024).fill(i)));
+  for(const order of [objects.toReversed(),objects.map((_,i)=>objects[(i*53)%128])]){
+    const blob=new CountingBlob([archive(manifest(order),objects,0)]);
+    const files=await TZ.openCollectorZip(blob);
+    blob.ranges=[];
+    await check(files,order);
+    assert.ok(blob.bytesRead>=128*80*1024,'validation window must have been released');
+    assert.ok(blob.bytesRead<2*blob.size,'excessive reads: '+blob.bytesRead);
+    assert.ok(blob.ranges.every(([a,b])=>b-a<=80*1024));
+  }
+});
+
+for(const level of [0,6]){
+  test('reversed pairs bound read-ahead to each physical run, ZIP level '+level,async t=>{
+    // Incompressible bytes keep the deflate archive larger than the read window.
+    let seed=17;
+    const objects=Array.from({length:128},(_,i)=>{
+      const bytes=new Uint8Array(80*1024).fill(i);
+      if(level) for(let j=0;j<bytes.length;j++){
+        seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+        bytes[j]=seed>>>24;
+      }
+      return object('replay',bytes);
+    });
+    const pairs=values=>Array.from({length:64},(_,i)=>63-i).flatMap(k=>[values[2*k],values[2*k+1]]);
+    for(const order of ['paired','forward','caller-paired']){
+      const entries=order==='paired'?pairs(objects):objects;
+      const blob=new CountingBlob([archive(manifest(entries),objects,level)]);
+      assert.ok(blob.size>10*1024*1024);
+      const files=await TZ.openCollectorZip(blob);
+      blob.ranges=[];
+      if(order==='caller-paired') await check(pairs(files),pairs(objects));
+      else await check(files,entries);
+      assert.ok(blob.bytesRead<1.5*blob.size,'excessive reads: '+blob.bytesRead);
+      if(order==='forward') assert.ok(blob.ranges.length<10);
+      else assert.ok(blob.ranges.every(([a,b])=>b-a<2*80*1024+1024));
+      if(order==='paired') assert.ok(blob.ranges.length<=3*64,'manifest pairs still coalesce');
+      t.diagnostic(JSON.stringify({level,order,archive:blob.size,
+        requested:blob.bytesRead,calls:blob.ranges.length}));
+    }
+  });
+}
+
+test('sequential deflate reuses compressed bodies and random deflate reads compact headers',async()=>{
+  const objects=Array.from({length:64},(_,i)=>object('beatmap',new Uint8Array(32768).fill(i)));
+  const blob=new CountingBlob([archive(manifest(objects),objects)]);
+  const files=await TZ.openCollectorZip(blob);
+  blob.ranges=[];
+  await check(files,objects);
+  assert.ok(blob.ranges.length<=3);
+  assert.ok(blob.bytesRead<=blob.size);
+  for(const [i,[a,b]] of blob.ranges.entries()){
+    assert.ok(blob.ranges.slice(0,i).every(([x,y])=>b<=x || y<=a),'compressed bytes read twice');
+  }
+  const reversed=await TZ.openCollectorZip(blob);
+  blob.ranges=[];
+  await check(reversed.toReversed(),objects.toReversed());
+  assert.ok(blob.ranges.every(([a,b])=>b-a<128));
+  assert.ok(blob.bytesRead<=blob.size);
+});

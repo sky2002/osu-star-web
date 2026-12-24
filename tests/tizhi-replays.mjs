@@ -30,8 +30,8 @@ function lzma(s){if(!cache.has(s))cache.set(s,execFileSync('python',['-I','-c',
   {input:Buffer.from(s),timeout:10000}));return cache.get(s);}
 function info(mods=[{acronym:'DC',settings:{speed_change:.8}}]){return {mods,
   statistics:{great:11,ok:3,meh:2,perfect:7,good:5,miss:1},maximum_statistics:{perfect:29}};}
-function osr({version=30000019,mods=256,scoreInfo=info(),tail,tailLength}={}){
-  const frames=lzma('0|0|0|0,1010|1|0|0,10|0|0|0,480|2|0|0,10|0|0|0,-12345|0|0|123,');
+function osr({version=30000019,mods=256,scoreInfo=info(),tail,tailLength,
+              frames=lzma('0|0|0|0,1010|1|0|0,10|0|0|0,480|2|0|0,10|0|0|0,-12345|0|0|123,')}={}){
   const parts=[header({version,mods}),i32(frames.length),frames,i64(4294967299n)];
   if(version>=30000000){const t=tail??lzma(JSON.stringify(scoreInfo));parts.push(i32(tailLength??t.length),t);}
   return Buffer.concat(parts);
@@ -122,16 +122,21 @@ test('stable headers, accuracy and historical trailer widths retain their behavi
 // Run the browser worker entry point with real structured clones in Node.
 class TestWorker {
   static requests=0;
-  constructor(url) {
+  constructor(url,{legacyParser=false}={}) {
     const src=`
       import {parentPort} from 'node:worker_threads';
       globalThis.self={postMessage:msg=>parentPort.postMessage(msg)};
       await import(${JSON.stringify(String(url))});
+      if (${legacyParser}) delete globalThis.TZ.decodeReplayFrames;
       parentPort.on('message',data=>self.onmessage({data}));`;
     this.thread=new NodeWorker(new URL('data:text/javascript,'+encodeURIComponent(src)));
     this.thread.on('message',data=>this.onmessage({data}));
   }
   postMessage(message,transfer){
+    for(const {payload} of message.inputs){
+      assert.equal(payload.buffer.byteLength,payload.byteLength);
+      assert.ok(transfer.includes(payload.buffer));
+    }
     TestWorker.requests++;
     this.thread.postMessage(message,transfer);
   }
@@ -175,7 +180,7 @@ test('parallel batches match serial analysis, preserve lazy frames and reuse the
 
 test('job lanes are bounded and drained before a failure returns',async()=>{
   assert.equal(parallelism(1).replays,1);
-  assert.ok(parallelism(64).replays<=8 && parallelism(64).ratings<=4);
+  assert.ok(parallelism(64).replays<=8 && parallelism(64).gpuRatings<=2);
   let active=0, max=0, finished=0;
   await assert.rejects(runJobs([0,1,2,3,4],2,null,async i=>{
     max=Math.max(max,++active);
@@ -193,7 +198,7 @@ test('either queue can take the released slots without restarting in-flight jobs
   const limits=parallelism(24,8);
   const jobs=Array.from({length:64},(_,i)=>i);
   for(const replayFirst of [true,false]){
-    const initial=replayFirst ? limits.ratings : limits.replays;
+    const initial=replayFirst ? limits.cpuRatings : limits.replays;
     const remaining=replayFirst ? limits.soloRatings : limits.soloReplays;
     let active=0, peak=0, released=false;
     const completed=[];
@@ -230,11 +235,170 @@ test('a newly added lane failing still drains the rest before returning',async()
 });
 
 test('handoff stays inside the original worker budget and limits model copies',()=>{
-  for(const cores of [1,2,4,6,8,12,24,64]) for(const memory of [2,4,8]){
-    const {ratings,replays,soloRatings,soloReplays}=parallelism(cores,memory);
-    assert.ok(soloRatings>=ratings && soloReplays>=replays);
-    assert.ok(Math.max(soloRatings,soloReplays)<=Math.min(12,replays+ratings,Math.max(1,cores-1)));
-    if(memory<=4)assert.ok(soloRatings<=2);
-    if(memory<=2)assert.equal(soloRatings,1);
+  for(const cores of [1,2,4,6,8,12,24,64]) for(const memory of [null,undefined,2,4,8,16]){
+    const {cpuRatings,gpuRatings,replays,soloRatings,soloReplays}=parallelism(cores,memory);
+    assert.equal(gpuRatings,memory>=8 && cores>=8 ? 2 : 1);
+    assert.ok(cpuRatings>=1 && cpuRatings<=2);
+    assert.ok(soloRatings>=Math.max(cpuRatings,gpuRatings) && soloReplays>=replays);
+    assert.ok(Math.max(soloRatings,soloReplays)<=Math.min(replays+cpuRatings,Math.max(1,cores-1)));
+    assert.ok(soloRatings<=4);
+    if(memory!=null && memory<=4)assert.ok(soloRatings<=2);
+    if(memory!=null && memory<=2)assert.equal(soloRatings,1);
+  }
+});
+
+test('real workers reproduce serial judgements, timing cells and knee across mods and holds',async t=>{
+  const original=globalThis.Worker, before=TestWorker.requests;
+  t.after(()=>{globalThis.Worker=original;});
+  globalThis.Worker=TestWorker;
+  const notes=[];
+  let time=1000;
+  // Supply a relaxed baseline and enough repeated-note intervals to fit a knee.
+  for(let i=0;i<128;i++,time+=240){
+    notes.push({time,lane:i%4,hold:i%13===0,end:time+(i%26===0?85:0)});
+  }
+  for(const step of [47,54,63,74,86,97,105,115,128,141,160,182,205,230,265,310,355]){
+    for(let j=0;j<40;j++,time+=step) notes.push({time,lane:step%4,end:time});
+    for(let j=0;j<40;j++,time+=step) notes.push({time,lane:j%2,end:time});
+  }
+  const map={md5:MD5,mode:3,keys:4,od:5,notes};
+  const maps=new Map([[MD5,map]]), replays=new Map(), scores=new Map(), serial=[];
+  const variants=[0,1<<30,256,64,512|64,1<<29].map(mods=>({version:20200101,mods}));
+  variants.push({mods:0,scoreInfo:info([{acronym:'CL'}])},
+    {mods:64,scoreInfo:info([{acronym:'DT',settings:{speed_change:1.2}},{acronym:'MR'}])});
+  for(const [i,variant] of variants.entries()){
+    const mirror=TZ.scoreConditions({...variant,source:variant.scoreInfo?'lazer':'stable'}).mirror;
+    let last=0, text='0|0|0|0,';
+    for(const [j,note] of notes.entries()){
+      const at=note.time+j%9-4, duration=note.end-note.time || 15;
+      text+=(at-last)+'|'+(1<<(mirror?3-note.lane:note.lane))+'|0|0,'+duration+'|0|0|0,';
+      last=at+duration;
+    }
+    const bytes=osr({...variant,frames:lzma(text+'-12345|0|0|99,')});
+    const replay=TZ.parseReplay(bytes,{lazy:true});
+    replay.replayHash=i.toString(16).padStart(32,'0');
+    serial.push({...TZ.parseReplay(bytes),replayHash:replay.replayHash});
+    replays.set(i,replay);
+    scores.set(TZ.scoreKey(replay),{...replay});
+  }
+  const expected=await TZ.mechanics(serial,maps);
+  assert.ok(expected.knee.ms>0 && expected.knee.curve.length>0);
+  const inline=t.mock.method(TZ,'analyseReplay');
+  assert.deepEqual(await analyseBatch({maps,replays,scores},()=>{}),[]);
+  assert.equal(TestWorker.requests-before,1);
+  assert.equal(inline.mock.callCount(),0);
+  for(const [i,replay] of replays){
+    const actual=TZ.cachedAnalysis(replay,map), reference=TZ.cachedAnalysis(serial[i],map);
+    assert.ok(actual.stats.cells.size>0);
+    assert.deepEqual(actual.counts,reference.counts);
+    assert.deepEqual(actual.stats,reference.stats);
+    assert.deepEqual(replay.frames,serial[i].frames);
+  }
+  const parallel=await TZ.mechanics([...replays.values()],maps);
+  assert.deepEqual(parallel.knee,expected.knee);
+  assert.deepEqual(parallel,expected);
+});
+
+test('a worker missing the frame decoder retries the batch instead of warning on every replay',async t=>{
+  const original=globalThis.Worker, before=TestWorker.requests;
+  t.after(()=>{globalThis.Worker=original;});
+  globalThis.Worker=class extends TestWorker {
+    constructor(url){super(url,{legacyParser:true});}
+  };
+  const map={mode:3,keys:4,od:5,notes:[{time:1000,end:1000,lane:0},{time:1500,end:1500,lane:1}]};
+  const maps=new Map([[MD5,map]]),replays=new Map(),scores=new Map();
+  for(let i=0;i<4;i++){
+    const replay=TZ.parseReplay(osr(),{lazy:true});
+    replay.player='legacy'+i;
+    replays.set(i,replay);
+    scores.set(TZ.scoreKey(replay),{...replay});
+  }
+  const inline=t.mock.method(TZ,'analyseReplay');
+  assert.deepEqual(await analyseBatch({maps,replays,scores},()=>{}),[]);
+  assert.equal(TestWorker.requests-before,1);
+  assert.equal(inline.mock.callCount(),4);
+  assert.ok([...scores.values()].every(score=>score.commonCounts.ngeki===2));
+});
+
+function validAnalysis(){
+  const timing={press:new Uint32Array(1200),tail:Array(1200).fill(0),same:0,sync:0};
+  return {counts:[2,0,0,0,0,0],stats:{timing,cells:new Map()}};
+}
+
+test('one replay worker fault retries only its batch with intact original frames',async t=>{
+  const original=globalThis.Worker;
+  t.after(()=>{globalThis.Worker=original;});
+  let sent=0;
+  globalThis.Worker=class {
+    postMessage(message,transfer){
+      const {inputs}=structuredClone(message,{transfer});
+      if(++sent===1) this.onmessageerror({});
+      else this.onmessage({data:{result:inputs.map(validAnalysis)}});
+    }
+    terminate(){}
+  };
+  const replays=new Map(),scores=new Map(),maps=new Map();
+  for(let i=0;i<12;i++){
+    const replay=TZ.parseReplay(osr(),{lazy:true});
+    replay.md5=replay.replayHash=i.toString(16).padStart(32,'0');
+    replays.set(i,replay);
+    scores.set(TZ.scoreKey(replay),{...replay});
+    maps.set(replay.md5,{mode:3,keys:4,od:5,notes:[{time:1000,end:1000,lane:0},{time:1500,end:1500,lane:1}]});
+  }
+  const inline=t.mock.method(TZ,'analyseReplay');
+  assert.deepEqual(await analyseBatch({maps,replays,scores},()=>{}),[]);
+  assert.equal(sent,12);
+  assert.equal(inline.mock.callCount(),1);
+  assert.ok([...scores.values()].every(score=>score.commonCounts.ngeki===2));
+});
+
+test('incomplete batches, empty stats and invalid counts retry all eight plays before caching',async t=>{
+  const original=globalThis.Worker;
+  t.after(()=>{globalThis.Worker=original;});
+  let tick=0;
+  t.mock.method(performance,'now',()=>tick+=25);
+  const inline=t.mock.method(TZ,'analyseReplay');
+  const good=validAnalysis(),{timing}=good.stats;
+  const brokenTiming=patch=>({...good,stats:{...good.stats,timing:{...timing,...patch}}});
+  for(const broken of [[],Array(8),[null],[{...good,counts:[1,2]}],[{counts:good.counts}],
+    [{...good,stats:{}}],[{...good,stats:{timing,cells:{}}}],
+    ...[NaN,-1,0.5,Number.MAX_SAFE_INTEGER+1].map(n=>[{...good,counts:[n,1,2,3,4,5]}]),
+    [{...good,counts:Array(6)}],[brokenTiming({press:[]})],[brokenTiming({tail:{length:1200}})],
+    [brokenTiming({sync:Infinity})],[brokenTiming({same:NaN})]]){
+    const urls=[],progress=[];
+    let sent=0;
+    globalThis.Worker=class {
+      constructor(url){urls.push(url.search);}
+      postMessage(message,transfer){
+        const {inputs}=structuredClone(message,{transfer});
+        const valid=inputs.map(()=>good);
+        const result=++sent===1 ? valid :
+          broken.length===1 ? [...valid.slice(0,-1),broken[0]] : broken;
+        this.onmessage({data:{result}});
+      }
+      terminate(){}
+    };
+    const map={mode:3,keys:4,od:5,notes:[{time:1000,end:1000,lane:0},{time:1500,end:1500,lane:1}]};
+    const maps=new Map([[MD5,map]]),replays=new Map(),scores=new Map();
+    for(let i=0;i<16;i++){
+      const replay=TZ.parseReplay(osr(),{lazy:true});
+      replay.player='retry'+i;
+      replays.set(i,replay);
+      scores.set(TZ.scoreKey(replay),{...replay});
+    }
+    inline.mock.resetCalls();
+    const warnings=await analyseBatch({maps,replays,scores},(done,total)=>progress.push([done,total]));
+    assert.deepEqual(warnings,[]);
+    assert.equal(sent,2);
+    assert.ok(urls.length && urls.every(q=>q==='?v=2'));
+    assert.deepEqual(inline.mock.calls.map(c=>c.arguments[0].player),Array.from({length:8},(_,i)=>'retry'+(8+i)));
+    assert.deepEqual(progress,Array.from({length:9},(_,i)=>[8+i,16]));
+    assert.ok([...scores.values()].every(s=>s.commonCounts.ngeki===2));
+    for(let i=8;i<16;i++){
+      const cached=TZ.cachedAnalysis(replays.get(i),map);
+      assert.ok(cached.stats.cells instanceof Map);
+      assert.equal(cached.stats.timing.press.reduce((a,b)=>a+b,0),2);
+    }
+    await analyseBatch({maps,replays,scores},()=>assert.fail('recomputed results were not cached'));
   }
 });

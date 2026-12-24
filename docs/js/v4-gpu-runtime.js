@@ -1,6 +1,11 @@
 import { CancelledError, checkCancelled, untilCancelled } from './task-control.js';
 
 export const smallChart = 1000;
+const readoutBytes = 3750 * 64 * 5 * Float32Array.BYTES_PER_ELEMENT;
+
+export function isFallbackAdapter(adapter) {
+  return Boolean(adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter);
+}
 
 export function backendMode(search = globalThis.location?.search) {
   const value = new URLSearchParams(search).get('backend');
@@ -15,18 +20,21 @@ export class DeviceRoute {
     this.available = available;
     this.tail = Promise.resolve();
     this.state = null;
+    this.closed = false;
   }
 
-  async connect(isCancelled) {
-    if (this.state) return this.state;
+  async connect(isCancelled, hardwareOnly) {
+    if (this.state) return hardwareOnly && this.state.isFallback ? null : this.state;
     const gpu = this.available();
     if (!gpu) return null;
     const adapter = await untilCancelled(gpu.requestAdapter({ powerPreference: 'high-performance' }), isCancelled);
     checkCancelled(isCancelled);
     if (!adapter) return null;
+    const isFallback = isFallbackAdapter(adapter);
+    if (hardwareOnly && isFallback) return null;
     const limits = adapter.limits;
     if (limits.maxComputeInvocationsPerWorkgroup < 256 || limits.maxComputeWorkgroupSizeX < 256 ||
-        limits.maxStorageBuffersPerShaderStage < 8 || limits.maxStorageBufferBindingSize < 4194304) return null;
+        limits.maxStorageBuffersPerShaderStage < 8 || limits.maxStorageBufferBindingSize < readoutBytes) return null;
     const requested = adapter.requestDevice().then(device => {
       if (isCancelled?.()) {
         device.destroy();
@@ -35,7 +43,7 @@ export class DeviceRoute {
       return device;
     });
     const device = await untilCancelled(requested, isCancelled);
-    const state = { device, program: null, stopped: false };
+    const state = { device, isFallback, program: null, stopped: false };
     this.state = state;
     let signalFault;
     let closed = false;
@@ -61,14 +69,23 @@ export class DeviceRoute {
     return state;
   }
 
-  async attempt(mode, count, job, isCancelled) {
+  close() {
+    // Stop admission synchronously. Already queued jobs own the device until
+    // the tail settles. A later engine load gets a separate route.
+    if (this.closed) return this.tail;
+    this.closed = true;
+    this.tail = this.tail.then(() => this.state?.close());
+    return this.tail;
+  }
+
+  async attempt(mode, count, job, isCancelled, hardwareOnly = false) {
     checkCancelled(isCancelled);
-    if (mode === 'wasm' || (mode === 'auto' && count < smallChart)) return null;
+    if (this.closed || mode === 'wasm' || (mode === 'auto' && count < smallChart)) return null;
     const work = this.tail.then(async () => {
       checkCancelled(isCancelled);
       let state;
       try {
-        state = await this.connect(isCancelled);
+        state = await this.connect(isCancelled, hardwareOnly);
         if (!state) return null;
         checkCancelled(isCancelled);
         if (state.stopped) { state.close(); return null; }
