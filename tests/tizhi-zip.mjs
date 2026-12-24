@@ -38,3 +38,23 @@ test('unlisted files stay excluded and repeated reads keep original bytes',async
   assert.deepEqual(new Uint8Array(await blob.arrayBuffer()),bytes);
   // Kills broad filename scanning, shared read cursors and input mutation.
 });
+
+test('adjacent stored entries reuse bounded reads without sharing mutable buffers',async()=>{
+  const objects=Array.from({length:96},(_,i)=>object('replay',new Uint8Array(49152).fill(i)));
+  const data=archive(manifest(objects),objects,0);
+  let reads=0;
+  class MeasuredBlob extends Blob {
+    slice(start,end) {
+      reads++;
+      assert.ok((end??this.size)-start<=4*1024*1024);
+      return super.slice(start,end);
+    }
+  }
+  const files=await TZ.openCollectorZip(new MeasuredBlob([data]));
+  new Uint8Array(await files[0].arrayBuffer()).fill(99);
+  await check(files,objects);
+  assert.ok(reads<16,`expected grouped reads, got ${reads}`);
+  const broken=objects.slice();
+  broken[92]={...objects[92],bytes:objects[93].bytes};
+  await assert.rejects(TZ.openCollectorZip(archive(manifest(objects),broken,0)),/SHA-256/);
+});

@@ -42,16 +42,35 @@
       entries.set(name,{name,flags,method,compressed,size,local});
     }
     if (pos!==directory.length) throw Error("ZIP 目录含有未识别的数据。");
+    // Collector objects are usually adjacent. Reuse a bounded read window instead
+    // of crossing the browser's file IO boundary twice for every small entry.
+    const windowSize=4*MB;
+    let windowStart=0, windowBytes=new Uint8Array(0);
+    async function range(start,length) {
+      if (start<windowStart || start+length>windowStart+windowBytes.length) {
+        // Random reads (e.g. shuffled manifest order) must not pull in 4 MiB
+        // per object. Read ahead only for neighboring ranges.
+        const sequential=Math.abs(start-windowStart-windowBytes.length)<65536;
+        const size=sequential ? windowSize : Math.max(65536,length);
+        const bytes=await blob.slice(start,Math.min(start+size,offset)).arrayBuffer();
+        windowStart=start;
+        windowBytes=new Uint8Array(bytes);
+      }
+      return windowBytes.subarray(start-windowStart,start-windowStart+length);
+    }
     async function read(entry) {
       if (entry.flags & 1 || ![0,8].includes(entry.method)) throw Error("ZIP 条目加密或压缩方式不支持："+entry.name);
       if (entry.size>64*MB || entry.local+30>offset) throw Error("ZIP 条目体积或位置无效："+entry.name);
-      const header=new DataView(await blob.slice(entry.local,entry.local+30).arrayBuffer());
+      const raw=await range(entry.local,30);
+      const header=new DataView(raw.buffer,raw.byteOffset,raw.byteLength);
       if (header.byteLength!==30 || header.getUint32(0,true)!==0x04034b50 || header.getUint16(8,true)!==entry.method)
         throw Error("ZIP 本地条目头无效："+entry.name);
       const start=entry.local+30+header.getUint16(26,true)+header.getUint16(28,true);
       if (start+entry.compressed>offset || entry.method===0 && entry.compressed!==entry.size) throw Error("ZIP 条目内容被截断："+entry.name);
-      const content=blob.slice(start,start+entry.compressed);
-      return entry.method===0 ? content.arrayBuffer() : inflate(content,entry.size);
+      // Return independent bytes. Retaining a lazy replay must not pin a whole window.
+      if (entry.method===0) return entry.size>windowSize ? blob.slice(start,start+entry.size).arrayBuffer()
+        : (await range(start,entry.size)).slice().buffer;
+      return inflate(blob.slice(start,start+entry.compressed),entry.size);
     }
     return {entries,read};
   }
@@ -75,14 +94,26 @@
       files.push({entry,sha256:object.sha256,name:object.sha256+(object.kind==="replay"?".osr":".osu"),size:object.size,
         arrayBuffer:()=>read(entry)});
     }
-    // Validate the entire manifest before callers can import any of its files.
-    for (let i=0;i<files.length;i++) {
-      const file=files[i],digest=await crypto.subtle.digest("SHA-256",await file.arrayBuffer());
-      const sha=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,"0")).join("");
-      if (sha!==file.sha256) throw Error("采集对象 SHA-256 校验失败："+file.sha256);
-      if (i%24===0 || i+1===files.length) {
-        progress("正在校验采集 ZIP "+(i+1)+" / "+files.length+" 个对象…");
-        await new Promise(resolve=>setTimeout(resolve,0));
+    // Read in physical order, return in manifest order. Bound outstanding digests
+    // by both object count and size, and never expose a partially validated ZIP.
+    const ordered=files.slice().sort((a,b)=>a.entry.local-b.entry.local);
+    let last=0;
+    for (let i=0;i<ordered.length;) {
+      const batch=[];
+      let size=0;
+      while (i<ordered.length && batch.length<32 && (!size || size+ordered[i].size<=4*MB)) {
+        const file=ordered[i++];
+        batch.push({file,bytes:await file.arrayBuffer()});
+        size+=file.size;
+      }
+      await Promise.all(batch.map(async ({file,bytes})=>{
+        const digest=await crypto.subtle.digest("SHA-256",bytes);
+        const sha=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,"0")).join("");
+        if (sha!==file.sha256) throw Error("采集对象 SHA-256 校验失败："+file.sha256);
+      }));
+      if (i===ordered.length || performance.now()-last>=50) {
+        progress("正在校验采集 ZIP "+i+" / "+ordered.length+" 个对象…");
+        last=performance.now();
       }
     }
     return files;
