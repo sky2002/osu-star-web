@@ -177,7 +177,7 @@
     if(ignored) state.issues.push("已跳过 "+ignored+" 张其他模式或键数的谱面。");
     state.files+=valid;
     status("正在配对回放并统一重判…");
-    const {analyseBatch}=await import("./import-jobs.js");
+    const {analyseBatch,runImportQueues}=await import("./import-jobs.js");
     let replayStatus="", ratingStatus="", updated=0;
     function progress(){
       if(performance.now()-updated<100) return;
@@ -186,10 +186,10 @@
     }
     // Ratings need only map bytes and mod settings. Wait for both paths before
     // matching scores, including on errors so a later import cannot race this one.
-    const [analysis,ratings]=await Promise.allSettled([
-      analyseBatch(state,(done,total)=>{replayStatus="分析回放 "+done+" / "+total;progress();}),
-      api.localCatalog(state.maps,[...state.scores.values()],catalog,message=>{ratingStatus=message;progress();})
-    ]);
+    const [analysis,ratings]=await runImportQueues(
+      extra=>analyseBatch(state,(done,total)=>{replayStatus="分析回放 "+done+" / "+total;progress();},extra),
+      extra=>api.localCatalog(state.maps,[...state.scores.values()],catalog,message=>{ratingStatus=message;progress();},null,extra)
+    );
     if(analysis.status==="rejected") throw analysis.reason;
     state.issues.push(...analysis.value);
     if(ratings.status==="rejected") throw ratings.reason;

@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {runInThisContext} from 'node:vm';
 import {Worker as NodeWorker} from 'node:worker_threads';
-import {analyseBatch,runJobs,parallelism} from '../docs/tizhi/js/import-jobs.js';
+import {analyseBatch,runJobs,runImportQueues,parallelism} from '../docs/tizhi/js/import-jobs.js';
 
 for (const name of ['scores-db.js','lzma.js','osr-parser.js','mechanics-engine.js']) {
   const url=new URL(`../docs/tizhi/js/${name}`,import.meta.url);
@@ -187,4 +187,54 @@ test('job lanes are bounded and drained before a failure returns',async()=>{
   assert.equal(max,2);
   assert.equal(active,0);
   assert.equal(finished,1);
+});
+
+test('either queue can take the released slots without restarting in-flight jobs',async()=>{
+  const limits=parallelism(24,8);
+  const jobs=Array.from({length:64},(_,i)=>i);
+  for(const replayFirst of [true,false]){
+    const initial=replayFirst ? limits.ratings : limits.replays;
+    const remaining=replayFirst ? limits.soloRatings : limits.soloReplays;
+    let active=0, peak=0, released=false;
+    const completed=[];
+    const first=async extra=>{
+      assert.equal(extra(),0);
+      await Promise.resolve();
+      released=true;
+    };
+    const last=extra=>runJobs(jobs,initial,null,async i=>{
+      peak=Math.max(peak,++active);
+      if(!released)assert.ok(active<=initial);
+      await new Promise(resolve=>setImmediate(resolve));
+      completed.push(i);
+      active--;
+    },extra);
+    const results=await runImportQueues(replayFirst ? first : last,replayFirst ? last : first,limits);
+    assert.ok(results.every(r=>r.status==='fulfilled'));
+    assert.equal(peak,remaining);
+    assert.equal(active,0);
+    assert.deepEqual(completed.sort((a,b)=>a-b),jobs);
+  }
+});
+
+test('a newly added lane failing still drains the rest before returning',async()=>{
+  const started=[], completed=[];
+  await assert.rejects(runJobs([0,1,2,3,4,5,6,7],1,null,async i=>{
+    if(i===2)throw Error('late failure');
+    started.push(i);
+    await new Promise(resolve=>setImmediate(resolve));
+    completed.push(i);
+  },()=>2),/late failure/);
+  assert.ok(started.includes(1) && !started.includes(4));
+  assert.deepEqual(completed,started);
+});
+
+test('handoff stays inside the original worker budget and limits model copies',()=>{
+  for(const cores of [1,2,4,6,8,12,24,64]) for(const memory of [2,4,8]){
+    const {ratings,replays,soloRatings,soloReplays}=parallelism(cores,memory);
+    assert.ok(soloRatings>=ratings && soloReplays>=replays);
+    assert.ok(Math.max(soloRatings,soloReplays)<=Math.min(12,replays+ratings,Math.max(1,cores-1)));
+    if(memory<=4)assert.ok(soloRatings<=2);
+    if(memory<=2)assert.equal(soloRatings,1);
+  }
 });

@@ -1,7 +1,11 @@
 // Keep at most one request outstanding per worker. Start workers lazily so
 // importing cached charts doesn't load another model or open a GPU device.
-export async function runJobs(jobs,limit,url,handle) {
-  let cursor=0, failed=false;
+export async function runJobs(jobs,limit,url,handle,extraSlots=null) {
+  let cursor=0, failure=null;
+  const lanes=[];
+  function start(count) {
+    for (let i=0;i<count && cursor<jobs.length && !failure;i++) lanes.push(lane());
+  }
   async function lane() {
     let worker;
     function request(message,transfer=[]) {
@@ -18,29 +22,52 @@ export async function runJobs(jobs,limit,url,handle) {
       });
     }
     try {
-      while (!failed && cursor<jobs.length) {
+      while (!failure && cursor<jobs.length) {
         const job=jobs[cursor++];
         await handle(job,request);
+        // Rebalance between jobs. Don't interrupt a running calculation or
+        // start extra workers for the final handful of items.
+        if (extraSlots && !failure) {
+          const extra=extraSlots();
+          if (extra>0) {
+            extraSlots=null;
+            start(Math.min(extra,Math.floor((jobs.length-cursor)/2)));
+          }
+        }
       }
     } catch (error) {
-      failed=true;
-      throw error;
+      failure ??= {error};
     } finally {
       worker?.terminate();
     }
   }
-  const results=await Promise.allSettled(Array.from({length:Math.min(limit,jobs.length)},lane));
-  const failure=results.find(r=>r.status==="rejected");
-  if (failure) throw failure.reason;
+  start(limit);
+  // The live array also includes lanes appended during the handoff.
+  for (const pending of lanes) await pending;
+  if (failure) throw failure.error;
 }
 
 // Leave capacity for browser UI and the rating workers, including on laptops.
-export function parallelism(cores=globalThis.navigator?.hardwareConcurrency || 2) {
-  const lowMemory=globalThis.navigator?.deviceMemory<=4;
-  return {
-    replays:Math.max(1,Math.min(lowMemory ? 2 : 8,Math.floor(cores/2))),
-    ratings:Math.max(1,Math.min(lowMemory ? 1 : 4,Math.floor(cores/4))),
-  };
+export function parallelism(cores=globalThis.navigator?.hardwareConcurrency || 2,
+                            memory=globalThis.navigator?.deviceMemory) {
+  const lowMemory=memory<=4;
+  const replays=Math.max(1,Math.min(lowMemory ? 2 : 8,Math.floor(cores/2)));
+  const ratings=Math.max(1,Math.min(lowMemory ? 1 : 4,Math.floor(cores/4)));
+  // Every additional rating worker owns a WASM model. Cap copies on devices
+  // reporting little memory or no memory information at all.
+  const total=Math.min(replays+ratings,Math.max(1,cores-1));
+  const maxModels=lowMemory ? (memory<=2 ? 1 : 2) : memory ? 12 : 8;
+  return {replays,ratings,soloReplays:total,soloRatings:Math.min(total,maxModels)};
+}
+
+// Each import owns its budget. Only release slots after the other pool has
+// drained and terminated its workers, including empty and all-cached queues.
+export function runImportQueues(analyse,rate,limits=parallelism()) {
+  let replayDone=false, ratingDone=false;
+  return Promise.allSettled([
+    analyse(()=>ratingDone ? limits.soloReplays-limits.replays : 0).finally(()=>{replayDone=true;}),
+    rate(()=>replayDone ? limits.soloRatings-limits.ratings : 0).finally(()=>{ratingDone=true;}),
+  ]);
 }
 
 function packMap(map) {
@@ -56,7 +83,7 @@ function packMap(map) {
 
 // Pair scores in their original order, sharing map geometry within each batch.
 // Only the compressed frame stream and mods are needed by the judgement engine.
-export async function analyseBatch(state,progress) {
+export async function analyseBatch(state,progress,extraSlots=null) {
   const api=globalThis.TZ;
   const replays=new Map([...state.replays.values()].map(r=>[api.scoreKey(r),r]));
   const groups=new Map(), jobs=[], tasks=[];
@@ -113,7 +140,7 @@ export async function analyseBatch(state,progress) {
       done++;
     }
     progress(done,total);
-  });
+  },()=>workers && extraSlots ? extraSlots() : 0);
   const warnings=[];
   for (const {score,result,error} of tasks) {
     if (error) {warnings.push(error);continue;}

@@ -30,27 +30,15 @@ test('a later storyboard map updates the existing catalog exclusion before match
   assert.match(matched.warnings[0],/特殊谱面/);
 });
 
-test('out-of-order rating jobs keep catalog order, cache successes and retry only the failed chart',async t=>{
-  const storage=new Map(), calls=[];
-  let stopped=0, attempts=0;
+async function mockCatalog(t,Worker,storage=new Map()){
+  const original=TZ.localCatalog;
+  t.after(()=>{TZ.localCatalog=original;});
   const mocks={
     document:{baseURI:'http://localhost/tizhi/'},
     navigator:{hardwareConcurrency:16,deviceMemory:8},
     localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)},
-    Worker:class {
-      postMessage({bytes,rate}){
-        const id=bytes[0];
-        const failed=id===4 && attempts++===0;
-        const result=failed ? {ok:false,text:'retry'} : {ok:true,star:id+rate,theta:.25};
-        const complete=()=>{calls.push(id);this.onmessage({data:{result}});};
-        if(id===0) setImmediate(complete);
-        else queueMicrotask(complete);
-      }
-      terminate(){stopped++;}
-    }
+    Worker,
   };
-  const original=TZ.localCatalog;
-  t.after(()=>{TZ.localCatalog=original;});
   for(const [key,value] of Object.entries(mocks)){
     const before=Object.getOwnPropertyDescriptor(globalThis,key);
     Object.defineProperty(globalThis,key,{configurable:true,value});
@@ -59,12 +47,29 @@ test('out-of-order rating jobs keep catalog order, cache successes and retry onl
       else delete globalThis[key];
     });
   }
-  await import(new URL('local-catalog.js?parallel',root));
+  await import(new URL('local-catalog.js?test='+encodeURIComponent(t.name),root));
   const maps=new Map(Array.from({length:12},(_,i)=>{
     const key=i.toString(16).padStart(32,'0');
     return [key,{...map,md5:key,bytes:Uint8Array.of(i)}];
   }));
   const scores=[...maps.keys()].map(md5=>({md5,mods:0}));
+  return {maps,scores};
+}
+
+test('out-of-order rating jobs keep catalog order, cache successes and retry only the failed chart',async t=>{
+  const storage=new Map(), calls=[];
+  let stopped=0, attempts=0;
+  const {maps,scores}=await mockCatalog(t,class {
+    postMessage({bytes,rate}){
+      const id=bytes[0];
+      const failed=id===4 && attempts++===0;
+      const result=failed ? {ok:false,text:'retry'} : {ok:true,star:id+rate,theta:.25};
+      const complete=()=>{calls.push(id);this.onmessage({data:{result}});};
+      if(id===0) setImmediate(complete);
+      else queueMicrotask(complete);
+    }
+    terminate(){stopped++;}
+  },storage);
   const first=await TZ.localCatalog(maps,scores,[]);
   assert.equal(calls.at(-1),0);
   assert.equal(stopped,4);
@@ -78,4 +83,32 @@ test('out-of-order rating jobs keep catalog order, cache successes and retry onl
   assert.deepEqual(second.warnings,[]);
   await TZ.localCatalog(maps,scores,[]);
   assert.equal(stopped,5,'no workers needed for a fully cached batch');
+});
+
+test('CPU ratings can grow after replay completion, GPU and cache hits keep their limits',async t=>{
+  let backend,started=0,probes=0;
+  const storage=new Map();
+  const {maps,scores}=await mockCatalog(t,class {
+    constructor(){started++;}
+    postMessage({bytes}){
+      const result={ok:true,star:bytes[0],theta:1,backend};
+      setImmediate(()=>this.onmessage({data:{result}}));
+    }
+    terminate(){}
+  },storage);
+  async function run(adapter,expectedWorkers,expectedProbes){
+    started=probes=0;
+    navigator.gpu={requestAdapter:async()=>{probes++;return adapter;}};
+    const result=await TZ.localCatalog(maps,scores,[],()=>{},null,()=>2);
+    assert.equal(started,expectedWorkers);
+    assert.equal(probes,expectedProbes);
+    assert.deepEqual(result.catalog.map(c=>c.star),scores.map((_,i)=>i));
+  }
+  await run(null,6,1); // GPU API exposed, hardware acceleration disabled.
+  await run(null,0,0); // Everything cached.
+  storage.clear();
+  await run({},4,1); // A small chart took WASM, but WebGPU is available.
+  storage.clear();
+  backend='webgpu';
+  await run({},4,0);
 });

@@ -36,7 +36,7 @@
     }
     return Array.from(byMd5.values());
   }
-  async function localCatalog(maps,scores,catalog,progress=()=>{},evaluate=null) {
+  async function localCatalog(maps,scores,catalog,progress=()=>{},evaluate=null,extraSlots=null) {
     const byMd5=new Map(catalog.map(chart=>[chart.md5,chart]));
     for (const [md5,map] of maps) {
       const chart=byMd5.get(md5);
@@ -93,7 +93,19 @@
       fallback=next.catch(()=>{});
       return next;
     }
-    const limit=useWorkers && !evaluate && total>=12 ? parallelism().ratings : 1;
+    const parallel=useWorkers && !evaluate && total>=12;
+    const limit=parallel ? parallelism().ratings : 1;
+    let checkedGpu=false, cpuOnly=false;
+    async function checkBackend(result) {
+      if (checkedGpu || !result.ok || !extraSlots || !parallel) return;
+      checkedGpu=true;
+      if (result.backend==="webgpu") return;
+      // A small chart may use WASM even on a GPU machine. Conversely Chrome
+      // can expose navigator.gpu with no adapter when acceleration is disabled.
+      try {
+        cpuOnly=!(await globalThis.navigator?.gpu?.requestAdapter({powerPreference:"high-performance"}));
+      } catch {cpuOnly=true;}
+    }
     progress("正在本地计算谱面星数 0 / "+total);
     await runJobs(jobs,limit,workerUrl,async(job,request)=>{
       const {md5,rate,chart,map}=job;
@@ -114,6 +126,7 @@
             try {
               const result=await request({bytes:map.bytes,rate});
               ranWorker=true;
+              await checkBackend(result);
               return result;
             }
             catch {useWorkers=false;}
@@ -127,7 +140,7 @@
         checkpoint=performance.now();
         await new Promise(resolve=>setTimeout(resolve,0));
       }
-    });
+    },()=>useWorkers && cpuOnly ? extraSlots() : 0);
     for (const {chart,rate,map,md5,result} of jobs) {
       if (result.cacheWarning && !warnings.includes(result.cacheWarning)) warnings.push(result.cacheWarning);
       if (!result.ok || !Number.isFinite(result.star)) {
