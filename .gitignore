@@ -3,4 +3,6 @@ node_modules/
 __pycache__/
 *.pyc
 tests/out/
+/tosu/fixtures/tmp-chrome-*/
 dist/
+/docs/js/v5/model/dist/

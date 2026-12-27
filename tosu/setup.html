@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>四轨星图 · tosu 叠加层设置</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./setup.css">
+  <link rel="stylesheet" href="./sky.css">
+  <script type="module" src="./setup.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap top">
+      <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>四轨星图 <small>V5</small></div>
+      <h1>tosu 叠加层设置</h1>
+      <span id="state" role="status">正在查找 tosu…</span>
+      <button id="connect" class="square" aria-label="测试连接" title="重新连接 tosu">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5M4 18v-5h5M20 11A8 8 0 0 0 5 8m-1 5a8 8 0 0 0 15 3"/></svg>
+      </button>
+      <button id="theme" class="square" aria-label="切换浅色和深色主题"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 14A8.9 8.9 0 0 1 10 3.4 9 9 0 1 0 20.6 14Z"/></svg></button>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="panel showcase">
+      <div class="heading">
+        <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6q0-2 2-2h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2zM12 17v3m-4 0h8"/></svg>叠加层预览</h2>
+        <div class="segmented" role="group" aria-label="模拟游戏背景">
+          <button id="dark" aria-pressed="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 14A8.9 8.9 0 0 1 10 3.4 9 9 0 1 0 20.6 14Z"/></svg>暗景</button>
+          <button id="bright" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>亮景</button>
+        </div>
+      </div>
+      <div class="scene" data-sky="dark">
+        <svg viewBox="0 0 700 300" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+            <defs>
+              <linearGradient id="sky" x2="0" y2="1">
+                <stop stop-color="var(--zenith)"/><stop offset=".37" stop-color="var(--air)"/>
+                <stop offset=".62" stop-color="var(--dusk)"/><stop offset=".78" stop-color="var(--horizon)"/>
+              </linearGradient>
+              <linearGradient id="lake" x2="0" y2="1">
+                <stop stop-color="var(--dusk)"/><stop offset="1" stop-color="var(--water)"/>
+              </linearGradient>
+              <linearGradient id="streak" x2="1" y2="0">
+                <stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/>
+              </linearGradient>
+              <radialGradient id="glow">
+                <stop stop-color="#fffbea" stop-opacity=".8"/><stop offset=".33" stop-color="#ffe8ff" stop-opacity=".31"/>
+                <stop offset="1" stop-color="#efe1ff" stop-opacity="0"/>
+              </radialGradient>
+              <pattern id="stars" width="157" height="87" patternUnits="userSpaceOnUse" patternTransform="rotate(-9)">
+                <path fill="white" opacity=".57" d="M5 7h1v1H5zm16 28h1v1h-1zm67 4h1v1h-1zm37-18h1v1h-1zM57 70h1v1h-1zm42 9h1v1h-1z"/>
+                <circle cx="113" cy="51" r=".95" fill="#e3f8ff"/><circle cx="53" cy="27" r=".74" fill="#fff"/>
+              </pattern>
+              <path id="spark" d="M0-5Q0 0 4 0Q0 0 0 5Q0 0-4 0Q0 0 0-5" fill="#fff"/>
+              <path id="pine" d="M0-58-4-43-1-45-7-32-3-35-10-22-5-25-13-12-7-14-15-4-2-6-2 0H2V-6L14-3 7-14 12-12 4-25 10-22 3-35 7-32 1-45 4-43Z"/>
+              <g id="grove">
+                <use href="#pine" transform="scale(.85)"/><use href="#pine" transform="translate(12 1) scale(.6)"/>
+                <use href="#pine" transform="translate(27 -3) scale(1.3)"/><use href="#pine" transform="translate(43 1) scale(.8)"/>
+                <use href="#pine" transform="translate(53 0) scale(.65)"/><use href="#pine" transform="translate(63 0) scale(.94)"/>
+              </g>
+            </defs>
+            <path fill="url(#sky)" d="M0 0H700V300H0z"/>
+            <g class="night">
+              <path fill="url(#stars)" d="M0 0H700V178H0z"/>
+              <use href="#spark" x="64" y="65"/><use href="#spark" x="484" y="58"/><use href="#spark" x="237" y="19"/>
+              <use href="#spark" x="664" y="95"/><use href="#spark" x="327" y="67"/>
+              <path fill="url(#streak)" d="m130 68 173-74-169 74zm173 12L450 8 307 80zM11 106l99-45-96 45zm522-8 171-76-163 76z"/>
+              <use href="#spark" x="131" y="68"/><use href="#spark" x="305" y="79"/>
+            </g>
+            <circle fill="url(#glow)" cx="588" cy="56" r="115"/>
+            <circle fill="var(--moon)" cx="588" cy="56" r="29"/>
+            <g fill="none" stroke="white" opacity=".32">
+              <circle cx="588" cy="56" r="34" stroke-width=".6"/>
+              <path d="M424 116Q767-23 683 32Q580 94 370 161" stroke-width=".75"/>
+              <path d="M470 88Q716-6 740 9" stroke-width=".45"/>
+            </g>
+            <g fill="var(--cloud)">
+              <path opacity=".35" d="M0 32q9-2 20 6l24 4 21 7 42 8-40-1 56 10L0 58zM700 63l-45 4-10 5-43 3-34 5 66-2-22 5 88-8z"/>
+              <path opacity=".62" d="M0 92q37 8 48 24l17 1 17 9 57 16-58-9 24 8L0 118zm700 12-30 4-33 18-17 2-59 25 97-18 42-5z"/>
+              <path d="m0 123 112 28L0 135zm700-33-21 3-31-1-51 8 103-4zM19 68l36 1 51 9z"/>
+            </g>
+            <path fill="var(--far)" d="m0 139 44 12 24-9 35 24 18-3 76 40 47-9 65 23 62-4 66-29 36 10 56-33 37 23 50-38 11 3 29-33 43 23 11-9V245H0z"/>
+            <path fill="var(--snow)" d="m0 139 44 12 24-9 35 24-32-11 14 19-32-17-10 4zm583 42 33-35 11 3 29-33-10 21 23-8-45 27 12 10-22-14z"/>
+            <path fill="var(--ridge)" d="M0 109l42 39 13-3 45 34 36-5 31 19 14-2 49 26 13-6 43 23 54 3 64-13 17 3 51-25 50-2 45-44 28 19 46-17 59-31v123H0z"/>
+            <path fill="var(--snow)" opacity=".55" d="M0 109l42 39 13-3 45 34-51-23 7 11-35-28zm700 18-59 31-46 17 35-6 28 4-8-8z"/>
+            <path fill="url(#lake)" d="M0 236H700V300H0z"/>
+            <path fill="var(--horizon)" opacity=".68" d="M177 237h240l-36 2 42 3-95 1 40 2-137-3 42-1zm198 9 118 2-149 1 83 3-129 1 20-3-72-2zm-114 11 95 1-21 2-108-1zm99 5 81 1-106 1zm-67 7 97 3-146-1zm141-9 44-2-15 2z"/>
+            <path fill="var(--hill)" d="M0 159l56 23 52 9 47 17 34 6 16 9 25 2 44 15-85 7 27 11L0 289zm700-1-54 36-61 15-58 18-28 1-50 13 39 3-20 6 232 9z"/>
+            <g fill="var(--hill)">
+              <use href="#grove" transform="translate(101 204) scale(.36)"/><use href="#grove" transform="translate(160 219) scale(.24)"/>
+              <use href="#grove" transform="translate(567 218) scale(.3)"/><use href="#grove" transform="translate(603 211) scale(.5)"/>
+            </g>
+            <path fill="var(--land)" d="M0 192L47 206l24 21 64 14 14 10 44 10 46 3-61 5 76 16 68 15H0zm700 3-49 25-44 19-46 7-19 8-68 5 74 4-65 16-79 21h296z"/>
+            <g fill="var(--land)">
+              <use href="#grove" transform="translate(5 225) scale(1.21)"/>
+              <use href="#grove" transform="translate(72 245) scale(.62)"/>
+              <use href="#grove" transform="translate(107 251) scale(.39)"/>
+              <use href="#grove" transform="translate(135 259) scale(.26)"/>
+              <use href="#grove" transform="translate(552 258) scale(.35)"/>
+              <use href="#grove" transform="translate(587 251) scale(.53)"/>
+              <use href="#grove" transform="translate(621 238) scale(.95)"/>
+              <use href="#grove" transform="translate(679 226) scale(1.42)"/>
+            </g>
+            <g class="night" fill="#ffd797">
+              <path d="M180 233h2v1h-2zm5-1h2v2h-2zm5 0h3v1h-3zm23 3h2v1h-2zm4-1h3v2h-3zm13 2h2v1h-2zm262 0h3v1h-3zm10-1h4v1h-4zm12 1h3v1h-3zm19-4h2v2h-2zm4 0h3v2h-3zm11-2h2v2h-2z"/>
+              <path opacity=".6" d="M211 246h9v1h-9zm4 3h4v1h-4zm283-3h12v1h-12zm7 3h3v1h-3zm28-4h9v1h-9z"/>
+            </g>
+          </svg>
+        <iframe id="preview" title="460 × 124 实时叠加层预览" width="460" height="124" src="./index.html?preview=1"></iframe>
+      </div>
+      <div class="caption">
+        <span id="preview-mode">示例谱面</span><span class="size">460 × 124 px</span>
+        <a href="./index.html" target="_blank" rel="noopener">打开卡片 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6m0-6L9 15m1-10H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg></a>
+      </div>
+    </section>
+    <section class="panel install">
+      <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>三步安装</h2>
+      <ol>
+        <li>
+          <strong>放入插件目录</strong>
+          <p>将解压后的 <code>osu-star-tosu</code> 文件夹放进 tosu 的 <code>static</code> 目录。打开文件夹应能看到 <code>index.html</code>。</p>
+        </li>
+        <li>
+          <strong>添加叠加层</strong>
+          <p>启动 tosu，添加「osu!mania 4K 星数（V5）」计数器，或在 OBS 新建 460 × 124 的浏览器源。</p>
+        </li>
+        <li>
+          <strong>登录 osu! 并选歌</strong>
+          <p>选择原生 4K 谱面。开启自动记局，打完 1–2 局 stable V1 即可查看预计 ACC。</p>
+          <p>第一行是纯净公共星（<code>star_pub</code>），第二行来自独立伴生段位模型（<code>z_dan_pub</code>）。</p>
+        </li>
+      </ol>
+      <button id="copy"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2ZM15 5c0-1.2-.8-2-2-2H5a2 2 0 0 0-2 2v8q0 2 2 2"/></svg><span role="status">复制 OBS 地址</span></button>
+      <input id="address" readonly hidden aria-label="请手动复制 OBS 地址">
+    </section>
+    <section class="panel settings">
+      <div class="heading">
+        <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h9m5 0h4M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM17 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z"/></svg>显示与记录</h2>
+        <span id="persistence">自动保存到当前浏览器</span>
+      </div>
+      <label class="option">
+        <span><strong>显示预计 ACC</strong><span>查看预计准度、与 96% 的差距及影响最大的偏科项。差值单位为百分点。</span></span>
+        <input type="checkbox" role="switch" id="showPrediction" checked>
+      </label>
+      <label class="option">
+        <span><strong>自动记局</strong><span>仅记录当前账号完整的 stable V1 成绩，最多保留最近 1,000 局。</span></span>
+        <input type="checkbox" role="switch" id="autoRecord" checked>
+      </label>
+      <label class="option">
+        <span><strong>显示 10 秒难度条</strong><span>每 5 秒取一个 10 秒窗口。金点标记最难段，白点跟随打歌进度。</span></span>
+        <input type="checkbox" role="switch" id="showCurve">
+      </label>
+      <details>
+        <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16q1 0 1 1v9q0 1-1 1H4q-1 0-1-1V6q0-1 1-1ZM2 20h20"/></svg>在 OBS 或其他浏览器中使用</summary>
+        <p>OBS、游戏内叠加层和浏览器可能各自保存设置与成绩。上方复制的地址会带上难度条开关。其他设置只在同一浏览器、同一地址和端口生效。</p>
+        <p>跨浏览器使用档案时，将导出的 <code>profile.json</code> 放在 <code>index.html</code> 旁，用<a id="directory" href="./index.html?profile=1" target="_blank" rel="noopener">目录档案模式</a>打开。档案会绑定该浏览器首个登录账号，请勿放进公开目录。</p>
+      </details>
+    </section>
+    <section class="panel profile">
+      <div class="heading">
+        <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16M4 7h12m-12 5h16M4 17h8"/></svg>四轴档案</h2>
+        <div class="actions">
+          <button id="local" hidden>改用本机记录</button>
+          <button id="export" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg>导出档案</button>
+        </div>
+      </div>
+      <p id="source">登录 osu! 后即可查看当前账号</p>
+      <div id="axes" aria-label="四轴偏科系数"></div>
+      <p id="advice"></p>
+      <label id="drop">
+        <input type="file" id="file" accept=".json,application/json">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5M4 14v5q0 2 2 2h12q2 0 2-2v-5"/></svg>
+        <span><strong>拖入 profile.json 或点击选择</strong><span>支持网页版与四轨手记导出的匿名档案</span></span>
+      </label>
+      <p role="status" id="message"></p>
+    </section>
+    <section class="panel precision">
+      <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8.5" ry="3"/><path d="M3.5 5.5v13a8.5 3 0 0 0 17 0v-13M3.5 12a8.5 3 0 0 0 17 0"/></svg>精准预测 · 本地成绩库</h2>
+      <label class="option">
+        <span><strong>精准预测模式 · 读取本地成绩库</strong><span>支持 stable 的 <code>scores.db</code> 和 lazer 的 <code>client.realm</code>。关闭后恢复原档案。</span></span>
+        <input type="checkbox" role="switch" id="precisionMode" aria-controls="dbPanel">
+      </label>
+      <div id="dbPanel" hidden>
+        <div id="dbDrop">
+          <strong>导入本地成绩库</strong>
+          <p>拖入一个文件，选择库内玩家后应用。</p>
+          <div class="actions">
+            <button type="button" class="primary-action" id="dbPick">选择成绩库</button>
+            <input type="file" id="dbFile" accept=".db,.realm" hidden>
+            <button type="button" id="dbReload" hidden>重新读取上次授权文件</button>
+          </div>
+        </div>
+        <div class="actions" id="dbChoose" hidden>
+          <select id="dbAccount" aria-label="库内玩家和匹配局数"></select>
+          <button id="dbApply" class="primary-action">应用到当前账号</button>
+        </div>
+        <p role="status" id="dbStatus"></p>
+        <p id="dbSummary"></p>
+        <p class="note">已内置 lazer 读取器。请等游戏写入完成后再选择文件。</p>
+      </div>
+      <div class="catalog-info">
+        <strong>22,668 张原生 4K 谱面</strong>
+        <p>离线匹配 Ranked 与 Loved 谱面。原速使用完整模型输出，其他倍速按 0.5–2.0× 的 7 档星数估算，沿用原速四轴与谱面斜率。</p>
+        <p>成绩只在本机处理。仅保存个人参数、统计摘要和可选的文件授权，刷新时才会再次读取。</p>
+      </div>
+    </section>
+    <section class="panel calibration">
+      <div class="heading">
+        <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v4m10 6h-4m-6 10v-4M2 12h4"/></svg>久未游玩 · 水平校准</h2>
+        <label class="threshold">间隔<input id="awayDays" type="number" min="1" max="365" value="14" aria-label="久未游玩提醒天数">天提醒</label>
+      </div>
+      <p id="awayHint" hidden></p>
+      <div class="level-line">
+        <div><p>当前水平</p><strong id="calLevel">—</strong></div>
+        <p id="calStatus" role="status">完成一局或导入档案后即可校准。</p>
+      </div>
+      <div class="actions">
+        <button id="calStart" class="primary-action" disabled>开启水平校准（1–3 局）</button>
+        <button id="calReset" disabled>重置校准</button>
+      </div>
+      <p class="note">开启后保持本页或卡片打开，正常打完 1–3 局原生 4K。每局更新，满 3 局自动完成。只调整水平，保留四轴偏科与个人斜率。</p>
+      <div class="offset">
+        <label for="calOffset">手感微调</label>
+        <input id="calOffset" type="range" min="-1.5" max="1.5" step="0.01" value="0" disabled>
+        <output id="offsetValue" for="calOffset">0.00★</output>
+      </div>
+      <details id="calManual">
+        <summary>手动录入最近 1–3 局</summary>
+        <p>可直接填写 V5 公共星和准度，留空的行会跳过。使用当前选歌可带入谱面四轴，需先在同一浏览器打开卡片。</p>
+        <div id="calRows"></div>
+        <button id="calApply" class="primary-action" disabled>按填写的成绩校准</button>
+      </details>
+      <p role="alert" class="error" id="calError"></p>
+    </section>
+  </main>
+  <footer class="wrap">
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8.5 11.5 11 14l5-5"/></svg>
+    <span>所有计算均在本机完成，匿名档案不含玩家名、谱面或原始成绩。</span>
+  </footer>
+</body>
+</html>

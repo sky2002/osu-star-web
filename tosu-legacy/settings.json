@@ -1,0 +1,35 @@
+[
+  {
+    "uniqueID": "hideWhilePlaying",
+    "type": "checkbox",
+    "title": "打歌时隐藏插件",
+    "description": "开启后，打歌时整张卡片隐藏；回到选歌或结算界面再显示。打歌时本来就不计算，这个开关只管显不显示。",
+    "value": false
+  },
+  {
+    "uniqueID": "bottomPanel",
+    "type": "options",
+    "title": "卡片底部显示",
+    "description": "使用提示：“请在选歌界面打开，不要在打歌途中启用”。难度曲线：和网页版一样的分段难度曲线（每 10 秒一段，只看起伏，不等于总星数），打歌时会标出当前位置。不显示：只留星数和段位。",
+    "options": [
+      "使用提示",
+      "难度曲线",
+      "不显示"
+    ],
+    "value": "使用提示"
+  },
+  {
+    "uniqueID": "playerLevel",
+    "type": "checkbox",
+    "title": "显示我的水平与预计 acc",
+    "description": "插件在三局有可靠谱星的成绩后估计水平。它使用近期成绩，并按高准成绩比例处理接近满分的读数。样本少时会放宽区间。",
+    "value": true
+  },
+  {
+    "uniqueID": "helpers",
+    "type": "number",
+    "title": "辅助线程数",
+    "description": "长谱计算时额外使用的线程数（0–8）。越多算得越快，但占用更多 CPU。改动在下一次加载模型时生效。默认 0。",
+    "value": 0
+  }
+]

@@ -27,7 +27,7 @@ function header({version=20200101,mods=0,player='x'}={}){
 const cache=new Map();
 function lzma(s){if(!cache.has(s))cache.set(s,execFileSync('python',['-I','-c',
   'import lzma,sys;sys.stdout.buffer.write(lzma.compress(sys.stdin.buffer.read(),format=lzma.FORMAT_ALONE))'],
-  {input:Buffer.from(s),timeout:10000}));return cache.get(s);}
+  {input:Buffer.from(s),timeout:10000,windowsHide:true}));return cache.get(s);}
 function info(mods=[{acronym:'DC',settings:{speed_change:.8}}]){return {mods,
   statistics:{great:11,ok:3,meh:2,perfect:7,good:5,miss:1},maximum_statistics:{perfect:29}};}
 function osr({version=30000019,mods=256,scoreInfo=info(),tail,tailLength,

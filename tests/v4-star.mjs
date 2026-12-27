@@ -23,7 +23,7 @@ const raw = (over = {}) => ({ ok: true, star: 5, rate: 1, hit: '', odOverride: n
   v2: { star: 5.5 }, sub: { rice: { ok: true, star: 5 }, v2: { star: 5.5 } },
   segments: [segment(4.3)], hardest: segment(4.3), v4: ok4(), v3: ok3, ...over });
 
-test('v4 is selected by default and the page remembers its own model choice', () => {
+test('v4 is selected by default on the legacy page and it remembers its own model choice', () => {
   assert.deepEqual(STAR_MODELS, ['v4', 'v3', 'p1h', 'cnn36', 'both']);
   assert.equal(DEFAULT_STAR_MODEL, 'v4');
   assert.equal(MODEL_KEY, 'osu-star-web.model.v4');
@@ -34,7 +34,7 @@ test('v4 is selected by default and the page remembers its own model choice', ()
   saveStarModel(storage, 'both');
   saveStarModel(storage, 'invalid');
   assert.equal(loadStarModel(storage), 'both');
-  const html = fs.readFileSync(new URL('../docs/index.html', import.meta.url), 'utf8');
+  const html = fs.readFileSync(new URL('../docs/legacy.html', import.meta.url), 'utf8');
   assert.match(html, /data-model="v4" aria-pressed="true"/);
   assert.match(html, /data-model="both"[^>]+>对比 v3/);
 });
@@ -92,7 +92,7 @@ test('all rates and OD settings expose six rows with a caveat, while SV keeps th
 
 test('both the card and the six-item help explain why shares may not sum to 100 percent', () => {
   const note = '各项占比可以重叠，且不含慢速或零散过渡音符，所以加起来不必刚好等于 100%。';
-  const html = fs.readFileSync(new URL('../docs/index.html', import.meta.url), 'utf8');
+  const html = fs.readFileSync(new URL('../docs/legacy.html', import.meta.url), 'utf8');
   const help = html.split('<summary>六维键型分项（测试版）</summary>')[1]?.split('</details>')[0];
   assert.ok(help?.includes(note));
   assert.ok(V4_ITEMS_NOTE.includes(note));

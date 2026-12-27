@@ -1,0 +1,280 @@
+import { paintSky } from './skyline.js';
+import { V5WorkerClient } from './worker-client.js';
+import { openProfileStore } from './profile-store.js';
+import { AXES, DEFAULT_PARAMS, normalizeParams } from './personal-predictor.js';
+import { fetchCachedBytes } from './wasm-loader.js';
+
+export const $ = id => document.getElementById(id);
+export const signed = n => Math.abs(n) < .005 ? '0.00' : (n > 0 ? '+' : '') + n.toFixed(2);
+export const starTier = n => !Number.isFinite(n) ? '' : n >= 9 ? 'extreme' : n >= 6.5 ? 'high' : n >= 4 ? 'mid' : 'low';
+
+// Both views use a zero-centred bar. Each chart supplies its own unit and scale.
+export function paintBar(bar, value, max) {
+  const fill = bar.firstElementChild;
+  fill.className = value > 0 ? 'pos' : value < 0 ? 'neg' : '';
+  fill.style.width = Math.abs(value) / max * 50 + '%';
+  return fill.className;
+}
+export const el = (tag, text, css) => {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (css) node.className = css;
+  return node;
+};
+const paths = {
+  sun: 'M17 12a5 5 0 11-10 0 5 5 0 0110 0ZM12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5M18.5 18.5L20 20M4 20l1.5-1.5m13-13L20 4',
+  moon: 'M21 14A9.3 9.3 0 0110 3 9.4 9.4 0 1021 14ZM18 3v5m-2.5-2.5h5',
+  help: 'M22 12a10 10 0 11-20 0 10 10 0 0120 0ZM9 9a3 3 0 116 0c0 2.4-3 2.3-3 4.5M12 17h.01',
+  drop: 'M8 18H6A5 5 0 016 8a6.5 6.5 0 0112.6 1A4.6 4.6 0 0118 18h-2m-4 3V10m-4 4 4-4 4 4',
+  arrow: 'M4 12h16m-6-6 6 6-6 6',
+  axes: 'M12 2v20M12 5H4v3h8m0 3h8v3h-8m0 3H7v3h5',
+  folder: 'M2 18V6a2 2 0 012-2h5l2 3h9a2 2 0 012 2v9a2 2 0 01-2 2H4a2 2 0 01-2-2Z M2 10h20',
+  upload: 'M3 15v4a2 2 0 002 2h14a2 2 0 002-2v-4M12 15V3m-5 5 5-5 5 5',
+  download: 'M3 15v4a2 2 0 002 2h14a2 2 0 002-2v-4M12 3v12m-5-5 5 5 5-5',
+  shield: 'M12 2 3 6v6q0 5.5 9 10 9-4.5 9-10V6ZM8 12l3 3 5-6',
+  search: 'M18 10a8 8 0 11-16 0 8 8 0 0116 0Zm-2 6 6 6',
+  star: 'm12 2 3.1 6.3 7 .98-5.1 4.96 1.23 7-6.23-3.3-6.23 3.3 1.23-7L1.9 9.28l7-.98Z',
+  speed: 'M3 18A10 10 0 1121 18ZM12 14l5-6M6 12l1 1M10 8l1 1',
+  pulse: 'M1 12h5l3-9 5 18 3-9h6',
+  target: 'M22 12a10 10 0 11-20 0 10 10 0 0120 0Zm-4.5 0a5.5 5.5 0 11-11 0 5.5 5.5 0 0111 0zm-5.5 0h.1',
+  pen: 'M3 21l5-1L21 7l-4-4L4 16Zm11-15 4 4',
+  database: 'M21 5a9 3 0 11-18 0 9 3 0 1118 0ZM3 5v14a9 3 0 0018 0V5M3 12a9 3 0 0018 0',
+  layers: 'm2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5',
+  tune: 'M3 7h10m4 0h4M3 17h3m4 0h11M13 5h4v4h-4zM6 15h4v4H6z',
+  user: 'M16 8a4 4 0 11-8 0 4 4 0 018 0ZM4 21v-1a8 6 0 0116 0v1',
+  file: 'M5 2h9l5 5v15H5ZM14 2v6h5M9 12h6M9 16h6',
+  clock: 'M22 12a10 10 0 11-20 0 10 10 0 0120 0Zm-10-6v6l4 2',
+  music: 'M9 18a3.6 3 0 11-7 0 3.6 3 0 017 0V6l12-3v12a3.6 3 0 11-7 0 3.6 3 0 017 0M9 10l12-3',
+  notes: 'M4 5v14M9 8v8M14 2v20M19 5v14',
+};
+export function icon(name) {
+  return `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="${name==='star'?'currentColor':'none'}" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="${paths[name]}"/></svg>`;
+}
+
+export function download(name, data) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([data], {type:'application/json'}));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+export function notice(text = '', error = false) {
+  $('status').textContent = text;
+  $('status').hidden = !text;
+  $('status').classList.toggle('warn', error);
+}
+export function pickFiles(button, input, handler) {
+  $(button).onclick = () => $(input).click();
+  $(input).onchange = e => {
+    const files = [...e.target.files];
+    e.target.value = '';
+    if (files.length) handler(files);
+  };
+}
+
+function choosePlayer(players) {
+  const dialog = $('choose');
+  const box = $('players');
+  box.replaceChildren();
+  return new Promise(resolve => {
+    let choice;
+    for (const {name,count} of players) {
+      const button = el('button', name + ' · ' + count + ' 局');
+      button.onclick = () => { choice = name; dialog.close(); };
+      box.append(button);
+    }
+    dialog.onclose = () => resolve(choice);
+    dialog.showModal();
+  });
+}
+
+function wireTheme() {
+  const button = $('theme');
+  const root = document.documentElement;
+  const system = matchMedia('(prefers-color-scheme: dark)');
+  const isDark = () => root.dataset.theme === 'dark' || (root.dataset.theme !== 'light' && system.matches);
+  function reflect() {
+    const dark = isDark();
+    button.title = dark ? '切换到浅色主题' : '切换到深色主题';
+    button.setAttribute('aria-label', button.title);
+    button.innerHTML = icon(dark ? 'sun' : 'moon');
+  }
+  button.onclick = () => {
+    root.dataset.theme = isDark() ? 'light' : 'dark';
+    try { localStorage.setItem('v5-theme', root.dataset.theme); } catch { /* Session only. */ }
+    reflect();
+  };
+  window.addEventListener('storage', e => {
+    if (e.key === 'v5-theme' || e.key === null) {
+      root.dataset.theme = e.newValue || '';
+      reflect();
+    }
+  });
+  window.addEventListener('pageshow', e => {
+    if (e.persisted) {
+      try { root.dataset.theme = localStorage.getItem('v5-theme') || ''; } catch { return; }
+      reflect();
+    }
+  });
+  system.addEventListener('change', reflect);
+  reflect();
+}
+
+function shell(journal) {
+  const home = journal ? '../' : './';
+  const history = journal ? './' : './tizhi/';
+  $('header').innerHTML = `<div class="wrap row">
+    <a class="brand" href="${home}"><span class="mark" aria-hidden="true"><b></b><b></b><b></b><b></b></span>四轨星图<span class="version">V5</span></a>
+    <nav aria-label="主导航"><a href="${home}" ${journal?'':'aria-current="page"'}>谱面评星</a>
+    <a href="${history}" ${journal?'aria-current="page"':''}>四轨手记</a></nav>
+    <button data-profile class="account"><i data-icon="user"></i><span id="account">个人档案</span></button>
+    <button id="theme" aria-label="切换主题"></button>
+  </div>`;
+  wireTheme();
+  document.querySelector('footer').innerHTML = `
+    <span>osu!mania 4K · V5${journal ? ' · <a href="./legacy.html">打开旧版四轨手记</a>' : ''}</span>
+    <span class="row"><i data-icon="shield"></i>仅在本机计算 · <span id="storage">个人数据仅保存在此浏览器</span></span>`;
+  document.body.insertAdjacentHTML('beforeend', `
+    <div id="drop" hidden><div class="row"><i data-icon="drop"></i>松开即可导入本地文件</div></div>
+    <input type="file" multiple hidden accept=".db,.zip,.osr,.osu,.osz" id="history-files">
+    <dialog id="profile">
+      <div class="row heading"><h2>本机个人档案</h2><button class="close" data-close aria-label="关闭">×</button></div>
+      <p id="owner"></p>
+      <p class="muted" id="local-info"></p>
+      <div class="actions">
+        <button class="primary" data-history>导入成绩</button>
+        ${journal?`<a class="button" href="${home}#manual">手填准度</a>`:'<button id="shortcut">手填准度</button>'}
+      </div>
+      <p class="small muted">可选 scores.db、采集包 ZIP 或回放。匿名档案仅导出预测所需的参数，不含账号、谱面或原始成绩。</p>
+      <button id="export" data-export disabled><i data-icon="download"></i>导出 tosu 匿名档案</button>
+      <div class="row manage"><a href="${journal ? home : history}">${journal ? '查看谱面评星' : '查看四轨手记'} ↗</a><button class="text warn" id="clear">清除记录 / 切换账号</button></div>
+      <p class="warn" id="profile-status" role="status"></p>
+    </dialog>
+    <dialog id="confirm-clear"><h2>清除本机数据？</h2><p>将删除此站点所有 V5 版本的账号、成绩、估星缓存和档案。两页同时生效，无法恢复。</p>
+      <div class="actions"><button data-close>取消</button><button id="erase" class="warn">确认清除</button></div>
+    </dialog>
+    <dialog id="choose"><div class="row heading"><h2>选择一个账号</h2><button class="close" data-close aria-label="取消">×</button></div>
+      <p>本机只保存一个账号的成绩，不同账号不会合并。</p><div id="players"></div>
+    </dialog>`);
+  for (const i of document.querySelectorAll('[data-icon]')) i.outerHTML = icon(i.dataset.icon);
+  for (const b of document.querySelectorAll('[data-close]')) b.onclick = () => b.closest('dialog').close();
+  paintSky(document.querySelector('.sky'));
+}
+
+// Both pages use the same model key. A changed calibration must never reuse a
+// profile fit with different coefficients, even under the same public label.
+async function calibration() {
+  const url = new URL('./model/frozen_v5_plugin_params.json', import.meta.url);
+  const key = 'e86e7802cd6ab1f8ab5c9a27a84062ccbd4bca3e47a98add928f80cc581980f2';
+  try {
+    const bytes = await fetchCachedBytes(url, {version:'future-plugin-v5-r1',sha256:key});
+    const raw = JSON.parse(new TextDecoder().decode(bytes));
+    if (raw.weights_sha256 !== 'da70da5a76bb01d3ec0caa6c230723e55676fc82a4dd4348d6ba640fa9537591'
+      || !AXES.every((axis,i) => raw.axes[i] === axis)) {
+      throw new Error('预测参数与当前 s17 版本不相符');
+    }
+    return {params:normalizeParams(raw),key};
+  } catch {
+    notice('V5 个人预测参数未通过加载或校验。暂用独立的 r1 预览档案，原有 V5 档案不受影响。',true);
+  }
+  return {params:DEFAULT_PARAMS, key:'future-plugin-r1'};
+}
+
+export async function setup({journal = false, onState, onDrop, getCharts, onCharts}) {
+  shell(journal);
+  let client;
+  const {params, key} = await calibration();
+  const store = await openProfileStore({modelVersion:'s17-da70da5a/' + key});
+  let revision = 0, busy = false;
+  const local = store.persistent ? '成绩保存在本机，谱面评星和四轨手记共享同一份档案。'
+    : '浏览器未开放本地存储。本页关闭后记录将丢失，也无法跨页同步。';
+  $('local-info').textContent = local;
+  if (!store.persistent) $('storage').textContent = local;
+  if (key === 'future-plugin-r1') $('storage').append(' · 个人预测使用 r1 预览参数');
+  const context = {store, params, get client() { return client ??= new V5WorkerClient(); },
+    choosePlayer, onProgress: msg => notice(msg)};
+  async function refresh() {
+    const rev = ++revision;
+    const [player, profile, plays] = await Promise.all([store.getPlayer(), store.getProfile(), store.listPlays()]);
+    if (rev !== revision) return;
+    // Older previews could fit imported plays without an object count. Check
+    // their cached counts locally before displaying or exporting that fit.
+    if (rev === 1 && plays.some(p => p.source !== 'manual' && p.rating && !p.verifiedTotal)) {
+      const {refreshHistory} = await import('../../tizhi/js/v5-import.js');
+      await refreshHistory({store, params});
+      return refresh();
+    }
+    const total = plays.length, matched = profile?.count ?? 0;
+    $('owner').textContent = (player || (total ? '本机手填' : '尚未建档')) + ' · 已匹配 ' + matched + ' / ' + total + ' 局';
+    $('account').textContent = player || (total ? '我的档案' : '个人档案');
+    $('account').parentElement.classList.toggle('connected', !!matched);
+    $('account').parentElement.title = $('owner').textContent;
+    $('account').parentElement.setAttribute('aria-label', '个人档案，' + $('owner').textContent);
+    for (const b of document.querySelectorAll('[data-export]')) b.disabled = !matched;
+    const incomplete = plays.filter(p => p.incomplete).length;
+    onState({player, profile, plays, total, matched, incomplete, pending:total-matched-incomplete, params,
+      hasAxes:plays.some(p=>p.rating?.v)});
+  }
+  async function history(files, retry = false) {
+    if (busy) return notice('正在处理上一批成绩，请稍候。');
+    busy = true;
+    notice('正在本机读取成绩…');
+    try {
+      const api = await import('../../tizhi/js/v5-import.js');
+      const options = {...context, charts:getCharts?.() ?? []};
+      const outcome = await (retry ? api.refreshHistory(options) : api.importHistory(files, options));
+      if (outcome.importedCharts?.length) onCharts?.(outcome.importedCharts);
+      await refresh();
+      const text = outcome.total ? '已匹配 ' + outcome.matched + ' / ' + outcome.total + ' 局'
+        : '已登记 ' + outcome.importedCharts.length + ' 张谱面。接下来可选择成绩或回放。';
+      notice([text, ...outcome.warnings].join(' '));
+    } catch (err) { notice(err.name === 'AbortError' ? '导入已取消' : err.message, true); }
+    finally { busy = false; }
+  }
+  for (const b of document.querySelectorAll('[data-profile]')) b.onclick = () => {
+    $('profile-status').textContent = '';
+    $('profile').showModal();
+  };
+  for (const b of document.querySelectorAll('[data-history]')) b.onclick = () => {
+    $('profile').close();
+    $('history-files').click();
+  };
+  $('history-files').onchange = e => {
+    const files = [...e.target.files];
+    e.target.value = '';
+    if (files.length) history(files);
+  };
+  for (const b of document.querySelectorAll('[data-export]')) b.onclick = async () => {
+    try { download('profile.json', await store.exportProfile()); }
+    catch (err) { if ($('profile').open) $('profile-status').textContent = err.message; else notice(err.message,true); }
+  };
+  $('clear').onclick = () => {
+    if (busy) { $('profile-status').textContent = '请等待当前导入结束。'; return; }
+    $('confirm-clear').showModal();
+  };
+  $('erase').onclick = async () => {
+    $('confirm-clear').close();
+    try {
+      await store.clear();
+      $('profile').close();
+      notice('本机成绩与档案已清除。');
+    } catch (err) { $('profile-status').textContent = err.message; }
+  };
+  store.subscribe(() => refresh().catch(err => notice(err.message,true)));
+  // Also resync when BroadcastChannel is unavailable or returning from bfcache.
+  window.addEventListener('pageshow', event => { if (event.persisted) refresh(); });
+  if (!globalThis.BroadcastChannel) window.addEventListener('focus', refresh);
+  document.addEventListener('dragover', e => {
+    if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); $('drop').hidden = false; }
+  });
+  document.addEventListener('dragleave', e => { if (!e.relatedTarget) $('drop').hidden = true; });
+  document.addEventListener('drop', e => {
+    e.preventDefault();
+    $('drop').hidden = true;
+    const files = [...e.dataTransfer.files];
+    if (journal || files.some(f => /\.(zip|db|osr)$/i.test(f.name))) history(files);
+    else Promise.resolve(onDrop(e.dataTransfer)).catch(err => notice(err.message,true));
+  });
+  await refresh();
+  return Object.assign(context, {history, refresh});
+}

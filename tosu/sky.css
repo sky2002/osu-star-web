@@ -1,0 +1,34 @@
+.scene {
+  --zenith: #0c1239;
+  --air: #414582;
+  --dusk: #b587c6;
+  --horizon: #ffd0ad;
+  --moon: #fff1de;
+  --cloud: #cdb5e077;
+  --far: #a085bc;
+  --snow: #f4b9d6;
+  --ridge: #685e9a;
+  --hill: #373562;
+  --land: #171a3a;
+  --water: #33376c;
+  background: var(--air);
+  position: relative;
+  overflow: hidden;
+}
+.scene[data-sky="bright"] {
+  --zenith: #a6ddff;
+  --air: #f7fcff;
+  --dusk: #fffdf6;
+  --horizon: #fff;
+  --moon: white;
+  --cloud: white;
+  --far: #dfe9fe;
+  --snow: #fff;
+  --ridge: #bacedf;
+  --hill: #84a8c8;
+  --land: #4d769b;
+  --water: #a4d4f1;
+}
+.scene > svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.scene > iframe { border-radius: 15px; box-shadow: 0 5px 20px #06092044; }
+.scene[data-sky="bright"] .night { display: none; }

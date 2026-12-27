@@ -1,0 +1,387 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {existsSync} from 'node:fs';
+import {mkdir, readFile, readdir} from 'node:fs/promises';
+import {createRequire, registerHooks} from 'node:module';
+import {dirname, extname, join, resolve, sep} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import test from 'node:test';
+import {createV5Catalog} from '../docs/js/v5/catalog.js';
+import {fitProfile, importAnonymousProfile, normalizeParams, predictAccuracy, publicLevel} from '../docs/js/v5/personal-predictor.js';
+import {openProfileStore} from '../docs/js/v5/profile-store.js';
+import {createV5Runtime} from '../docs/js/v5/wasm-loader.js';
+import {V5WorkerClient} from '../docs/js/v5/worker-client.js';
+import {createWorkerHandler} from '../docs/js/v5/worker.js';
+import {daysAway, offsetProfile, recalibrate, restoreProfile, saveCalibration} from '../docs/tizhi/js/v5-calibration.js';
+import {addManualPlays, importHistory, refreshHistory} from '../docs/tizhi/js/v5-import.js';
+
+const params = normalizeParams(JSON.parse(await readFile(
+  new URL('../docs/js/v5/model/frozen_v5_plugin_params.json', import.meta.url))));
+const at = Date.UTC(2025, 0, 1), day = 86_400_000;
+const rating = {star_pub: 5.25, s: .72, v: [.4, -.2, .8, .3], z_dan_pub: 1.234};
+const level = profile => publicLevel(profile.level, params);
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+async function openStore(t) {
+  const store = await openProfileStore({name: t.name, indexedDB: null, modelVersion: params.version});
+  t.after(() => store.close());
+  return store;
+}
+
+// The export must remain readable by version 1 consumers, with no calibration
+// samples, timestamps, local identifiers, score history or extra metadata.
+async function checkExport(store, profile) {
+  const text = await store.exportProfile();
+  const {level: theta, u, beta, cov6, count: n, nodeCount: nodes} = profile;
+  assert.deepEqual(JSON.parse(text), {
+    schema: 'osu-star-v5-profile', version: 1, paramsVersion: params.version,
+    player: {theta, u, beta, cov6, n, nodes},
+  });
+  assert.equal(importAnonymousProfile(text).level, theta);
+}
+
+test('the two W19 modules match the pinned release byte for byte', async () => {
+  for (const [name, length, sha] of [
+    ['realm-reader.mjs', 35284, '7209f7a6a053a2d8c3f80a189e9a1d3e9ee743d9e52ea8d3bc745adf84b533d2'],
+    ['realm-v5-adapter.mjs', 6320, 'd78f038e74981d5f43fce260b707d14c8ff5124f1af41963c39170837207cd17'],
+  ]) {
+    const bytes = await readFile(new URL('../docs/tizhi/js/' + name, import.meta.url));
+    assert.equal(bytes.length, length);
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), sha);
+  }
+});
+
+test('only a Realm file loads the bridge and reader, with actionable errors on corrupt input', async t => {
+  const loaded = [];
+  const hooks = registerHooks({load(url, options, next) {
+    if (url.includes('/tizhi/js/realm-')) loaded.push(url.split('/').pop());
+    return next(url, options);
+  }});
+  t.after(() => hooks.deregister());
+  const {readHistory} = await import('../docs/tizhi/js/v5-import-reader.js');
+  const row = {mode: 3, player: 'local', at, md5: 'a'.repeat(32), statistics: {perfect: 10}};
+  const json = new File([JSON.stringify([row])], 'scores.json');
+  const sidecars = ['client.realm.lock', 'client.realm.note'].map(name => new File(['sidecar'], name));
+  assert.equal((await readHistory([json, ...sidecars])).scores.length, 1);
+  assert.deepEqual(loaded, []);
+  for (const name of ['client.realm', 'client.realm.bak', 'renamed.realm']) {
+    await assert.rejects(readHistory([new File([new Uint8Array(24)], name)]), err => {
+      assert.match(err.message, /损坏|已加密/);
+      assert.match(err.message, /退出游戏/);
+      assert.match(err.message, /\.osr|scores\.json/);
+      return true;
+    });
+  }
+  assert.deepEqual(loaded, ['realm-v5-adapter.mjs', 'realm-reader.mjs']);
+});
+
+test('the reminder uses the latest valid play and waits strictly over 14 days', () => {
+  const plays = [{at}, {at: at - day}, {at: at + day, incomplete: true}, {at: NaN}];
+  assert.equal(daysAway([], at), 0);
+  assert.equal(daysAway(plays, at + 14 * day), 0);
+  assert.equal(daysAway(plays, at + 14 * day + 1), 14);
+  assert.equal(daysAway(plays, at + 30 * day), 30);
+  assert.equal(daysAway(plays, at + 30 * day, at + 29 * day), 0);
+});
+
+test('calibration inverts the personal P1 curve with the tosu prior and bounds single outliers', () => {
+  const base = fitProfile([{rating, at, acc: .945}], params, {history: true});
+  const chart = structuredClone(rating);
+  const target = {...base, level: base.level - .12 / params.pub_scale_a};
+  const acc = predictAccuracy(target, chart, {params}).acc * 100;
+  const one = recalibrate(base, [{...chart, acc}], params);
+  near(level(one) - level(base), -.12 / 1.30);
+  assert.deepEqual(restoreProfile(one), base);
+  assert.deepEqual(chart, rating);
+  const sample = {star_pub: level(base), acc: 0};
+  near(recalibrate(base, [sample], params).calibration.delta, -.60);
+  for (const delta of [-1.5, 0, 1.5]) near(level(offsetProfile(one, delta, params)), level(base) + delta);
+  for (const delta of [-1.51, 1.51, NaN]) assert.throws(() => offsetProfile(base, delta, params));
+  for (const bad of [[], Array(4).fill(sample), [{...sample, acc: 101}], [{...sample, star_pub: -1}], [{}]]) {
+    assert.throws(() => recalibrate(base, bad, params));
+  }
+  assert.throws(() => recalibrate(null, [sample], params));
+});
+
+async function exerciseCalibration(store, base) {
+  const plays = await store.listPlays();
+  assert.ok(daysAway(plays) >= 14);
+  const sample = {star_pub: level(base) - .12, acc: 96};
+  let profile = base;
+  // At 96% the required change is exactly -0.12 public stars. All residuals
+  // are in the quadratic part of Huber, so this has a closed-form solution.
+  for (const n of [1, 2, 3]) {
+    profile = await saveCalibration({store, profile, params}, Array(n).fill(sample));
+    near(level(profile) - level(base), -.12 * n / (n + .30));
+    assert.deepEqual(restoreProfile(profile), base);
+    assert.equal(daysAway(plays, Date.now(), profile.calibration.calibratedAt), 0);
+  }
+  const shifted = await saveCalibration({store, profile, params}, -.35);
+  near(level(shifted), level(base) - .35);
+  assert.deepEqual(restoreProfile(shifted), base);
+  assert.deepEqual(await store.listPlays(), plays);
+  await checkExport(store, shifted);
+  return shifted;
+}
+
+test('both views see the same theta, stale edits fail, restore and re-fit preserve the original plays', async t => {
+  const store = await openStore(t), main = await openStore(t);
+  const {profile, plays} = await addManualPlays([{rating, at, acc: 93, title: 'private'}], {store, params});
+  const events = [];
+  main.subscribe(e => events.push(e.type));
+  const shifted = await exerciseCalibration(store, profile);
+  assert.deepEqual(events, Array(4).fill('save'));
+  assert.deepEqual(await main.getProfile(), shifted);
+  await assert.rejects(saveCalibration({store, params, profile}, 1));
+  assert.deepEqual((await refreshHistory({store, params})).profile, shifted);
+  await saveCalibration({store, params, profile: shifted}, null);
+  assert.deepEqual(await main.getProfile(), profile);
+  assert.deepEqual(await main.listPlays(), plays);
+  await checkExport(main, profile);
+  await saveCalibration({store, params, profile}, .2);
+  const updated = await addManualPlays([{rating, at: at + day, acc: 99}], {store: main, params});
+  assert.equal(updated.profile.count, 2);
+  assert.equal(updated.profile.calibration, undefined);
+  assert.deepEqual((await store.listPlays())[0], plays[0]);
+});
+
+// Set V5_REFERENCE_ROOT to the osu-diff checkout for the official SDK files.
+// The production catalog and chart worker run locally. No SDK, server or
+// temporary copy of the original database is needed.
+const root = process.env.V5_REFERENCE_ROOT;
+if (root) {
+  const fixtures = join(root, 'data/lazer-realm-wasm-r1/fixtures');
+  const file = async (path, name) => new File([await readFile(path)], name);
+  const fixture = (key, name = 'client.realm') => file(join(fixtures, key + '.realm'), name);
+  const asset = async url => new Response(await readFile(new URL(url)));
+  const catalog = createV5Catalog({fetchImpl: asset});
+  async function context(t, player) {
+    const store = await openStore(t), rates = [];
+    let runtime;
+    const worker = {terminate() {}, postMessage(message) {
+      if (message.op === 'infer') rates.push(message.rate);
+      void handle(message);
+    }};
+    const handle = createWorkerHandler({
+      postMessage: data => worker.onmessage({data}), catalogFactory: () => catalog,
+      runtimeFactory: async () => runtime = await createV5Runtime({fetch: asset}),
+    });
+    const client = new V5WorkerClient({worker});
+    t.after(() => { client.close(); runtime?.dispose(); });
+    return {store, params, client, rates, choosePlayer: () => player};
+  }
+
+  test('SDK Realm 22–24 → native 4K catalog fit → calibration → anonymous export → undo', async t => {
+    const {readHistory} = await import('../docs/tizhi/js/v5-import-reader.js');
+    const ctx = await context(t, 'V5 fixture');
+    const gold = JSON.parse(await readFile(join(fixtures, 'standard.expected.json')));
+    const eligible = gold.maniaScores.filter(s => s.keys === 4 && s.passed && !s.deleted);
+    const rows = await Promise.all(eligible.filter(s => s.playerName === 'V5 fixture').map(async s => ({
+      md5: s.beatmapMd5, rate: s.rate, at: s.dateUtcMs, acc: s.accuracyV1,
+      rating: await catalog.lookup(s.beatmapMd5, s.rate),
+    })));
+    const base = fitProfile(rows, params, {history: true});
+    near(level(base), 3.351164169483115);
+    assert.deepEqual(base.u.map(x => x.toFixed(3)), ['0.002', '0.002', '0.055', '0.020']);
+    const db = await fixture('standard', 'standard.realm');
+    for (const input of [db, await fixture('standard22'), await fixture('standard23', 'client_53.realm')]) {
+      const {scores} = await readHistory([input]);
+      const ordered = [...scores].sort((a, b) => a.at - b.at);
+      assert.deepEqual(ordered.map(s => [s.player, s.md5, s.rate, s.at]),
+        eligible.map(s => [s.playerName, s.beatmapMd5, s.rate, s.dateUtcMs]));
+      ordered.forEach((s, i) => near(s.acc, 100 * eligible[i].accuracyV1));
+      const result = await importHistory([input], ctx);
+      assert.equal(result.player, 'V5 fixture');
+      assert.equal(result.matched, 3);
+      assert.ok(result.plays.every(p => p.sourceKind === 'lazer-counts'));
+      assert.deepEqual(result.profile, base);
+    }
+    assert.deepEqual(ctx.rates, []);
+    const plays = await ctx.store.listPlays();
+    const ratings = await ctx.store.getRatings(plays);
+    assert.ok(ratings.every(r => Number.isFinite(r.star_pub) && Number.isFinite(r.z_dan_pub)));
+    const shifted = await exerciseCalibration(ctx.store, base);
+    assert.deepEqual(await ctx.store.getRatings(plays), ratings);
+    assert.deepEqual((await importHistory([db], ctx)).profile, shifted);
+    await saveCalibration({store: ctx.store, params, profile: shifted}, null);
+    assert.deepEqual(await ctx.store.getProfile(), base);
+    assert.deepEqual(await ctx.store.listPlays(), plays);
+    await checkExport(ctx.store, base);
+  });
+
+  test('encrypted, truncated and changing SDK files fail before writing any score or profile', async t => {
+    const ctx = await context(t, 'V5 fixture');
+    const db = await fixture('standard');
+    await assert.rejects(importHistory([await fixture('encrypted')], ctx), /已加密|T-DB/);
+    await assert.rejects(importHistory([new File([db.slice(0, 64)], 'client.realm')], ctx), /损坏|截断/);
+    const slice = db.slice.bind(db);
+    let headers = 0;
+    db.slice = (start, end) => start === 0 && end === 24 && ++headers === 2
+      ? new Blob([new Uint8Array(24)]) : slice(start, end);
+    await assert.rejects(importHistory([db], ctx), /变化/);
+    assert.equal(await ctx.store.getPlayer(), null);
+    assert.equal(await ctx.store.getProfile(), null);
+    assert.deepEqual(await ctx.store.listPlays(), []);
+  });
+
+  // W19's optional --browser run leaves a linked SDK snapshot and two
+  // extensionless files. Read only a complete fixture with the known hashes.
+  const cache = join(root, 'data/cache/lazer-realm-wasm-r1/v5');
+  const names = ['client_53.realm', 'e31470b64bc682a60675a79afad2aac9b69d27edf3fe1010eecca48a7dc9cc6b',
+    '070e1f5909b818d8427a7cc71fb8a90bb26bb7d477c3a3476b8ce91257671727'];
+  const linked = existsSync(cache) && (await readdir(cache)).find(dir =>
+    dir.startsWith('run-') && names.every(name => existsSync(join(cache, dir, name))));
+  if (linked) test('SHA-256 linked files upgrade 0.85× counts to ScoreV1 without opening unrelated assets', async t => {
+    const {readHistory} = await import('../docs/tizhi/js/v5-import-reader.js');
+    const ctx = await context(t, 'Replay fixture');
+    const [db, map, replay] = await Promise.all(names.map(name => file(join(cache, linked, name), name)));
+    const noise = new File(['unrelated'], '0'.repeat(64));
+    let reads = 0;
+    noise.slice = noise.arrayBuffer = () => { reads++; throw Error('unrelated'); };
+    const bad = await readHistory([db, noise, new File(['mismatch'], replay.name)]);
+    assert.match(bad.warnings.join(' '), /未通过校验/);
+    assert.ok(bad.scores.every(s => !s.replayFile));
+    const before = await importHistory([db], ctx);
+    assert.equal(before.pending, 1);
+    near(before.plays[0].acc, 200 / 3);
+    const after = await importHistory([db, noise, map, replay], ctx);
+    assert.equal(reads, 0);
+    assert.equal(after.matched, 1);
+    assert.equal(after.plays[0].sourceKind, 'lazer-rejudge');
+    near(after.plays[0].acc, 800 / 9);
+    assert.deepEqual(ctx.rates, [.85]);
+    assert.doesNotMatch(JSON.stringify(await ctx.store.listPlays()), /replayFile|frames|Replay fixture/);
+  });
+
+  // Optional, no dependency in the site or package.json. Set V5_PLAYWRIGHT_MODULE
+  // to "playwright" or the absolute Playwright package directory, with Chrome installed.
+  if (process.env.V5_PLAYWRIGHT_MODULE) test('Chrome: real file drop, journal, cross-tab calibration and export', async t => {
+    const {chromium} = createRequire(import.meta.url)(process.env.V5_PLAYWRIGHT_MODULE);
+    const {createServer} = await import('node:http');
+    const {once} = await import('node:events');
+    const docs = fileURLToPath(new URL('../docs/', import.meta.url));
+    const types = {'.js':'text/javascript', '.mjs':'text/javascript', '.html':'text/html; charset=utf-8',
+      '.css':'text/css', '.json':'application/json', '.wasm':'application/wasm'};
+    const requests = [], errors = [];
+    const server = createServer(async (req, res) => {
+      try {
+        const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+        const target = resolve(docs, '.' + path, path.endsWith('/') ? 'index.html' : '');
+        if (req.method !== 'GET' || !target.startsWith(resolve(docs) + sep)) throw Error(path);
+        const data = await readFile(target);
+        requests.push({path, bytes:data.length});
+        res.writeHead(200, {'Content-Type':types[extname(target)] || 'application/octet-stream',
+          'Content-Length':data.length, 'Cache-Control':'no-store'}).end(data);
+      } catch (err) { errors.push(err.message); res.writeHead(404).end(); }
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    let browser;
+    t.after(async () => {
+      try { await browser?.close(); }
+      finally {
+        server.closeAllConnections();
+        await new Promise(done => server.close(done));
+      }
+    });
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    browser = await chromium.launch({channel:'chrome', headless:true});
+    const ctx = await browser.newContext({colorScheme:'dark', locale:'zh-CN', viewport:{width:1440,height:1080}});
+    ctx.setDefaultTimeout(15000);
+    ctx.on('page', p => p.on('pageerror', e => errors.push(e.message)));
+    await ctx.route(/^https?:/, route => {
+      if (route.request().url().startsWith(origin + '/')) return route.continue();
+      errors.push('Unexpected external request');
+      return route.abort();
+    });
+    const page = await ctx.newPage();
+    await page.goto(origin + '/tizhi/', {waitUntil:'networkidle'});
+    const bytes = requests.reduce((sum, r) => sum + r.bytes, 0);
+    t.diagnostic(`Chrome ${browser.version()} · ${requests.length} cold requests · ${bytes} bytes`);
+    assert.ok(bytes <= 202764, 'W17 empty journal response body budget');
+    assert.ok(!requests.some(r => /realm-|v5-calibration|v5-import|lookup\.bin|\.wasm$/.test(r.path)));
+    assert.match(await page.getAttribute('#local-files', 'accept'), /\.realm\b/);
+
+    // CDP supplies native filesystem entries, including Chrome's directory reader.
+    const cdp = await ctx.newCDPSession(page);
+    async function drop(path, player) {
+      const {x, y} = await page.locator('.ingest').boundingBox();
+      for (const type of ['dragEnter', 'dragOver', 'drop']) {
+        await cdp.send('Input.dispatchDragEvent', {type, x:x+20, y:y+20,
+          data:{items:[], files:[resolve(path)], dragOperationsMask:1}});
+      }
+      if (player) await page.locator('#players button').filter({hasText:player}).click();
+    }
+    const text = selector => page.innerText(selector);
+    const axes = () => page.locator('#affinity-bars b').allTextContents();
+    await drop(join(fixtures, 'standard.realm'), 'V5 fixture');
+    await page.locator('#calibration.away').waitFor();
+    assert.deepEqual(requests.filter(r => r.path.includes('/realm-')).map(r => r.bytes), [6320, 35284]);
+    assert.match(await text('#summary'), /已匹配 3 局/);
+    assert.equal(await text('#level'), '3.35');
+    const originalAxes = await axes();
+    assert.deepEqual(originalAxes, ['+0.002', '+0.002', '+0.055', '+0.020']);
+
+    const main = await ctx.newPage();
+    await main.goto(origin + '/', {waitUntil:'networkidle'});
+    await main.waitForFunction(() => document.querySelector('#prediction').textContent.includes('%'));
+    const publicValues = () => main.locator('#star, #dan').allTextContents();
+    const originalPublic = await publicValues(), prediction = await main.innerText('#prediction');
+    const exported = async () => {
+      const [download] = await Promise.all([page.waitForEvent('download'), page.click('#tosu')]);
+      assert.equal(download.suggestedFilename(), 'profile.json');
+      return JSON.parse(await readFile(await download.path()));
+    };
+    const original = await exported();
+    await page.bringToFront();
+    await page.click('#cal-toggle');
+    for (const [i, star, acc] of [[1,'3.10','95.70'], [2,'3.25','94.50'], [3,'3.40','92.10']]) {
+      await page.fill('#cal-star-' + i, star);
+      assert.ok(await page.isDisabled('#cal-apply'));
+      await page.fill('#cal-acc-' + i, acc);
+      assert.ok(await page.isEnabled('#cal-apply'));
+    }
+    assert.equal(await text('#cal-delta'), '-0.52★');
+    const png = fileURLToPath(new URL('./out/v5-ui-preview/web/tizhi-realm-dark.png', import.meta.url));
+    await mkdir(dirname(png), {recursive:true});
+    await page.locator('#cal-title').click();
+    await page.screenshot({path:png, fullPage:true, animations:'disabled'});
+    await page.click('#cal-apply');
+    await page.locator('#cal-reset').waitFor();
+    await main.waitForFunction(old => document.querySelector('#prediction').textContent !== old, prediction);
+    assert.deepEqual(await publicValues(), originalPublic);
+    await page.reload({waitUntil:'networkidle'});
+    assert.equal(await text('#level'), '2.83');
+    assert.deepEqual(await axes(), originalAxes);
+    assert.ok(!await page.isVisible('#calibration.away'));
+    await page.click('#cal-toggle');
+    await page.click('#cal-slider');
+    await page.locator('#cal-offset').fill('-0.35');
+    await page.click('#cal-apply');
+    await page.waitForFunction(() => document.querySelector('#level').textContent === '3.00');
+    const adjusted = await exported();
+    near(adjusted.player.theta, original.player.theta - .35 / params.pub_scale_a);
+    assert.deepEqual(adjusted, {...original, player:{...original.player, theta:adjusted.player.theta}});
+    assert.deepEqual(await publicValues(), originalPublic);
+    await page.click('#cal-reset');
+    await page.locator('#calibration.away').waitFor();
+    await main.waitForFunction(old => document.querySelector('#prediction').textContent === old, prediction);
+    assert.equal(await text('#level'), '3.35');
+    assert.deepEqual(await exported(), original);
+    await drop(join(fixtures, 'encrypted.realm'));
+    await page.locator('#status.warn').waitFor();
+    assert.match(await text('#status'), /加密.*退出游戏.*\.osr/);
+    assert.deepEqual(await exported(), original);
+    if (linked) {
+      // Clear only the isolated browser context created by this test.
+      await page.click('[data-profile]');
+      await page.click('#clear');
+      await page.click('#erase');
+      await page.locator('#starter').waitFor();
+      await drop(join(cache, linked), 'Replay fixture');
+      await page.locator('#rows b').waitFor();
+      assert.match(await text('#sources'), /lazer 重判 1 局/);
+      assert.equal(await text('#rows b'), '88.89%');
+    }
+    assert.deepEqual(errors, []);
+  });
+}

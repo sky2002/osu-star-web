@@ -1,0 +1,130 @@
+--- a/analysis/ssm-cpu-simd-r1/cpp/chart.hpp
++++ b/analysis/ssm-cpu-simd-r1/cpp/chart.hpp
+@@ -15,6 +15,7 @@
+     struct Note {
+         double start, end;
+         int lane, serial, pair;
++        bool has_separator;
+     };
+     struct Action {
+         Tick at;
+@@ -81,9 +82,16 @@
+         throw std::runtime_error("invalid osu numeric field");
+     }
+ 
+-    void read(View input, Chart& c, double rate = 1.0) {
+-        if (!std::isfinite(rate) || rate < 0.25 || rate > 4.0)
+-            throw std::runtime_error("invalid playback rate");
++public:
++    // Retain unscaled timestamps and the raw LN separator bit. The two clocks
++    // below still round independently, exactly as in v5-release-r1.
++    struct Prepared {
++        vector<Note> notes;
++        double first, od;
++    };
++    static Prepared prepare(View input) {
++        Prepared c;
++        auto& notes = c.notes;
+         if (input.starts_with("\xef\xbb\xbf")) input.remove_prefix(3);
+ 
+         enum class Section { other, fields, objects };
+@@ -91,8 +99,6 @@
+         bool mania = false;
+         double cs = 0., first = std::numeric_limits<double>::infinity();
+         c.od = std::numeric_limits<double>::quiet_NaN();
+-        notes.clear();
+-        presses.clear();
+         // A pair of single-character searches lets char_traits use memchr.
+         // Cache each cursor separately to support mixed CR, LF and CRLF.
+         size_t pos=0, lf=input.find('\n'), cr=input.find('\r');
+@@ -128,31 +134,51 @@
+                     throw std::runtime_error("unsupported hit object");
+                 const bool hold = (kind & 128) != 0;
+                 double end = start;
+-                const double p = (rate == 1.0) ? std::floor(start + 0.5) : std::floor(start / rate + 0.5);
+-                double b = p;
++                bool has_separator = false;
+                 if (hold) {
+                     field(line, ','); // hitsound
+                     auto extra = field(line, ',');
+-                    const bool has_separator = extra.find(':') != View::npos;
++                    has_separator = extra.find(':') != View::npos;
+                     end = number<double>(field(extra, ':'));
+                     if (end < start) throw std::runtime_error("negative hold length");
+-                    if (has_separator) {
+-                        const double b_raw = (rate == 1.0) ? std::floor(end + 0.5) : std::floor(end / rate + 0.5);
+-                        b = std::max(p, b_raw);
+-                    }
+                 }
+                 const int lane = std::min(3, int(x / 128.));
+                 if (notes.size() >= std::numeric_limits<int>::max()/128)
+                     throw std::runtime_error("too many notes");
+                 const int serial = int(notes.size());
+-                notes.push_back({start, end, lane, serial, hold ? 0 : -1});
+-                presses.push_back({p, b, serial});
++                notes.push_back({start, end, lane, serial, hold ? 0 : -1, has_separator});
+                 first = std::min(first, start);
+             }
+         }
+         if (!mania || cs != 4. || !std::isfinite(c.od) || notes.empty())
+             throw std::runtime_error("expected a nonempty osu!mania 4K chart with OD");
+ 
++        if (!(c.od >= 0. && c.od <= 10.)) throw std::runtime_error("invalid stable OD");
++        c.first = first;
++        return c;
++    }
++private:
++    void read(View input, Chart& c, double rate) {
++        read(prepare(input), c, rate);
++    }
++    void read(const Prepared& raw, Chart& c, double rate) {
++        if (!std::isfinite(rate) || rate < 0.25 || rate > 4.0)
++            throw std::runtime_error("invalid playback rate");
++        c.od = raw.od;
++        const double first = raw.first;
++        notes = raw.notes;
++        presses.clear();
++        presses.reserve(notes.size());
++        for (const auto& note : notes) {
++            const double start = note.start, end = note.end;
++            const double p = (rate == 1.0) ? std::floor(start + 0.5) : std::floor(start / rate + 0.5);
++            double b = p;
++            if (note.has_separator) {
++                const double b_raw = (rate == 1.0) ? std::floor(end + 0.5) : std::floor(end / rate + 0.5);
++                b = std::max(p, b_raw);
++            }
++            presses.push_back({p, b, note.serial});
++        }
+         auto by_press = [](const Press& a, const Press& b) {
+             return std::tie(a.p, a.serial) < std::tie(b.p, b.serial);
+         };
+@@ -424,7 +450,8 @@
+         vector<double>{}.swap(top);
+     }
+     void run(const string& path, Chart& c, Profile& prof, double rate = 1.0); // files.hpp
+-    void run_text(std::string_view osu_text, Chart& c, Profile& prof, double rate = 1.0) {
++    template<class Input>
++    void run_text(const Input& osu_text, Chart& c, Profile& prof, double rate = 1.0) {
+         {
+             Timer timer(prof.parse);
+             read(osu_text, c, rate);
+--- a/analysis/ssm-cpu-simd-r1/cpp/engine.hpp
++++ b/analysis/ssm-cpu-simd-r1/cpp/engine.hpp
+@@ -67,13 +67,15 @@
+         vector<double>{}.swap(chart.b);
+     }
+ 
+-    Result infer_text(std::string_view osu_text,Profile& prof,double rate=1.0){
++    template<class Input>
++    Result infer_text(const Input& osu_text,Profile& prof,double rate=1.0){
+         parser.run_text(osu_text,chart,prof,rate);
+         return forward(prof);
+     }
+ 
+     // Query/short-buffer path parses the chart but does not run the SSM.
+-    bool infer_detail(std::string_view text, Profile& prof, double rate, Result& result,
++    template<class Input>
++    bool infer_detail(const Input& text, Profile& prof, double rate, Result& result,
+                       double* rows, int capacity, int& count, int& hardest) {
+         hardest = -1;
+         try {

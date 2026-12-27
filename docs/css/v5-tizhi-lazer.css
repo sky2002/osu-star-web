@@ -1,0 +1,65 @@
+/* Journal additions inherit the V5 light and dark palette. */
+.ingest .formats { display: flex; flex-wrap: wrap; gap: 0 18px; margin-bottom: 2px; }
+.formats strong { color: var(--ink); margin-right: 4px; }
+.journal .ingest, #calibration { margin-bottom: var(--gap); }
+
+#sources { gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+#sources .lazer-rejudge { color: var(--accent); background: var(--soft); }
+#sources .lazer-counts { color: var(--violet); background: color-mix(in srgb, var(--violet) 10%, var(--surface)); }
+#affinity-bars .impact { grid-template-columns: 2.1em 5em minmax(0,1fr) 4em; }
+#affinity-bars small { font-size: 11px; }
+
+#calibration { padding-block: 14px; }
+#calibration.away { border-color: color-mix(in srgb, var(--accent) 32%, var(--line)); }
+#calibration h2 { font-size: 16px; }
+#cal-hint { margin-top: 3px; }
+#cal-reset { margin-right: 9px; }
+#cal-form {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
+  gap: 22px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  margin-top: 14px;
+}
+#cal-samples p, #cal-offset-box, #cal-error { margin-top: 10px; }
+.cal-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 12px; }
+.cal-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 8px; font-size: 13px; }
+.cal-pair > span { grid-column: 1/-1; font-weight: 600; }
+.cal-pair label { position: relative; }
+.cal-pair input { width: 100%; height: 40px; padding-inline: 10px 25px; font-size: 14px; }
+.cal-pair label span:last-child { position: absolute; top: 10px; right: 9px; color: var(--muted); pointer-events: none; }
+.cal-preview {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  padding: 16px;
+  background: var(--soft);
+  border-radius: 12px;
+}
+.cal-preview p { grid-column: 1/-1; }
+#cal-level { color: var(--accent); font: 700 27px/1.4 var(--number); }
+#cal-delta { color: var(--ink); }
+#cal-offset { display: block; width: 100%; margin: 4px 0; padding: 0; }
+#cal-shift { color: var(--accent); font-size: 16px; }
+@media (max-width: 1060px) {
+  #cal-form { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .cal-preview { grid-template-columns: auto 1fr auto; gap: 18px; }
+  .cal-preview p { grid-area: 1 / 2; }
+}
+@media (max-width: 720px) {
+  .formats span { width: 100%; }
+  #calibration > .heading { gap: 12px; }
+  #calibration > .heading > .row { margin-left: auto; }
+  .cal-fields { grid-template-columns: 1fr; gap: 10px; }
+  .cal-pair { grid-template-columns: auto repeat(2, minmax(0, 1fr)); align-items: center; }
+  .cal-pair > span { grid-column: auto; }
+  .cal-pair input { font-size: 16px; }
+  .cal-preview { grid-template-columns: 1fr auto; gap: 10px; padding: 12px; }
+  .cal-preview p { grid-area: 2 / 1 / auto / -1; }
+}
+@media (max-width: 375px) {
+  .cal-preview { grid-template-columns: 1fr; }
+  #cal-form .pills button { font-size: 12px; padding-inline: 3px; }
+}

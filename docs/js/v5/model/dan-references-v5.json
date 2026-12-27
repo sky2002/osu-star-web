@@ -1,0 +1,573 @@
+{
+  "version": "v5-catalog-r1",
+  "modelVersion": "v5 段位锚谱研究候选",
+  "experimental": true,
+  "rate": 1,
+  "odSource": "file",
+  "source": {
+    "version": "v5-catalog-r1",
+    "anchor_list_frozen": "2026-11-23",
+    "sha256": "24bdbb81f6ecd99598f4bf4abf3ead2ee03b02552e003e93e2784ecb31767fe6",
+    "model": "s17",
+    "weights_sha256": "da70da5a76bb01d3ec0caa6c230723e55676fc82a4dd4348d6ba640fa9537591"
+  },
+  "audit": {
+    "scored": 95,
+    "expected": 95,
+    "gap": 0.05
+  },
+  "groups": [
+    {
+      "id": "reform",
+      "label": "REFORM 整段",
+      "entries": [
+        {
+          "id": "reform-intro-1st",
+          "label": "REFORM INTRO-1st",
+          "z_dan_pub": 0.9520117031466296
+        },
+        {
+          "id": "reform-intro-2nd",
+          "label": "REFORM INTRO-2nd",
+          "z_dan_pub": 1.3301234334009735
+        },
+        {
+          "id": "reform-intro-3rd",
+          "label": "REFORM INTRO-3rd",
+          "z_dan_pub": 2.1546163988275078
+        },
+        {
+          "id": "reform-1st",
+          "label": "REFORM 1st",
+          "z_dan_pub": 2.5162682304709594
+        },
+        {
+          "id": "reform-2nd",
+          "label": "REFORM 2nd",
+          "z_dan_pub": 2.9068562800318216
+        },
+        {
+          "id": "reform-3rd",
+          "label": "REFORM 3rd",
+          "z_dan_pub": 2.9069580125085763
+        },
+        {
+          "id": "reform-4th",
+          "label": "REFORM 4th",
+          "z_dan_pub": 3.6739831581744626
+        },
+        {
+          "id": "reform-5th",
+          "label": "REFORM 5th",
+          "z_dan_pub": 4.041658110952947
+        },
+        {
+          "id": "reform-6th",
+          "label": "REFORM 6th",
+          "z_dan_pub": 4.416404926152097
+        },
+        {
+          "id": "reform-7th",
+          "label": "REFORM 7th",
+          "z_dan_pub": 4.775056988838162
+        },
+        {
+          "id": "reform-8th",
+          "label": "REFORM 8th",
+          "z_dan_pub": 5.168479723741292
+        },
+        {
+          "id": "reform-9th",
+          "label": "REFORM 9th",
+          "z_dan_pub": 5.496899402871911
+        },
+        {
+          "id": "reform-10th",
+          "label": "REFORM 10th",
+          "z_dan_pub": 5.771013794089238
+        },
+        {
+          "id": "reform-alpha",
+          "label": "REFORM Alpha",
+          "z_dan_pub": 6.149597441343831
+        },
+        {
+          "id": "reform-beta",
+          "label": "REFORM Beta",
+          "z_dan_pub": 6.416330048673516
+        },
+        {
+          "id": "reform-gamma",
+          "label": "REFORM Gamma",
+          "z_dan_pub": 6.957791277661351
+        },
+        {
+          "id": "reform-delta",
+          "label": "REFORM Delta",
+          "z_dan_pub": 7.952097781661222
+        },
+        {
+          "id": "reform-epsilon",
+          "label": "REFORM Epsilon",
+          "z_dan_pub": 9.391536847434468
+        },
+        {
+          "id": "reform-zeta",
+          "label": "REFORM Zeta",
+          "z_dan_pub": 10.28979655024043
+        },
+        {
+          "id": "reform-eta",
+          "label": "REFORM Eta",
+          "z_dan_pub": 11.277907358491607
+        }
+      ]
+    },
+    {
+      "id": "ln",
+      "label": "LN Dan Courses v2",
+      "entries": [
+        {
+          "id": "ln-1",
+          "label": "LN 1st Dan",
+          "z_dan_pub": 2.5439073127019776
+        },
+        {
+          "id": "ln-3",
+          "label": "LN 3rd Dan",
+          "z_dan_pub": 3.641444175552051
+        },
+        {
+          "id": "ln-2",
+          "label": "LN 2nd Dan",
+          "z_dan_pub": 3.4590832370268436
+        },
+        {
+          "id": "ln-5",
+          "label": "LN 5th Dan",
+          "z_dan_pub": 3.97651158590655
+        },
+        {
+          "id": "ln-4",
+          "label": "LN 4th Dan",
+          "z_dan_pub": 4.013400030478006
+        },
+        {
+          "id": "ln-6",
+          "label": "LN 6th Dan",
+          "z_dan_pub": 4.114285219183872
+        },
+        {
+          "id": "ln-7",
+          "label": "LN 7th Dan",
+          "z_dan_pub": 4.6307683957827805
+        },
+        {
+          "id": "ln-8",
+          "label": "LN 8th Dan",
+          "z_dan_pub": 4.9835924494411525
+        },
+        {
+          "id": "ln-9",
+          "label": "LN 9th Dan",
+          "z_dan_pub": 5.385942863341789
+        },
+        {
+          "id": "ln-10",
+          "label": "LN 10th Dan",
+          "z_dan_pub": 5.783872550481692
+        },
+        {
+          "id": "ln-11",
+          "label": "LN 11th Dan - Yoake",
+          "z_dan_pub": 6.168583658256721
+        },
+        {
+          "id": "ln-12",
+          "label": "LN 12th Dan - Yuugure",
+          "z_dan_pub": 6.534460114497541
+        },
+        {
+          "id": "ln-13",
+          "label": "LN 13th Dan - Yoru",
+          "z_dan_pub": 7.148282835399636
+        },
+        {
+          "id": "ln-14",
+          "label": "LN 14th Dan - Yami",
+          "z_dan_pub": 7.88752587240858
+        },
+        {
+          "id": "ln-15",
+          "label": "LN 15th Dan - Yume",
+          "z_dan_pub": 8.750636863179736
+        }
+      ]
+    }
+  ],
+  "reformSingles": {
+    "label": "REFORM 官方单曲",
+    "entries": [
+      {
+        "id": "single-1st-tech",
+        "label": "REFORM TechMap Pack [Want U 2 ~ 1st ~ (Marathon)]",
+        "dan": "1st",
+        "z_dan_pub": 2.407667579780645
+      },
+      {
+        "id": "single-1st-stamina",
+        "label": "REFORM StaminaMap Pack [Tommorow Perfume ~ 1st ~ (Marathon)]",
+        "dan": "1st",
+        "z_dan_pub": 2.7780615281401984
+      },
+      {
+        "id": "single-1st-speed",
+        "label": "REFORM SpeedMap Pack [Shelter ~ 1st ~ (Marathon)]",
+        "dan": "1st",
+        "z_dan_pub": 2.460441236872574
+      },
+      {
+        "id": "single-1st-jack",
+        "label": "REFORM JackMap Pack [Miracle Chance ~ 1st ~ (Marathon)]",
+        "dan": "1st",
+        "z_dan_pub": 2.1577232784006917
+      },
+      {
+        "id": "single-2nd-tech",
+        "label": "REFORM TechMap Pack [Vermillion ~ 2nd ~ (Marathon)]",
+        "dan": "2nd",
+        "z_dan_pub": 2.8308811782167247
+      },
+      {
+        "id": "single-2nd-stamina",
+        "label": "REFORM StaminaMap Pack [Eternal Drain ~ 2nd ~ (Marathon)]",
+        "dan": "2nd",
+        "z_dan_pub": 3.0089298430809457
+      },
+      {
+        "id": "single-2nd-speed",
+        "label": "REFORM SpeedMap Pack [Snow Storm ~ 2nd ~ (Marathon)]",
+        "dan": "2nd",
+        "z_dan_pub": 2.7267860535268853
+      },
+      {
+        "id": "single-2nd-jack",
+        "label": "REFORM JackMap Pack [Flashes ~ 2nd ~ (Marathon)]",
+        "dan": "2nd",
+        "z_dan_pub": 2.9377490561964525
+      },
+      {
+        "id": "single-3rd-tech",
+        "label": "REFORM TechMap Pack [Kirlian Shores ~ 3rd ~ (Marathon)]",
+        "dan": "3rd",
+        "z_dan_pub": 2.599961596491756
+      },
+      {
+        "id": "single-3rd-stamina",
+        "label": "REFORM StaminaMap Pack [True Blue ~ 3rd ~ (Marathon)]",
+        "dan": "3rd",
+        "z_dan_pub": 3.0794212749520846
+      },
+      {
+        "id": "single-3rd-speed",
+        "label": "REFORM SpeedMap Pack [Entelechia ~ 3rd ~ (Marathon)]",
+        "dan": "3rd",
+        "z_dan_pub": 2.897313194364685
+      },
+      {
+        "id": "single-3rd-jack",
+        "label": "REFORM JackMap Pack [Dimension Tripper!!!! ~ 3rd ~ (Marathon)]",
+        "dan": "3rd",
+        "z_dan_pub": 2.9005017362334518
+      },
+      {
+        "id": "single-4th-tech",
+        "label": "REFORM TechMap Pack [Ephemera ~ 4th ~ (Marathon)]",
+        "dan": "4th",
+        "z_dan_pub": 3.701891626526781
+      },
+      {
+        "id": "single-4th-tech-2",
+        "label": "REFORM SpeedMap Pack [Shannon's Theorem ~ 4th ~ (Marathon)]",
+        "dan": "4th",
+        "z_dan_pub": 3.6043563119707924
+      },
+      {
+        "id": "single-4th-jack",
+        "label": "REFORM JackMap Pack [CrossOver ~ 4th ~ (Marathon)]",
+        "dan": "4th",
+        "z_dan_pub": 3.256356900451464
+      },
+      {
+        "id": "single-5th-tech",
+        "label": "REFORM TechMap Pack [Brainfog ~ 5th ~ (Marathon)]",
+        "dan": "5th",
+        "z_dan_pub": 3.9784504968796277
+      },
+      {
+        "id": "single-5th-stamina",
+        "label": "REFORM StaminaMap Pack [Elektric U-Phoria ~ 5th ~ (Marathon)]",
+        "dan": "5th",
+        "z_dan_pub": 4.266509558910992
+      },
+      {
+        "id": "single-5th-speed",
+        "label": "REFORM SpeedMap Pack [Palette GAMMA ~ 5th ~ (Marathon)]",
+        "dan": "5th",
+        "z_dan_pub": 4.257899425529319
+      },
+      {
+        "id": "single-5th-speed-2",
+        "label": "REFORM SpeedMap Pack [TDPDG ~ 5th ~ (Marathon)]",
+        "dan": "5th",
+        "z_dan_pub": 4.041720838894659
+      },
+      {
+        "id": "single-5th-jack",
+        "label": "REFORM JackMap Pack [Energy Flower 3007 ~ 5th ~ (Marathon)]",
+        "dan": "5th",
+        "z_dan_pub": 3.822202919491578
+      },
+      {
+        "id": "single-6th-tech",
+        "label": "REFORM TechMap Pack [The Bird's Midair Heatstroke ~ 6th ~ (Marathon)]",
+        "dan": "6th",
+        "z_dan_pub": 4.085738233145278
+      },
+      {
+        "id": "single-6th-speed",
+        "label": "REFORM SpeedMap Pack [Luv Lab 22ate! ~ 6th ~ (Marathon)]",
+        "dan": "6th",
+        "z_dan_pub": 4.820360594833358
+      },
+      {
+        "id": "single-6th-speed-2",
+        "label": "REFORM SpeedMap Pack [SOS ~ 6th ~ (Marathon)]",
+        "dan": "6th",
+        "z_dan_pub": 4.2698149308817435
+      },
+      {
+        "id": "single-6th-jack",
+        "label": "REFORM JackMap Pack [Sweet Cherry X ~ 6th ~ (Marathon)]",
+        "dan": "6th",
+        "z_dan_pub": 4.319258967631625
+      },
+      {
+        "id": "single-7th-tech",
+        "label": "REFORM TechMap Pack [WAVE ~ 7th ~ (Marathon)]",
+        "dan": "7th",
+        "z_dan_pub": 4.757354856145395
+      },
+      {
+        "id": "single-7th-stamina",
+        "label": "REFORM StaminaMap Pack [Hymn ~ 7th ~ (Marathon)]",
+        "dan": "7th",
+        "z_dan_pub": 4.844682559671208
+      },
+      {
+        "id": "single-7th-jack",
+        "label": "REFORM JackMap Pack [Last Chance ~ 7th ~ (Marathon)]",
+        "dan": "7th",
+        "z_dan_pub": 4.575502725716081
+      },
+      {
+        "id": "single-8th-tech",
+        "label": "REFORM TechMap Pack [RATO ~ 8th ~ (Marathon)]",
+        "dan": "8th",
+        "z_dan_pub": 5.16417297675152
+      },
+      {
+        "id": "single-8th-stamina",
+        "label": "REFORM StaminaMap Pack [Anguish ~ 8th ~ (Marathon)]",
+        "dan": "8th",
+        "z_dan_pub": 5.219548345580587
+      },
+      {
+        "id": "single-8th-speed",
+        "label": "REFORM SpeedMap Pack [Trickstarz ~ 8th ~ (Marathon)]",
+        "dan": "8th",
+        "z_dan_pub": 5.207274935366887
+      },
+      {
+        "id": "single-8th-jack",
+        "label": "REFORM JackMap Pack [To The Limit ~ 8th ~ (Marathon)]",
+        "dan": "8th",
+        "z_dan_pub": 5.191483969742887
+      },
+      {
+        "id": "single-9th-tech",
+        "label": "REFORM TechMap Pack [Cicadidae ~ 9th ~ (Marathon)]",
+        "dan": "9th",
+        "z_dan_pub": 5.463965127276017
+      },
+      {
+        "id": "single-9th-stamina",
+        "label": "REFORM StaminaMap Pack [Firmament Castle \"Velier\" ~ 9th ~ (Marathon)]",
+        "dan": "9th",
+        "z_dan_pub": 5.543398092185915
+      },
+      {
+        "id": "single-9th-speed",
+        "label": "REFORM SpeedMap Pack [Disconnected Trance ~ 9th ~ (Marathon)]",
+        "dan": "9th",
+        "z_dan_pub": 5.312668891879296
+      },
+      {
+        "id": "single-9th-jack",
+        "label": "REFORM JackMap Pack [Can't Take my Eyes ~ 9th ~ (Marathon)]",
+        "dan": "9th",
+        "z_dan_pub": 5.5332757148841205
+      },
+      {
+        "id": "single-10th-tech",
+        "label": "REFORM TechMap Pack [Rave 7 1.1x ~ 10th ~ (Marathon)]",
+        "dan": "10th",
+        "z_dan_pub": 5.9887093918417325
+      },
+      {
+        "id": "single-10th-stamina",
+        "label": "REFORM StaminaMap Pack [Chandelier ~ 10th ~ (Marathon)]",
+        "dan": "10th",
+        "z_dan_pub": 5.7790418774766135
+      },
+      {
+        "id": "single-10th-speed",
+        "label": "REFORM SpeedMap Pack [Oh Curry! ~ 10th ~ (Marathon)]",
+        "dan": "10th",
+        "z_dan_pub": 5.489076303197143
+      },
+      {
+        "id": "single-10th-jack",
+        "label": "REFORM JackMap Pack [The Lost Dedicated ~ 10th ~ (Marathon)]",
+        "dan": "10th",
+        "z_dan_pub": 6.066680195272509
+      },
+      {
+        "id": "single-alpha-stamina",
+        "label": "REFORM StaminaMap Pack [LazorBeamz ~ Alpha ~ (Marathon)]",
+        "dan": "alpha",
+        "z_dan_pub": 6.236283948773879
+      },
+      {
+        "id": "single-alpha-speed",
+        "label": "REFORM SpeedMap Pack [Makiba ~ Alpha ~ (Marathon)]",
+        "dan": "alpha",
+        "z_dan_pub": 6.197135492599739
+      },
+      {
+        "id": "single-alpha-jack",
+        "label": "REFORM JackMap Pack [Dark Sambaland ~ Alpha ~ (Marathon)]",
+        "dan": "alpha",
+        "z_dan_pub": 6.146987508218044
+      },
+      {
+        "id": "single-beta-tech",
+        "label": "REFORM TechMap Pack [Blue Planet ~ Beta ~ (Marathon)]",
+        "dan": "beta",
+        "z_dan_pub": 6.363718425200681
+      },
+      {
+        "id": "single-beta-stamina",
+        "label": "REFORM StaminaMap Pack [Time to Say Goodbye ~ Beta ~ (Marathon)]",
+        "dan": "beta",
+        "z_dan_pub": 6.4472587595976165
+      },
+      {
+        "id": "single-beta-speed",
+        "label": "REFORM SpeedMap Pack [Amber Starlight ~ Beta ~ (Marathon)]",
+        "dan": "beta",
+        "z_dan_pub": 6.486177777647624
+      },
+      {
+        "id": "single-beta-jack",
+        "label": "REFORM JackMap Pack [Paradigm Shift ~ Beta ~ (Marathon)]",
+        "dan": "beta",
+        "z_dan_pub": 6.476066498227454
+      },
+      {
+        "id": "single-gamma-stamina",
+        "label": "REFORM StaminaMap Pack [We Luv Lama ~ Gamma ~ (Marathon)]",
+        "dan": "gamma",
+        "z_dan_pub": 6.903788970869512
+      },
+      {
+        "id": "single-gamma-speed",
+        "label": "REFORM SpeedMap Pack [Reflec Streamz ~ Gamma ~ (Marathon)]",
+        "dan": "gamma",
+        "z_dan_pub": 7.2113612676721015
+      },
+      {
+        "id": "single-gamma-jack",
+        "label": "REFORM JackMap Pack [Break ~ Gamma ~ (Marathon)]",
+        "dan": "gamma",
+        "z_dan_pub": 7.108031740131707
+      },
+      {
+        "id": "single-delta-tech",
+        "label": "REFORM TechMap Pack [Crescent Moon Boss Battle ~ Delta ~ (Marathon)]",
+        "dan": "delta",
+        "z_dan_pub": 7.695634846487221
+      },
+      {
+        "id": "single-delta-speed",
+        "label": "REFORM SpeedMap Pack [Volcanic ~ Delta ~ (Marathon)]",
+        "dan": "delta",
+        "z_dan_pub": 8.037509269572066
+      },
+      {
+        "id": "single-delta-jack",
+        "label": "REFORM JackMap Pack [Aquaris ~ Delta ~ (Marathon)]",
+        "dan": "delta",
+        "z_dan_pub": 7.725245637134815
+      },
+      {
+        "id": "single-epsilon-stamina",
+        "label": "REFORM StaminaMap Pack [Hitsugi to Futago ~ Epsilon ~ (Marathon)]",
+        "dan": "epsilon",
+        "z_dan_pub": 9.192321094555998
+      },
+      {
+        "id": "single-epsilon-speed",
+        "label": "REFORM SpeedMap Pack [Mario Paint ~ Epsilon ~ (Marathon)]",
+        "dan": "epsilon",
+        "z_dan_pub": 9.444420888412694
+      },
+      {
+        "id": "single-epsilon-jack",
+        "label": "REFORM JackMap Pack [Rose Quartz ~ Epsilon ~ (Marathon)]",
+        "dan": "epsilon",
+        "z_dan_pub": 9.117240587677868
+      },
+      {
+        "id": "single-epsilon-speed-2",
+        "label": "REFORM SAMPLE Pack 4 (Epsilon Training) [Moon Gate 1.25x (Speed)]",
+        "dan": "epsilon",
+        "z_dan_pub": 9.830723054292852
+      },
+      {
+        "id": "single-epsilon-tech",
+        "label": "REFORM Missing Map Pack [Odoru Mizushibuki 1.35x ~ Epsilon ~ (Marathon)]",
+        "dan": "epsilon",
+        "z_dan_pub": 8.69384649523125
+      },
+      {
+        "id": "single-epsilon-tech-2",
+        "label": "REFORM SAMPLE Pack 4 (Epsilon Training) [Future Candy 1.5x (Tech)]",
+        "dan": "epsilon",
+        "z_dan_pub": 9.536704970660509
+      },
+      {
+        "id": "single-zeta-tech",
+        "label": "REFORM Finalmaps [Analepsy - Apocalyptic Premonition ( 1.05x // cut ) ~ Zeta Tech ~]",
+        "dan": "zeta",
+        "z_dan_pub": 10.220097650442414
+      },
+      {
+        "id": "single-zeta-speed",
+        "label": "REFORM Finalmaps [Manabu Namiki - ]-[|/34<#! ~ Zeta Speed ~]",
+        "dan": "zeta",
+        "z_dan_pub": 10.177444429416964
+      }
+    ]
+  }
+}

@@ -2,7 +2,7 @@
   "name": "osu-star-web",
   "version": "1.0.0",
   "private": true,
-  "description": "Browser-side osu!mania 4K tree star v1 (P1h) reader",
+  "description": "osu!mania 4K V5 star ratings, personal accuracy estimates and offline tosu overlay",
   "type": "module",
   "scripts": {
     "test": "node tests/compare.mjs",
@@ -14,7 +14,8 @@
     "build:tosu": "node tools/build-tosu.mjs",
     "test:dan": "node --test tests/dan-estimate.mjs",
     "test:hints": "node --test tests/pattern-hints.mjs",
-    "test:tosu": "node tools/build-tosu.mjs && node --test tests/tosu-player.mjs",
+    "test:tosu": "node tools/build-tosu.mjs && node --test tests/tosu-v5.mjs tests/tosu-player.mjs",
+    "test:v5": "node --test tests/v5-*.mjs",
     "test:cnn36": "node tests/cnn36.mjs",
     "test:cnn36-star": "node tests/compare_cnn36_star.mjs --every 6",
     "test:v4": "node --test tests/v4-star.mjs tests/v4-references.mjs tests/v4-fast-root.mjs",

@@ -1,26 +1,57 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>osu!mania 4K 星数</title>
-<link rel="stylesheet" href="counter.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>4K 公共星 · V5</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./counter.css">
+  <script type="module" src="./counter.js"></script>
 </head>
 <body>
-<main id="card" aria-live="polite">
-  <div class="top">
-    <span id="star" class="star dim">–</span><span class="unit">★</span>
-    <span id="mod" class="mod" hidden></span>
-  </div>
-  <div id="title" class="title"></div>
-  <div id="dan" class="dan" hidden title="米段位按总星数（96% ScoreV1）和 REFORM 1st–Eta 比；面段位按整谱 97% ScoreV2 读数和 LN 6th–15th 比。只比较模型读数，不代表能通过对应段位。"></div>
-  <div id="player" class="player" hidden title="由插件记录的最近几局完整打完的成绩估出；区间按 72 名玩家的回测给出（只测过 NoMod 排名谱、打完的局）"></div>
-  <div id="status" class="status"></div>
-  <div id="tags" class="tags"></div>
-  <div id="curve" class="curve" hidden></div>
-  <div id="hint" class="hint">请在选歌界面打开本插件，不要在打歌途中启用：首次加载模型和计算会占用 CPU，可能造成卡顿。打歌时插件会自动暂停计算。</div>
-  <div class="foot">树星数 v1（P1h）· 社区试用读数，非官方星数 · 插件未在真实 tosu 中实测</div>
-</main>
-<script type="module" src="counter.js"></script>
+  <main id="card" aria-label="osu!mania 4K 选歌助手">
+    <div class="primary">
+      <svg class="star-mark" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+        <path fill="currentColor" d="M13.9 3.5q1.3-2.8 2.7 0l3.6 7.8 8.5 1q3.2.4 1 2.6l-6.3 5.9 1.7 8.3q.6 3-2.1 1.5l-7.8-4.3-7.5 4.3q-2.8 1.5-2.2-1.5L7 20.8.9 15q-2.1-2.2.9-2.6l8.6-1.1Z"/>
+        <path fill="currentColor" d="M26 0q.3 4.3 4.6 4.6Q26.3 5 26 9.2q-.4-4.2-4.6-4.6Q25.6 4.3 26 0Z"/>
+      </svg>
+      <b id="star">—</b>
+      <span class="version" title="公共星固定使用 u=0，个人档案不影响星数">V5 公共星</span>
+      <span id="notes"></span>
+      <span id="extra"></span>
+      <span class="speed">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M3 18a10 10 0 1 1 18 0M12 14l5-6"/><circle cx="12" cy="14" r="1.4" fill="currentColor"/>
+        </svg>
+        <b id="rate"></b>
+      </span>
+      <b id="mods"></b>
+    </div>
+    <div class="secondary">
+      <div id="rank" hidden>
+        <span class="badge">
+          <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="2" aria-hidden="true">
+            <path d="m3 10 7-5 7 5m-14 5 7-5 7 5"/>
+          </svg>
+          实验段位 <b id="dan"></b>
+        </span>
+        <span id="tier"></span>
+      </div>
+      <span id="status" role="status">正在连接 tosu…</span>
+      <span id="reminder" title="可在设置中校准当前水平"></span>
+      <span id="peak"></span>
+    </div>
+    <div id="prediction">
+      <span id="hint">再打 1–2 局开启预计 ACC</span>
+      <span id="acc-label" hidden>预计 ACC</span><b id="acc"></b>
+      <span id="gap"></span>
+      <span id="cause"></span>
+      <span id="caution"></span>
+    </div>
+    <div id="curve" hidden>
+      <canvas id="bars" width="1380" height="48" role="img" aria-label="10 秒局部难度条"></canvas>
+      <div id="playhead" hidden></div>
+    </div>
+  </main>
 </body>
 </html>

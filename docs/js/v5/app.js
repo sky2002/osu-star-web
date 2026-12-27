@@ -1,0 +1,488 @@
+import { $, el, icon, notice, pickFiles, setup, signed, download, starTier, paintBar } from './ui.js';
+import { exampleBytes, exampleCurve, exampleRating } from './example.js';
+import { estimateDan } from './dan-scale.js';
+import { predictAccuracy } from './personal-predictor.js';
+import { createPlots } from './plots.js';
+import { missingRates, rateBounds, selectableRates, selectRate } from './rates.js';
+import { wireManual } from './manual.js';
+import { droppedRecords, fileRecords } from '../app-import.js';
+import { createPackNav } from './pack-nav.js';
+
+let refs;
+function references() {
+  return refs ??= fetch(new URL('./model/dan-references-v5.json', import.meta.url), {
+    signal: AbortSignal.timeout?.(8000),
+  })
+    .then(r => r.ok ? r.json() : null).catch(() => null)
+    .then(data => {
+      if (!data) refs = null;
+      return data;
+    });
+}
+references();
+let account, selected, rating, display, charts = [], rate = 1, loading = 0, generation = 0;
+const historyCharts = new Map();
+let nav, packItem, points = new Map();
+const plots = createPlots({onRate:(value, direction) => setRate(value,false,direction)});
+const context = await setup({
+  onState(state) { account = state; updatePredictions(); },
+  getCharts: () => [...charts, ...historyCharts.values()],
+  onCharts: rows => rows.forEach(c => historyCharts.set(c.md5,c)),
+  async onDrop(transfer) {
+    const entries = [...transfer.items].filter(i => i.kind === 'file');
+    // Obtain all handles in the same synchronous drop turn. Only old browsers
+    // without transferable handles enumerate folders on the main thread.
+    if (entries.length && entries.every(i => i.getAsFileSystemHandle)) {
+      const handles = entries.map(i => i.getAsFileSystemHandle());
+      const fallback = [...transfer.files];
+      const files = await Promise.all(handles).catch(() => []);
+      return openPack(files.length && files.every(Boolean) ? files : fallback);
+    }
+    return openPack(await droppedRecords(transfer));
+  },
+});
+const {client, store} = context;
+nav = createPackNav(client, selectChart);
+updatePredictions();
+
+function updatePredictions() {
+  personal();
+  const method = $('method').value;
+  nav?.setEstimate(account.profile?.count
+    ? total => predictAccuracy(account.profile, total, {params:account.params, method}).acc
+    : null);
+}
+
+function impactDelta(n, unit = '') {
+  if (n && Math.abs(n) < .005) return n > 0 ? '+微量' : '-微量';
+  return signed(n) + unit;
+}
+
+function personal() {
+  const active = Boolean(account.profile?.count);
+  $('cold').hidden = active;
+  $('edit').hidden = !active;
+  $('personal').hidden = !active;
+  if (!active) return;
+  $('effects').hidden = !rating?.v || !account.hasAxes;
+  if (!rating) {
+    $('prediction').textContent = '—';
+    $('warnings').textContent = $('gap').textContent = $('confidence').textContent = '';
+    return;
+  }
+  const result = predictAccuracy(account.profile, rating, {params:account.params, method:$('method').value});
+  $('prediction').textContent = (result.acc * 100).toFixed(2) + '%';
+  $('confidence').textContent = result.confidence === 'low' ? '低置信' : account.matched + ' 局';
+  $('gap').className = result.gap96 >= 0 ? 'pos' : 'neg';
+  $('gap').replaceChildren(el('span', '距 96% 线'), el('b',signed(result.gap96*100) + ' 个百分点'));
+  if ($('method').value === 'P1_prior') $('gap').append(el('span',signed(result.gapStars) + '★'));
+  const max = Math.max(.05,...result.impacts.map(x => Math.abs(x.stars)));
+  const effects = $('impacts');
+  for (const [index,{label,stars,acc}] of result.impacts.entries()) {
+    if (!effects.children[index]) {
+      const row = el('div','','impact'), bar = el('i','');
+      bar.append(el('em',''));
+      row.append(el('span',label),bar,el('b',''),el('b',''));
+      effects.append(row);
+    }
+    const [,bar,starsLabel,accLabel] = effects.children[index].children;
+    accLabel.className = paintBar(bar,stars,max);
+    starsLabel.textContent = impactDelta(stars,'★');
+    accLabel.textContent = impactDelta(acc*100);
+  }
+  const warnings = [...result.warnings];
+  if ($('effects').hidden) warnings.push('只有公共星时无法估计偏科。请选择谱面记录成绩，或导入谱面和成绩。');
+  $('warnings').textContent = warnings.join(' ');
+}
+
+async function dan() {
+  const scale = await references();
+  const value = estimateDan(rating,scale,$('dan-group').value);
+  $('dan').textContent = value?.label ?? (!scale ? '段位参照暂不可用' : '暂无对应的段位读数');
+}
+function draw() {
+  plots.curve([...points.values()],rate,rating?.star_pub ?? points.get(rate)?.star_pub,selected.available);
+}
+function showReadings() {
+  // CAB compares the two outputs of one s17 pass, even when the card shows a dual mean.
+  $('raw-context').textContent = (rating?.interpolated ? '示例插值' : 's17 原始读数') + ' · ' + rate.toFixed(2) + '×';
+  $('raw-star').textContent = rating?.star_pub ?? '—';
+  $('raw-dan').textContent = rating?.z_dan_pub ?? '—';
+  $('copy-readings').disabled = !Number.isFinite(rating?.star_pub) || !Number.isFinite(rating?.z_dan_pub);
+  $('copy-status').textContent = '';
+}
+function show(single, publicResult = single) {
+  document.querySelector('main').removeAttribute('aria-busy');
+  rating = single;
+  display = publicResult;
+  showReadings();
+  if (rating) points.set(rate,{rate,star_pub:rating.star_pub});
+  if (paused) $('curve-note').textContent = '已暂停 · 保留 ' + points.size + ' 个倍速读数';
+  $('star').textContent = display ? display.star_pub.toFixed(2) : '—';
+  document.querySelector('.public').dataset.tier = starTier(display?.star_pub);
+  $('model').textContent = !display ? '等待读数' : display.mode === 'dual' ? 's17 + s29 · 双底模'
+    : display.sliced ? (display.interpolated ? '示例 · 插值' : '示例 · 离线实测')
+    : selected.source === 'catalog' ? 's17 · 离线目录' : 's17 · 单底模';
+  draw();
+  plots.segments(rating?.segments, Boolean(rating?.sliced));
+  personal();
+  dan();
+}
+
+const defaultDual = $('dual-result').textContent;
+async function infer(rev) {
+  const chart = selected, speed = rate, item = packItem, pack = nav.pack;
+  try {
+    // The bundled sample already has measured s17 outputs at 0.05× intervals.
+    // Keep the first visit and catalog searches independent of the WASM download.
+    if (chart.example && !$('dual').checked) {
+      const sample = exampleRating(speed);
+      if (!sample.interpolated) return show({...sample,sliced:true});
+    }
+    const hit = item && pack.cached(item, speed);
+    const single = hit || await (item ? pack.read(item, speed)
+      : client.infer(chart.chartId, speed, {detail:true,catalog:chart.source === 'catalog'}));
+    if (rev !== generation) return;
+    if (!single.segments?.length && chart.example) {
+      single.segments = exampleRating(speed).segments;
+      single.sliced = true;
+    }
+    const dualHit = item && $('dual').checked && pack.cached(item, speed, true);
+    if (!dualHit) show(single);
+    if (!hit && chart.md5 && single.v) {
+      const {segments, ...total} = single;
+      const {n_obj,n_ln,title} = chart;
+      store.putRating(chart.md5, speed, {...total,n_obj,n_ln,title}).catch(() => notice('此读数未能写入本机缓存。',true));
+    }
+    if (!$('dual').checked) return;
+    if (!dualHit) $('dual-result').textContent = '正在校验第二份模型…';
+    const dual = dualHit || await (item ? pack.read(item, speed, true) : client.infer(chart.chartId,speed,{dual:true}));
+    if (rev !== generation) return;
+    show(single, dual);
+    $('dual-result').textContent = `s17 为 ${single.star_pub.toFixed(3)}★，主卡与诊断 JSON 的公共星使用双底模均值 ${dual.star_pub.toFixed(3)}★。下方原始读数、段位、个人预测与曲线仍取 s17。`;
+  } catch (err) {
+    if (rev !== generation || err.name === 'AbortError') return;
+    if ($('dual').checked && rating) {
+      $('dual').checked = false;
+      if (item) item.dual = false;
+      $('dual-result').textContent = '校验未完成，保留 s17。' + err.message;
+    } else if (chart.example) {
+      const sample = exampleRating(speed);
+      show({...sample,sliced:true});
+      notice(err.message,true);
+    } else {
+      show(null);
+      $('model').textContent = '未能计算';
+      notice(err.message,true);
+    }
+  }
+}
+
+let debounce;
+function setRate(next, immediate = false, direction = 0) {
+  if (!selected) return;
+  const speed = selectRate(next,selected.available,direction);
+  if (speed === rate && !immediate) {
+    $('rate').value = rate;
+    return;
+  }
+  const rev = ++generation;
+  clearTimeout(debounce);
+  client.cancel('infer');
+  client.cancel('legacy');
+  const fromCatalog = selected.source === 'catalog';
+  $('compare').disabled = fromCatalog;
+  $('comparison').textContent = fromCatalog ? '旧版模型需要原始谱面。' : '仅在点击对比时加载所选模型。';
+  $('dual-result').textContent = fromCatalog ? '当前为离线目录读数，导入原谱后可用双底模校验。' : defaultDual;
+  rate = speed;
+  if (packItem) {
+    packItem.rate = rate;
+    packItem.dual = $('dual').checked;
+  }
+  $('rate').value = rate;
+  $('rate-num').value = rate.toFixed(2);
+  const {min,max} = $('rate');
+  $('rate').style.setProperty('--fill', (rate-min)/(max-min)*100 + '%');
+  for (const b of document.querySelectorAll('button[data-rate]')) b.setAttribute('aria-pressed',Number(b.dataset.rate) === rate);
+  const seconds = Math.round(selected.duration/rate);
+  const meta = [
+    ['music', selected.bpm && Math.round(selected.bpm*rate) + ' BPM'],
+    ['clock', seconds > 0 && Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0')],
+    ['notes', selected.notes && selected.notes.toLocaleString() + ' 物件'],
+  ];
+  $('metadata').replaceChildren(...meta.filter(([,s])=>s).map(([name,s])=>{
+    const node = el('span','');
+    node.innerHTML = icon(name);
+    node.append(s);
+    return node;
+  }));
+  // A visited difficulty is fully synchronous, including the detailed s17
+  // windows and optional s29 result. Don't paint a loading state on a hit.
+  if (packItem && nav.pack.cached(packItem, rate)) return void infer(rev);
+  rating = display = null;
+  showReadings();
+  $('star').textContent = points.get(rate)?.star_pub.toFixed(2) ?? '…';
+  document.querySelector('.public').dataset.tier = starTier(points.get(rate)?.star_pub);
+  $('model').textContent = '正在计算…';
+  document.querySelector('main').setAttribute('aria-busy','true');
+  draw();
+  if (immediate) void infer(rev);
+  else debounce = setTimeout(() => infer(rev), 70);
+}
+
+let series = 0, paused = false;
+function stopCurve() {
+  series++;
+  paused = true;
+  client.cancel('curve');
+  $('stream').textContent = '继续计算';
+  $('stream').onclick = stream;
+  $('curve-note').textContent = '已暂停 · 保留 ' + points.size + ' 个倍速读数';
+}
+function startCurve(rev) {
+  if (!packItem) return stream();
+  // Give rapid paging a chance to settle before allocating curve workers.
+  // The foreground detail request has already been posted.
+  $('stream').hidden = false;
+  $('stream').onclick = stopCurve;
+  $('stream').textContent = '停止计算';
+  $('curve-note').textContent = '正在计算 · ' + points.size + ' 个倍速读数';
+  setTimeout(() => { if (rev === series) void stream(); }, 160);
+}
+async function stream() {
+  const rev = ++series;
+  paused = false;
+  const {rates} = missingRates(points);
+  $('stream').hidden = false;
+  $('stream').textContent = '停止计算';
+  $('stream').onclick = stopCurve;
+  let failure;
+  try {
+    await client.curve(selected.chartId, rates, {onPoint:({rate,rating,error})=>{
+      if (rev !== series) return;
+      if (rating && rate === 1 && packItem && packItem.star == null) {
+        // A quick speed change may have cancelled the first 1× detail read.
+        nav.pack.total(packItem, rating);
+      } else if (rating) points.set(rate,{rate,star_pub:rating.star_pub});
+      else failure = error;
+      $('curve-note').textContent = '正在计算 · ' + points.size + ' 个倍速读数';
+      draw();
+    }});
+  } catch (err) { failure = err.message; }
+  if (rev !== series) return;
+  $('curve-note').textContent = failure || '已计算 ' + points.size + ' 个倍速 · 点击曲线调速';
+  $('stream').hidden = !missingRates(points).rates.length;
+  $('stream').textContent = failure ? '重试' : '补齐 0.01×';
+  $('stream').onclick = stream;
+}
+
+async function selectChart(chart) {
+  // A running series belongs to the outgoing chart. Keep its completed
+  // points and resume action without starting the entire series on return.
+  if (packItem?.loaded) {
+    packItem.curveState = {paused, resume:$('stream').onclick === stopCurve, note:$('curve-note').textContent,
+      hidden:$('stream').hidden, label:$('stream').textContent};
+  }
+  const rev = ++series;
+  client.cancel('curve');
+  client.cancel('catalogCurve');
+  packItem = nav.activate(chart);
+  const saved = packItem?.curveState;
+  paused = saved?.paused ?? false;
+  points = packItem?.points ?? new Map();
+  rating = display = null;
+  selected = chart = packItem?.chart ?? chart;
+  $('source').textContent = chart.example ? '示例谱面' : chart.source === 'catalog' ? '离线目录' : '本地谱面';
+  $('difficulty').textContent = /^4K\b/i.test(chart.version) ? chart.version : '4K  /  ' + (chart.version || '未命名难度');
+  $('title').textContent = chart.title || '未命名谱面';
+  $('artist').textContent = [chart.artist,chart.creator && chart.creator !== chart.artist && '谱师 ' + chart.creator].filter(Boolean).join('   ·   ');
+  $('stream').hidden = saved?.hidden ?? true;
+  $('stream').textContent = saved?.label ?? '生成曲线';
+  $('stream').onclick = stream;
+  $('curve-note').textContent = saved?.note ?? '读取倍速曲线…';
+  const known = chart.example ? exampleCurve() : chart.curve;
+  if (known) for (const row of known) points.set(row.rate,row);
+  if (chart.source === 'catalog') chart.available = selectableRates(known);
+  const bounds = rateBounds(chart.available);
+  for (const input of [$('rate'),$('rate-num')]) Object.assign(input,bounds);
+  $('dual').checked = packItem?.dual ?? false;
+  $('dual').disabled = $('compare').disabled = chart.source === 'catalog';
+  notice(chart.source === 'catalog' && chart.notes === 0
+    ? '目录中这张谱的物件数为 0。请核对所选难度，或导入原谱重新计算。' : '');
+  setRate(packItem?.rate ?? 1,true);
+  if (saved) {
+    if (saved.resume) startCurve(rev);
+    return;
+  }
+  const values = known ?? await client.catalogCurve(chart.md5).catch(() => []);
+  if (rev !== series) return;
+  if (packItem) packItem.loaded = true;
+  for (const row of values) if (!points.has(row.rate)) points.set(row.rate,row);
+  draw();
+  if (!values.length && chart.source !== 'catalog') return startCurve(rev);
+  $('curve-note').textContent = (chart.example ? '示例实测' : '离线目录') + ' · ' + values.length + ' 个倍速 · 点击曲线调速';
+  const missing = missingRates(points);
+  if (chart.source === 'catalog') {
+    $('curve-note').textContent = '目录实测 ' + values.length + ' 档 · 导入原谱可自由调速并查看局部难度';
+  }
+  $('stream').hidden = !missing.rates.length || chart.source === 'catalog';
+  $('stream').textContent = missing.fine ? '补齐 0.01×' : '补算曲线';
+  $('stream').onclick = stream;
+}
+
+function chartTitle(chart) {
+  return [chart.title, chart.version && '[' + chart.version + ']'].filter(Boolean).join(' ');
+}
+async function openPack(files) {
+  const rev = ++loading;
+  nav.pack?.stop();
+  stopCurve();
+  clearTimeout(debounce);
+  notice('正在本机筛选 4K 谱面…');
+  try {
+    let paths;
+    const {charts:rows,skipped,issues} = await client.importFiles(files,{
+      onProgress: ({processed,accepted,packPaths})=>{
+        paths = packPaths;
+        notice(`已读取 ${processed} 份文件 · ${accepted} 张 4K 谱面`);
+      },
+    });
+    if (rev !== loading) return;
+    if (!rows.length) throw Error(issues[0] || '未找到 osu!mania 4K 谱面。请检查文件或目录。');
+    if (paths) rows.forEach((c,i) => { c.packPath = paths[i]; });
+    charts = rows;
+    nav.open(rows);
+    selectChart(rows[0]);
+    if (skipped) notice(`已导入 ${rows.length} 张，跳过 ${skipped} 张。${issues[0] || ''}`);
+    if (account.pending || account.plays.some(p=>p.source!=='manual' && !p.rating?.v)) context.history([],true);
+  } catch (err) {
+    if (rev === loading && err.name !== 'AbortError') {
+      notice(err.message,true);
+      if (selected && !rating) setRate(rate,true);
+    }
+  }
+}
+
+let searchTimer, searchRevision = 0;
+function closeResults() {
+  clearTimeout(searchTimer);
+  searchRevision++;
+  $('results').hidden = true;
+  $('search').setAttribute('aria-expanded','false');
+  client.cancel('search');
+  client.cancel('catalogSearch');
+}
+function search() {
+  closeResults();
+  const query = $('search').value.trim();
+  if (!query) return;
+  const rev = searchRevision;
+  const menu = $('results');
+  menu.hidden = false;
+  $('search').setAttribute('aria-expanded','true');
+  menu.replaceChildren(el('p','正在搜索…'));
+  searchTimer = setTimeout(async () => {
+    const [local,catalog] = await Promise.all([
+      client.search(query,{limit:25}).catch(()=>[]),
+      client.search(query,{catalog:true,withCurve:true,limit:25,scope:'catalogSearch',throwOnFailure:true}).catch(()=>null),
+    ]);
+    if (rev !== searchRevision || menu.hidden || query !== $('search').value.trim()) return;
+    const matches = [...local, ...(catalog ?? []).filter(c => !local.some(l => l.md5 === c.md5))];
+    menu.replaceChildren(...matches.map(c=>{
+      const b = el('button','');
+      b.append(el('span',c.source === 'catalog' ? '目录' : c.chartId === 'example' ? '示例' : '本地','badge'),
+        el('span',chartTitle(c) + ' · ' + (c.artist || c.creator || '')));
+      if (Number.isFinite(c.star_pub)) {
+        b.dataset.tier = starTier(c.star_pub);
+        b.append(el('b',c.star_pub.toFixed(2)+'★'));
+      }
+      b.onclick = () => {
+        closeResults();
+        $('search').value = '';
+        selectChart(c.chartId === 'example' ? {...c,example:true} : c);
+      };
+      return b;
+    }));
+    if (catalog && !matches.length) menu.append(el('p','未找到匹配的 4K 谱面。可直接导入 .osu 或曲包。'));
+    if (catalog) menu.append(el('p','离线目录收录 22,668 张 4K 谱面，提供 0.50× 至 2.00× 共 7 档实测读数。'));
+    if (!catalog) menu.append(el('p','离线目录暂不可用，已搜索本地谱面。' + (matches.length ? '修改搜索词可重试。' : '按回车重试。')));
+  },160);
+}
+$('search').oninput = search;
+$('search').onfocus = () => { if ($('results').hidden && $('search').value.trim()) search(); };
+document.addEventListener('click', e => { if (!e.target.closest('.search')) closeResults(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeResults();
+  if (e.key === '/' && !document.querySelector('dialog[open]') && !/INPUT|SELECT/.test(e.target.tagName)) {
+    e.preventDefault(); $('search').focus();
+  }
+  if (e.target === $('search') && ! $('results').hidden) {
+    if (e.key === 'ArrowDown') $('results').querySelector('button')?.focus();
+    if (e.key === 'Enter') {
+      const first = $('results').querySelector('button');
+      if (first) first.click();
+      else search();
+    }
+  }
+});
+
+$('compare').onclick = async () => {
+  if (!$('od').reportValidity()) return;
+  const model = $('legacy').value, od = $('od').value === '' ? null : $('od').valueAsNumber;
+  const output = $('comparison');
+  $('compare').disabled = true;
+  output.textContent = '加载 ' + model + ' 并计算…';
+  try {
+    const result = await client.legacy(selected.chartId,rate,{model,od});
+    const items = result.items.map(x=> x.label + ' ' + (x.display ? x.star.toFixed(2)+'★' : '—'));
+    output.textContent = [model + ' · ' + rate.toFixed(2) + '× · OD ' + (od ?? selected.od ?? '原谱') + '　' + result.star.toFixed(3) + '★',
+      items.join('　'),...result.warnings].filter(Boolean).join('\n');
+  } catch (err) { if (err.name !== 'AbortError') output.textContent = err.message; }
+  finally { $('compare').disabled = selected.source === 'catalog'; }
+};
+$('copy-readings').onclick = async () => {
+  const readings = $('raw-readings'), rev = generation;
+  try {
+    await navigator.clipboard.writeText(readings.innerText);
+    if (rev === generation) $('copy-status').textContent = '已复制';
+  } catch {
+    if (rev !== generation) return;
+    window.getSelection()?.selectAllChildren(readings);
+    $('copy-status').textContent = '请手动复制上方读数';
+  }
+};
+$('feedback').onclick = () => {
+  const data = {
+    schema:'osu-star-v5-diagnostic/1', rate, mode:display?.mode ?? 'unavailable',
+    star_pub:display?.star_pub ?? null, z_dan_pub:rating?.z_dan_pub ?? null,
+    detail_windows:rating?.segments?.length ?? 0, elapsed_ms:display ? Math.round(display.elapsed_ms ?? 0) : null,
+  };
+  $('payload').textContent = JSON.stringify(data,null,2);
+  $('diagnostics').showModal();
+};
+$('download').onclick = () => download('v5-diagnostic.json',$('payload').textContent);
+$('dual').onchange = () => setRate(rate,true);
+$('method').onchange = updatePredictions;
+$('dan-group').onchange = dan;
+$('dan-help').onclick = () => {
+  $('dan-info').hidden = !$('dan-info').hidden;
+  $('dan-help').setAttribute('aria-expanded', !$('dan-info').hidden);
+};
+$('rate').oninput = e => setRate(e.target.valueAsNumber);
+$('rate').onkeydown = e => {
+  const direction = {ArrowRight:1,ArrowUp:1,ArrowLeft:-1,ArrowDown:-1}[e.key];
+  if (direction && selected?.available) {
+    e.preventDefault();
+    setRate(rate+direction*.01,false,direction);
+  }
+};
+$('rate-num').onchange = e => setRate(e.target.value ? e.target.valueAsNumber : rate,true);
+for (const b of document.querySelectorAll('button[data-rate]')) b.onclick = () => setRate(Number(b.dataset.rate),true);
+pickFiles('pick','maps',openPack);
+pickFiles('folder','folders',files => openPack(fileRecords(files)));
+
+try {
+  const chart = await client.registerChart('example',exampleBytes(),{transfer:true});
+  if (!loading) selectChart({...chart,example:true});
+} catch (err) { notice(err.message,true); }
+wireManual(context, () => ({charts,selected,rate,rating}));

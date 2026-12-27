@@ -1,0 +1,52 @@
+import { $, notice, setup } from '../../js/v5/ui.js';
+import { wireImport } from './v5-folders.js';
+
+const charts = new Map();
+let context, local, sample, showJournal, demoRequest = 0;
+
+// The empty journal needs neither chart rendering nor the calibration form.
+// A newer store notification may arrive while the module is in flight.
+async function render(state) {
+  if (!showJournal && !state.total) return;
+  try {
+    if (!showJournal) {
+      const {createJournal} = await import('./v5-journal.js');
+      if (state !== (sample ?? local)) return;
+      showJournal ??= createJournal(context);
+    }
+    showJournal(state);
+  } catch (err) { notice('档案显示失败。' + err.message, true); }
+}
+
+context = await setup({
+  journal:true,
+  onState(state) {
+    local = state;
+    sample = null;
+    ++demoRequest;
+    if (context) render(state);
+  },
+  getCharts:()=> [...charts.values()],
+  onCharts:rows=>rows.forEach(c=>charts.set(c.md5,c)),
+});
+context.store.subscribe(({type}) => { if (type === 'clear') charts.clear(); });
+wireImport(context);
+await render(local);
+$('demo').onclick = async () => {
+  if (sample) {
+    sample = null;
+    notice();
+    return render(local);
+  }
+  $('demo').disabled = true;
+  const request = ++demoRequest;
+  try {
+    const {previewDemo} = await import('./v5-import.js');
+    const result = await previewDemo({params:context.params});
+    if (request !== demoRequest) return;
+    sample = {...result,params:context.params};
+    notice(sample.warnings.join(' '));
+    await render(sample);
+  } catch (err) { notice(err.message,true); }
+  finally { $('demo').disabled = false; }
+};

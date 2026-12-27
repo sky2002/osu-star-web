@@ -1,0 +1,57 @@
+:root {
+  --bg: rgba(18, 20, 28, 0.82);
+  --fg: #f2f3f7;
+  --muted: #a9adbd;
+  --accent: #ffd36b;
+  --warn: #ffb35c;
+  --bad: #ff7a7a;
+  --info: #9cc7ff;
+}
+html, body { margin: 0; background: transparent; }
+body { font-family: "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", system-ui, sans-serif; color: var(--fg); }
+#card {
+  box-sizing: border-box; width: 380px; padding: 12px 14px 10px; border-radius: 12px; background: var(--bg);
+  display: flex; flex-direction: column; gap: 5px;
+}
+.top { display: flex; align-items: baseline; gap: 6px; }
+.star { font-size: 40px; font-weight: 700; line-height: 1; color: var(--accent); font-variant-numeric: tabular-nums; }
+.star.dim { color: var(--muted); }
+.unit { font-size: 20px; color: var(--accent); }
+.mod { margin-left: auto; padding: 2px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.12); font-size: 13px; font-weight: 600; }
+.title { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.title:empty, .tags:empty { display: none; }
+.dan { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 13px; }
+.dan-item { font-weight: 600; }
+.dan-item.muted { color: var(--muted); font-weight: 400; }
+.dan-note { flex-basis: 100%; font-size: 11px; color: var(--muted); }
+.player { display: flex; flex-direction: column; gap: 1px; font-size: 12px; }
+.pl-line.muted { color: var(--muted); }
+.pl-line.warn { color: var(--warn); }
+.pl-line.strong { font-size: 13px; font-weight: 600; color: var(--info); }
+.status { font-size: 13px; }
+.tags { display: flex; flex-direction: column; gap: 3px; }
+.tag { font-size: 12px; line-height: 1.35; }
+.tag.warn { color: var(--warn); }
+.tag.bad { color: var(--bad); }
+.tag.info { color: var(--info); }
+.hint { font-size: 11px; line-height: 1.4; color: var(--muted); border-top: 1px solid rgba(255, 255, 255, 0.12); padding-top: 5px; }
+.curve { border-top: 1px solid rgba(255, 255, 255, 0.12); padding-top: 4px; }
+.curve-cap { font-size: 10px; color: var(--muted); }
+.spark { width: 100%; height: auto; display: block; }
+.spark .axis { stroke: rgba(255, 255, 255, 0.25); stroke-width: 1; }
+.spark .lbl { fill: var(--muted); font-size: 9px; }
+.spark .line { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; }
+.spark .pt { fill: var(--accent); }
+.spark .pt.sparse { fill: #1b1d26; stroke: var(--muted); stroke-width: 1; }
+.spark .hl { fill: rgba(255, 211, 107, 0.14); }
+.spark .hit { fill: transparent; pointer-events: all; }
+.spark .tip { visibility: hidden; pointer-events: none; }
+.spark .col:hover .tip { visibility: visible; }
+.spark .guide { stroke: var(--muted); stroke-width: 0.75; stroke-dasharray: 2 2; }
+.spark .pt-on { fill: var(--accent); stroke: #1b1d26; stroke-width: 1; }
+.spark .tip-bg { fill: #1b1d26; stroke: rgba(255, 255, 255, 0.25); stroke-width: 0.75; }
+.spark .tip-t { fill: var(--fg); font-size: 9px; font-variant-numeric: tabular-nums; }
+.spark .playhead { stroke: #ffffff; stroke-width: 1.25; }
+.foot { font-size: 10px; color: var(--muted); opacity: 0.8; }
+[hidden] { display: none !important; }
+#card.hidden-play { visibility: hidden; }

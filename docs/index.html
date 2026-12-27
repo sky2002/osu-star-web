@@ -1,213 +1,207 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>osu!mania 4K 星数 v4 测试版</title>
-<meta name="description" content="在浏览器本地计算 osu!mania 4K 谱面的社区星数，文件不会上传。">
-<link rel="icon" href="data:,">
-<link rel="stylesheet" href="css/style.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-kQToJI6qsk+Kt8IOnj5OGwi2OUPyTwE+Zgic782Kj5g='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('v5-theme')||''}catch{}</script>
+  <title>四轨星图 · osu!mania 4K 谱面评星 V5</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/v5.css">
 </head>
 <body>
-<header class="top">
-  <div class="wrap top-in">
-    <h1>osu!mania 4K 星数 <small>v4 测试版</small></h1>
-    <nav class="site-links" aria-label="站点导航">
-      <a class="fb" href="./tizhi/">4K 体质卡</a>
-      <a class="fb" data-feedback href="#" target="_blank" rel="noopener">反馈 / 报告读数不对</a>
-    </nav>
-  </div>
-</header>
-
-<main class="wrap">
-  <div id="status" class="status loading">
-    <span class="status-copy"><span class="dot" aria-hidden="true"></span><span id="status-text" role="status">正在加载计算资源…</span></span>
-    <progress id="load-progress" aria-label="计算资源下载进度" hidden></progress>
-    <button type="button" id="retry-load" class="btn small" hidden>重试加载</button>
-  </div>
-
-  <div class="mods" role="group" aria-label="分析方式">
-    <button type="button" class="mod" id="mode-single" aria-pressed="true">单谱分析</button>
-    <button type="button" class="mod" id="mode-marathon" aria-pressed="false">整套段位联排</button>
-    <button type="button" class="mod" id="mode-pp" aria-pressed="false">PP 选谱</button>
-  </div>
-  <section id="marathon-workbench" aria-label="整套段位联排" hidden></section>
-  <section id="pp-workbench" aria-label="PP 选谱" hidden></section>
-  <div id="single-workbench">
-  <section id="catalog-search" class="catalog-search" aria-label="搜索全站上架谱">
-    <form id="search-form" class="search-form" autocomplete="off">
-      <div class="search-input-wrap">
-        <input id="search-input" type="search" class="search-input"
-          placeholder="搜索 4K 上架谱（歌名 / 曲师 / 难度 / 谱师 / 谱面 ID 或 osu! 链接）"
-          aria-label="搜索 4K 上架谱" aria-autocomplete="list" aria-controls="search-results" aria-expanded="false"
-          spellcheck="false">
-        <button type="submit" id="search-submit" class="btn primary search-btn">查询</button>
+  <header id="header"></header>
+  <main class="wrap">
+    <h1 class="sr">osu!mania 4K 谱面评星</h1>
+    <section class="toolbar" aria-label="选择谱面">
+      <div class="search">
+        <i data-icon="search"></i>
+        <input id="search" type="search" autocomplete="off" placeholder="搜索歌名、谱师、难度或 ID" aria-label="搜索本地和 V5 目录的 22,668 张谱面" aria-controls="results" aria-expanded="false">
+        <span class="catalog-count">22,668 张谱面</span>
+        <kbd>/</kbd>
+        <div class="menu" id="results" hidden></div>
       </div>
+      <div class="drop-zone">
+        <span class="drop-label"><i data-icon="drop"></i>拖入 .osu / .osz 或曲包</span>
+        <button id="folder" title="选择曲包文件夹"><i data-icon="folder"></i>选文件夹</button>
+        <button class="primary" id="pick"><i data-icon="upload"></i>选文件</button>
+      </div>
+      <input type="file" multiple hidden id="maps" accept=".osu,.osz">
+      <input type="file" multiple hidden id="folders" webkitdirectory>
+    </section>
+    <p id="status" role="status" class="notice" hidden></p>
+    <section class="pack" hidden id="pack" aria-label="当前曲包">
+      <div class="pack-head">
+        <h2><i data-icon="layers"></i>谱面清单<span id="pack-title"></span></h2>
+        <div class="pack-work">
+          <div class="pack-meter" title="清单星数和预计 ACC 均按原速显示"><span id="progress"></span><span class="pack-track"></span></div>
+          <button id="pack-batch" class="soft"><i data-icon="star"></i><span>算完全包星数</span></button>
+        </div>
+        <div class="pack-pager" role="group" aria-label="按清单顺序切谱">
+          <button id="pack-prev" aria-label="上一张" title="上一张（← 或 [）" aria-keyshortcuts="ArrowLeft ["><i data-icon="arrow"></i><span>上一张</span></button>
+          <button id="pack-toggle" aria-controls="pack-body" aria-expanded="false">
+            <strong id="pack-position" aria-live="polite"></strong><span></span>
+          </button>
+          <button id="pack-next" aria-label="下一张" title="下一张（→ 或 ]）" aria-keyshortcuts="ArrowRight ]"><span>下一张</span><i data-icon="arrow"></i></button>
+        </div>
+      </div>
+      <div id="pack-body" hidden>
+        <div class="pack-tools">
+          <span class="pack-hint muted">点击切换谱面，也可按 ← → 翻页</span>
+          <div id="pack-groups" role="group" aria-label="筛选曲包"></div>
+          <select id="pack-group" aria-label="选择曲包" hidden></select>
+          <label class="pack-find"><i data-icon="search"></i>
+            <input id="pack-search" type="search" aria-label="包内搜索" autocomplete="off" placeholder="包内搜索难度、歌名、谱师">
+          </label>
+          <select id="pack-sort" aria-label="清单排序">
+            <option value="original">原顺序</option>
+            <option value="asc">星数低 → 高</option>
+            <option value="desc">星数高 → 低</option>
+            <option value="acc" hidden>预计 ACC ↓</option>
+          </select>
+        </div>
+        <select id="diff" aria-label="曲包难度" hidden></select>
+        <div id="diff-tabs" role="group" aria-label="切换曲包难度，星数和预计 ACC 按原速显示"></div>
+        <p id="pack-empty" class="muted" hidden>没有匹配的谱面<button class="text">清除筛选</button></p>
+      </div>
+    </section>
+    <article class="cover" aria-labelledby="title">
+      <div class="sky" aria-hidden="true"></div>
+      <div class="song">
+        <div class="row tags"><span id="source">示例谱面</span><span class="difficulty" id="difficulty"></span></div>
+        <h2 id="title">Neon Skyline</h2>
+        <div id="artist"></div>
+        <div class="row metadata" id="metadata"></div>
+      </div>
+      <div class="public">
+        <span class="public-label">V5 公共星数</span>
+        <div class="big-number"><i data-icon="star"></i><strong id="star">—</strong></div>
+        <small id="model">s17 · 单底模</small>
+      </div>
+    </article>
+    <div class="board">
+      <div class="stack charts">
+        <section class="panel rate-panel">
+          <div class="tuning">
+            <div class="row heading">
+              <h2><i data-icon="speed"></i>倍速曲线</h2>
+              <div class="pills" role="group" aria-label="常用倍速">
+                <button data-rate="0.75" title="HT">0.75×</button><button data-rate="1" aria-pressed="true" title="NM">1.00×</button>
+                <button data-rate="1.25">1.25×</button><button data-rate="1.5" title="DT">1.50×</button>
+              </div>
+            </div>
+            <div class="rate-control">
+              <input id="rate" type="range" min="0.25" max="4" step="0.01" value="1" aria-label="播放倍速">
+              <label class="number"><input type="number" inputmode="decimal" min="0.25" max="4" step="0.01" value="1.00" aria-label="输入倍速" id="rate-num">×</label>
+            </div>
+          </div>
+          <div class="rate-chart">
+            <h2><i data-icon="speed"></i>倍速曲线</h2>
+            <div class="plot" id="curve"></div>
+            <div class="row plot-info"><span id="curve-note"></span><button class="text" id="stream" hidden>生成曲线</button></div>
+          </div>
+        </section>
+        <section class="panel local-panel">
+          <div class="row heading">
+            <h2><i data-icon="pulse"></i>局部难度</h2>
+            <p id="hard" class="hard"></p>
+            <div class="zoom row">
+              <button id="out" aria-label="缩小时间轴" disabled>−</button>
+              <span id="scale">1×</span>
+              <button id="in" aria-label="放大时间轴" disabled>+</button>
+            </div>
+          </div>
+          <div id="segments" class="plot"></div>
+          <p id="slice-note" class="muted small"></p>
+        </section>
+      </div>
+      <div class="stack analysis">
+        <section class="panel acc">
+          <div class="row heading">
+            <h2><i data-icon="target"></i>个人预计 ACC</h2>
+            <button class="text" id="edit" data-profile hidden>管理档案<i data-icon="arrow"></i></button>
+          </div>
+          <div id="cold">
+            <div aria-hidden="true" class="lanes"><b></b><b></b><b></b><b></b><i data-icon="user"></i></div>
+            <h3>这张谱，我能打多少？</h3>
+            <p class="muted">手填 1–5 张最近打过的谱，或导入本地成绩，查看预计准度和距 96% 还差多少。</p>
+            <div class="actions">
+              <button class="soft" id="manual"><i data-icon="pen"></i>手填准度</button>
+              <button data-history><i data-icon="database"></i>导入成绩</button>
+            </div>
+          </div>
+          <div id="personal" hidden>
+            <div class="row acc-number"><strong id="prediction"></strong><span id="confidence" class="badge"></span></div>
+            <p id="gap"></p>
+            <div id="effects">
+              <div class="row effect-title"><h3>个人偏科影响</h3><span class="muted">星差 / ACC 百分点</span></div>
+              <div id="impacts"></div>
+              <p class="small muted">正值表示更有利，微量表示变化幅度不足 0.005。<br>每行单独计算，不能直接相加。</p>
+            </div>
+            <p id="warnings" class="warn small"></p>
+          </div>
+        </section>
+        <section class="panel dan">
+          <div class="row heading">
+            <h2><i data-icon="layers"></i>实验段位估算<button id="dan-help" aria-expanded="false" aria-controls="dan-info" aria-label="公共星和社区段位有什么不同？"><i data-icon="help"></i></button></h2>
+            <select id="dan-group" aria-label="段位参照"><option value="reform">Reform 整段</option><option value="reformSingles">Reform 单曲</option><option value="ln">LN 整段</option></select>
+          </div>
+          <p id="dan"></p>
+          <p class="muted small">参照 95 张锚谱 · 独立于公共星数</p>
+          <p class="muted small" id="dan-info" hidden>同一张谱会同时算出两个分数。公共星数（star_pub）看稳定打到 96% 有多难，独立伴生段位模型（z_dan_pub）看这张谱打起来接近哪个段位。两项分开算，段位分不会加进公共星。</p>
+        </section>
+      </div>
+    </div>
+    <details class="panel advanced">
+      <summary><i data-icon="tune"></i>进阶对比与诊断<span>双底模校验 · 旧模型对比 · 匿名反馈</span></summary>
+      <div class="row options">
+        <label><input type="checkbox" id="dual">双底模校验 <small>按需下载 s29 · 4.59 MB</small></label>
+        <label>个人预测<select id="method"><option value="P1_prior">P1 点预测</option><option value="P2_prior_gh">P2 积分预测</option></select></label>
+      </div>
+      <p class="muted small" id="dual-result">校验时取两次公共星的平均值，段位与个人预测继续使用 s17。</p>
+      <div class="row options">
+        <div class="small" id="raw-readings">
+          <div class="muted" id="raw-context">s17 原始读数</div>
+          <div>V5 公共星 (star_pub) = <b id="raw-star">—</b></div>
+          <div>V5 段位模型分 (z_dan_pub) = <b id="raw-dan">—</b></div>
+        </div>
+        <button id="copy-readings" disabled>复制读数信息</button>
+        <span id="copy-status" class="muted small" role="status"></span>
+        <button id="feedback"><i data-icon="file"></i>预览诊断包</button>
+      </div>
+      <div class="row options">
+        <label>旧模型<select id="legacy"><option>v4</option><option>v3</option><option>P1h</option><option>CNN36</option></select></label>
+        <label>自定义 OD<input id="od" type="number" min="0" max="10" step="0.1" placeholder="原谱" inputmode="decimal"></label>
+        <button id="compare">加载并对比</button>
+        <a class="button" href="./legacy.html">打开旧版评星</a>
+      </div>
+      <div class="muted small" role="status" id="comparison">仅在点击对比时加载所选模型。旧版倍速与 OD 支持范围各有不同。</div>
+    </details>
+    <footer></footer>
+  </main>
+  <dialog id="manual-dialog">
+    <form id="entry-form">
+      <div class="row heading"><h2>手填最近成绩</h2><button type="button" class="close" data-close aria-label="关闭">×</button></div>
+      <p class="muted">填写 1–5 局实际成绩。选谱后只需填准度。也可以直接填 V5 公共星和准度，这一局只估计水平。</p>
+      <div class="search">
+        <i data-icon="search"></i>
+        <input type="search" id="entry-search" placeholder="搜谱添加 · 歌名、难度或 ID" autocomplete="off" aria-label="搜索最近打过的谱面">
+        <div class="menu" id="entry-results" hidden></div>
+      </div>
+      <div id="entries"></div>
+      <button type="button" class="text" id="add">＋ 添加一局</button>
+      <p class="warn" role="status" id="entry-status"></p>
+      <button id="save" class="primary">保存并预测</button>
     </form>
-    <div id="search-status" class="search-status muted" role="status" hidden></div>
-    <ul id="search-results" class="search-results" role="listbox" aria-label="搜索候选谱面" hidden></ul>
-  </section>
-  <div id="drop" class="drop">
-    <input id="file-input" type="file" accept=".osu,.osz" multiple hidden>
-    <div class="drop-copy">
-      <span class="drop-title">拖入 .osu、.osz 或曲包文件夹</span>
-      <span class="drop-sub">支持多份文件。计算在你的浏览器里完成，文件不会上传。</span>
-    </div>
-    <button type="button" id="pick" class="btn primary">选择文件</button>
-  </div>
-  <div id="drop-overlay" class="drop-overlay" aria-hidden="true" hidden>
-    <div>松开鼠标即可计算 .osu / .osz 或曲包文件夹</div>
-  </div>
-
-  <details id="advanced-panel" class="advanced">
-    <summary>
-      <span class="advanced-title">更多设置</span>
-      <span class="advanced-caption">切换旧版模型 / 对比 v3 / 自定义 OD 与旧版分项</span>
-      <span id="advanced-state" class="setting-badge" hidden></span>
-    </summary>
-    <div class="advanced-body">
-      <div id="star-model" class="mods" role="group" aria-label="星数模型">
-        <span class="mods-label">模型</span>
-        <button type="button" class="mod" data-model="v4" aria-pressed="true">星数 v4 <small>测试版</small></button>
-        <button type="button" class="mod" data-model="v3" aria-pressed="false">星数 v3</button>
-        <button type="button" class="mod" data-model="p1h" aria-pressed="false">P1h 旧版</button>
-        <button type="button" class="mod" data-model="cnn36" aria-pressed="false">CNN36 <small>测试版</small></button>
-        <button type="button" class="mod" data-model="both" aria-pressed="false">对比 v3</button>
-      </div>
-      <p class="model-note muted"><small id="model-note"></small></p>
-
-      <div id="mods" class="mods" role="group" aria-label="所有谱面的倍速">
-        <span class="mods-label">全局倍速</span>
-        <button type="button" class="mod" data-rate="1" aria-pressed="true">NoMod</button>
-        <button type="button" class="mod" data-rate="0.75" aria-pressed="false">HT <small>0.75×</small></button>
-        <button type="button" class="mod" data-rate="1.5" aria-pressed="false">DT <small>1.50×</small></button>
-      </div>
-
-      <label class="exp" for="experimental">
-        <input id="experimental" type="checkbox">
-        <span>实验性功能</span>
-        <small>开启后可调 OD，也可查看旧版米 / 面分项与 OD8 约定换算。网页会补算已出结果的谱。</small>
-      </label>
-
-      <div id="od-ctl" class="mods od-ctl" role="group" aria-label="OD（实验性功能）" data-custom="false" hidden>
-        <span class="mods-label">OD</span>
-        <button type="button" class="mod" data-od="file" aria-pressed="true">谱面文件</button>
-        <button type="button" class="mod" data-od="custom" aria-pressed="false">自定义</button>
-        <span class="slider-pair">
-          <input id="od-range" type="range" min="0" max="10" step="0.1" value="8" aria-label="自定义 OD（滑条）">
-          <input id="od-num" type="number" min="0" max="10" step="0.1" value="8" inputmode="decimal" aria-label="自定义 OD">
-        </span>
-        <small>自定义 OD 会按所选判定设置重新计算。关闭实验性功能后，网页会改用谱面文件里的 OD。</small>
-      </div>
-    </div>
-  </details>
-
-  <section id="results-sec" class="results-sec" hidden>
-    <div class="results-head">
-      <h2>结果</h2>
-      <button type="button" id="clear" class="btn small">清空</button>
-    </div>
-    <div id="results"></div>
-  </section>
-
-  </div>
-  <section class="help" aria-label="说明">
-    <h2>说明</h2>
-    <details>
-      <summary>星数是什么意思</summary>
-      <p>平均要多强的玩家，才能在这张谱上打到 96% 的准确率（stable ScoreV1 口径，默认用谱面文件里的 OD）。数越大越难。</p>
-    </details>
-    <details>
-      <summary>米段位 / 面段位</summary>
-      <p>把这张谱和 REFORM / LN 段位谱用同一模型、同一标准比较，看它排在哪两段之间；不代表能通过对应段位。</p>
-      <ul>
-        <li>米段位：用总星数（96% 准确率，ScoreV1）和 REFORM 1st … 10th、Alpha … Eta 的整段（Marathon）读数比较。</li>
-        <li>面段位用 97% 准确率（ScoreV2）的谱面读数与 LN Dan Courses v2 6th 到 15th 的整段实测读数比较。低于 6th 时，以 6th 到 10th 的斜率线性外推至 1st，并注明“外推”。</li>
-        <li>“偏 8th”表示更靠近 8th，“居中”表示落在两段之间的中间三分之一。两段读数非常接近时，网页会合成一档，例如“2nd–3rd”。</li>
-        <li>长条占物件不到 15% 的谱，面段位变灰，只作参考。总星数标了“不可靠”时，段位也不可靠。</li>
-        <li>调速后，用当前倍速的读数和 NoMod 段位谱比较。</li>
-        <li>主读数和四首连起来的整段（Marathon）比。整段比单曲长、读数偏高，所以单曲按整段换算会显得低一点。下面另给一行“米段位（按单曲）”：用 REFORM 官方单曲换算，每段只有 2–6 首，误差约 ±0.15 段；Eta 没有单曲，高于 Zeta 的部分是外推。另外，段位谱标注的 OD 常比谱面文件里的高（Alpha 以上多为 OD 9），按文件 OD 读，段位还会再显得低约 0.1 段。</li>
-      </ul>
-    </details>
-    <details>
-      <summary>星数 v4（测试版）</summary>
-      <p>默认的星数 v4 和 v3 都按 stable ScoreV1 的 96% 准确率读难度。选“对比 v3”，可以同时看两个版本的星数、差值和 v3 的米段位。</p>
-      <p>在开发测试里，用同一玩家两小时内打的两张谱比较表现，v4 判断哪张更难的判对率是 81.48%，v3 是 80.93%。每个 10 秒段也用 v4 的星数刻度，可以直接看这张谱哪段最吃力。</p>
-      <p>v4 的总星数已检验 NoMod 和 DT，均使用谱面文件 OD。其他倍速和自定义 OD 的读数未经检验。</p>
-    </details>
-    <details>
-      <summary>怎样看八类键型分项和逐秒高亮</summary>
-      <p>展开 v4 结果卡里的“八类键型分项”，可以查看常规多押叠、振指、长锚、乱、切、反面全按、开放松手和锁指各自的难度。某类动作太少时，卡片会略过这一项。</p>
-      <p>分项星数回答“这一类键有多难”，失分占比回答“整首刚好打到 96% 时，有多少失分落在这里”。例如，几下振指可以很难，一整段反面长条也可能占去更多失分。几种键型可以同时出现。</p>
-      <p>“长条六细类”和“技巧三细类”分别给出这张谱在各自类别中最接近的打法。“各细类匹配度”可查看整首谱与同组打法的相对接近程度，每组的读数合计约为 100%。展开“逐秒键型高亮”可查看最突出的那一秒，也可以按分钟查找其他时段。时间从第一个物件算起，采用当前倍速。</p>
-    </details>
-    <details>
-      <summary>六维键型分项（测试版）</summary>
-      <p>分项星数看这类键最难有多难，直接显示峰值。失分占比看整首刚好打到 96% 时，丢掉的分有多少落在这类键上。能显示星数的项目排在前面，再按失分占比排序。最容易拖低整首准确率的键型会先出现。各项占比可以重叠，且不含慢速或零散过渡音符，所以加起来不必刚好等于 100%。</p>
-      <ul>
-        <li>叠（jack）指同一列连按，例如 1 轨纵连或双押叠。</li>
-        <li>乱指不同列之间快速移动的单键流，例如楼梯和滚动。</li>
-        <li>切指双押切和三押切，例如单键和双押交替的长串。</li>
-        <li>技看节奏变化和手部协调，例如突然换分音或两手以不同节奏交替。</li>
-        <li>面看长条，例如反面长条中夹单点的协调难度。</li>
-        <li>耐力看打到容易累的部分时有多难，例如四首连打后半段。它可以和前五种键型重叠，所以单独显示。</li>
-      </ul>
-      <p>v4 的六维分项已在使用文件 OD 的原速非变速谱上检验。调速或自定义 OD 后，分项会注明“未经检验”。变速谱不显示六维分项，谱面中某类键很少时，该项以“—”显示。选择星数 v3、P1h 或 CNN36 时，结果卡会显示各版本的旧分项。</p>
-    </details>
-    <details>
-      <summary>版本</summary>
-      <p>默认是星数 v4 测试版（冻结日期 2026-11-23）。模型开关也可以切到星数 v3、P1h 旧版和 CNN36 测试版。</p>
-    </details>
-    <details>
-      <summary>这不是官方星数</summary>
-      <p>这不是 osu! 官方星数，也不会和它一一对应。除 HT / DT 外，不计算其他 mod（HR、EZ、HD 等）。</p>
-    </details>
-    <details>
-      <summary>倍速与全倍速曲线</summary>
-      <p>每张谱可在 0.50× 到 2.00× 之间按 0.01× 调速。拖动时先预览 BPM 和时长，松开滑条或确认数字后才计算星数。算过的倍速会保留，可以直接切回。</p>
-      <ul>
-        <li>“更多设置”里仍可给所有谱面切换到 HT、NoMod 或 DT。</li>
-        <li>全倍速曲线需要多次本地计算。两次确认后才开始，计算时可以随时取消。曲线实心点是实算值，连线是插值，点击连线可实算对应倍速。</li>
-        <li>分段曲线显示所选倍速下的实际时间。段位估计和附近段位参考谱均以段位谱的 NoMod 读数为参照。</li>
-      </ul>
-    </details>
-    <details>
-      <summary>自定义 OD 与准确率曲线</summary>
-      <ul>
-        <li>打开实验性功能后，可以用滑条或输入框自定义 OD（0–10，一位小数），也可以和 HT / DT 同时使用。</li>
-        <li>结果卡和复制的文字会显示自定义 OD 和谱面文件 OD，便于对照。</li>
-        <li>选回“谱面文件”或关掉实验性功能，就回到谱面文件里的 OD。算过的 OD 会记住，来回切换不用重算。</li>
-        <li>结果卡上的准确率曲线使用 ScoreV1。拖动图或输入 85% 到 99.5% 的准确率，就能即时查看对应星数和米段位。</li>
-      </ul>
-    </details>
-    <details>
-      <summary>什么谱会被拒绝</summary>
-      <p>不是 mania、不是 4K、物件少于 20 个的谱不会出读数。</p>
-    </details>
-    <details>
-      <summary>什么情况会标“不可靠”</summary>
-      <ul>
-        <li>有明显的滚动变速时，网页会提示读数未经检验。</li>
-        <li>带 storyboard：.osz 里有 .osb 文件，或 .osu 里有 Sprite / Animation 事件。这类可能是观赏或特效谱，读数未经检验。</li>
-        <li>难度超出已检验的排名谱范围时，网页会提示谨慎参考。</li>
-      </ul>
-      <p>标了“不可靠”的读数只能当参考，别太当真。</p>
-    </details>
-    <details>
-      <summary>隐私</summary>
-      <p>所有计算都在你本机的浏览器里完成，文件不上传。拖入本地文件命中静态预计算目录时，浏览器仅用本地算出的 MD5 前两位请求对应静态分片，不上传 .osu 文件与完整哈希。搜索全站上架谱时，浏览器按需下载公开静态索引并在本机筛选，不向任何服务器发送搜索词。模型与静态目录文件均为公开资源。</p>
-    </details>
-  </section>
-</main>
-
-<footer class="foot">
-  <div class="wrap">
-    <p><a class="fb" data-feedback href="#" target="_blank" rel="noopener">反馈 / 报告读数不对</a></p>
-    <p class="muted">先点结果旁的“复制读数信息”，再粘贴进反馈。本页面不收集、不上传任何数据。</p>
-  </div>
-</footer>
-
-<script type="module" src="js/app.js"></script>
+  </dialog>
+  <dialog id="diagnostics">
+    <div class="row heading"><h2>匿名诊断包</h2><button class="close" data-close aria-label="关闭">×</button></div>
+    <p class="muted">仅含下列计算信息。下载后可自行分享，不含谱面标识、个人档案或成绩。</p>
+    <pre id="payload"></pre>
+    <button class="primary" id="download">下载 JSON</button>
+  </dialog>
+  <script type="module" src="js/v5/app.js"></script>
 </body>
 </html>

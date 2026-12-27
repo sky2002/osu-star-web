@@ -4,9 +4,9 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { player } from './tosu-source.mjs';
-import { readMods } from '../tosu/mods.js';
+import { readMods } from '../tosu-legacy/mods.js';
 const P=JSON.parse(fs.readFileSync(new URL('../docs/model/acc-ladder.json',import.meta.url)));
-const file=fs.readFileSync(new URL('../tosu/counter.js',import.meta.url),'utf8').replace(/\r\n/g,'\n');
+const file=fs.readFileSync(new URL('../tosu-legacy/counter.js',import.meta.url),'utf8').replace(/\r\n/g,'\n');
 const src=file.replace(/^import .*;$/gm,'').replace(/import\.meta\.url/g,"'http://local/counter.js'")
   .replace('connect();\nconnectSettings();\nloadDanReferences();\nloadLadder();','');
 const node = () => ({children:[],textContent:'',append(x){this.children.push(x)},replaceChildren(){this.children=[]},
