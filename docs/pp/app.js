@@ -31,15 +31,15 @@ function card(row) {
   const diff = row.sr - row.star;
   const delta = write('.comparison span', signed(diff));
   delta.className = diff > 0 ? 'pos' : 'muted';
-  delta.title = '官方 SR − V5 公共星数';
+  delta.title = '官方 SR − V5 谱面星，越正说明官方标星越高、相对越容易出 PP';
   const impact = row.impact;
   if (impact) {
     const pct = impact.delta * 100;
     const change = Math.abs(pct) < .005 ? (pct > 0 ? '+微量' : '−微量') : signed(pct) + '%';
     const label = write('.influence b', impact.label + ' ' + change);
     label.className = pct > 0 ? 'pos' : 'neg';
-    label.title = '该轴对预计准度的影响（百分点）';
-  } else write('.influence b', '中性');
+    label.title = '这一项键型把你在这张谱的预计 ACC 拉高或拉低了多少（百分点）';
+  } else write('.influence b', '影响不大');
   write('.expected strong', row.pp.toFixed(1));
   write('.expected b', (row.acc * 100).toFixed(2) + '%');
   find('.official').href = 'https://osu.ppy.sh/beatmaps/' + row.bid;
@@ -67,7 +67,7 @@ function render(data) {
   if (mod !== 'nm') dtReady = true;
   $('sr-version').textContent = data.officialSrVersion;
   $('cutoff').textContent = data.sourceCutoff;
-  $('progress').textContent = '预计 PP 从高到低 ↓';
+  $('progress').textContent = '按预期 PP 从高到低 ↓';
   $('progress').title = '扫描 ' + count(data.scanned) + ' 项，用时 ' + data.ms.toFixed(1) + ' ms';
   $('total').textContent = count(data.total);
   page = data.page;
@@ -77,7 +77,7 @@ function render(data) {
   pager.hidden = data.pages < 2;
   empty.hidden = !!data.total;
   if (!data.total) {
-    empty.querySelector('p').textContent = '没有符合条件的谱面，可降低最低准度或清除关键词。';
+    empty.querySelector('p').textContent = '没筛到符合条件的谱，可以把「最低预计 ACC」调低一点，或清空搜索词。';
     $('retry').textContent = '重置筛选';
     $('retry').onclick = () => {
       $('query').value = '';
@@ -95,8 +95,8 @@ function request(number = 1) {
   const id = ++generation;
   results.setAttribute('aria-busy','true');
   empty.hidden = true;
-  if (!dtReady && mod !== 'nm') $('progress').textContent = '读取 DT 数据 · 6.90 MB…';
-  else if (!results.children.length) $('progress').textContent = '正在读取目录…';
+  if (!dtReady && mod !== 'nm') $('progress').textContent = '正在加载 DT 谱面数据（约 6.90 MB）…';
+  else if (!results.children.length) $('progress').textContent = '正在加载 NM 目录…';
   cancelAnimationFrame(frame);
   frame = requestAnimationFrame(() => {
     if (!state) return;
@@ -107,7 +107,7 @@ function request(number = 1) {
         worker.terminate();
         worker = null;
         pendingState = state;
-        failure('推荐模块加载失败，请检查网络后重试。');
+        failure('PP 推荐模块加载失败，请检查网络后点重试。');
       };
     }
     const options = {client, mod, page:number, minAcc:Number($('min-acc').value),
@@ -132,11 +132,11 @@ function onState({profile, params, plays, matched}) {
   $('level-label').textContent = !player ? '目标 96% 水平' : profile.calibration ? '校准后 96% 水平' : '当前 96% 水平';
   if (player) {
     $('pp-level').textContent = publicLevel(player.level, params).toFixed(2) + '★';
-    $('profile-note').textContent = count(matched) + ' 局成绩 · ' +
-      (matched < 3 ? '样本较少，预测置信度低' : player.u.some(Boolean) ? '已计入个人四轴偏科' : '偏科中性');
+    $('profile-note').textContent = '基于 ' + count(matched) + ' 局成绩 · ' +
+      (matched < 3 ? '局数较少，仅供参考' : player.u.some(Boolean) ? '已计入你的四轴偏科' : '暂未估出偏科');
   } else {
     showTarget();
-    $('profile-note').textContent = '中性试看 · 不计偏科';
+    $('profile-note').textContent = '试看模式 · 暂未计入个人偏科';
   }
   $('exclude-played').disabled = !seen.length;
   $('boost').disabled = !player?.u.some(Boolean);

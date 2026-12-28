@@ -151,7 +151,7 @@ export function createDbPanel({ store, refresh }) {
     fitting = account.value;
     $('scanPick').disabled = $('scanOptions').disabled = true;
     apply.disabled = account.disabled = true;
-    message('正在拟合个人水平与四轴偏科…');
+    message('正在估算个人水平与四轴偏科…');
     worker.postMessage({ type: 'fit', name: fitting });
   };
 

@@ -37,8 +37,8 @@ function affinities({profile,plays}) {
   const available = plays.some(p => p.rating?.v);
   bars.hidden = !available;
   $('affinity-note').textContent = available
-    ? '中线为零，向右为正。每项系数与对应的谱面特征 v[0..3] 相乘，影响单谱预计准度。'
-    : '仅凭公共星还无法估计偏科。请先为成绩匹配谱面。';
+    ? '绿条擅长，红条偏弱；只用来预测你本人的 ACC，谱面星数不变。'
+    : '只手填星数算不出偏科，导入成绩或选具体谱面后就会显示。';
   if (!available) return;
   const max = Math.max(.005,...profile.u.map(Math.abs));
   bars.replaceChildren(...AXES.map((label,i) => {
@@ -47,7 +47,7 @@ function affinities({profile,plays}) {
     bar.append(el('em',''));
     const color = paintBar(bar,value,max);
     const delta = Math.abs(value) < .0005 ? '0.000' : (value > 0 ? '+' : '') + value.toFixed(3);
-    row.append(el('small','v[' + i + ']'),el('span',label),bar,el('b',delta,color));
+    row.append(el('span',label),bar,el('b',delta,color));
     return row;
   }));
 }
@@ -58,7 +58,7 @@ function showPeak(peak, level) {
   if (!peak) return;
   const {peakLevelPub,peakDate} = peak;
   const month = peakDate.slice(0,7);
-  box.title = `历史巅峰 ${peakLevelPub.toFixed(2)}★（${peakDate}，UTC 节点）`;
+  box.title = `历史巅峰 ${peakLevelPub.toFixed(2)}★（约 ${peakDate}）`;
   if (Math.abs(level - peakLevelPub) <= 1e-10) box.textContent = '当前即巅峰';
   else {
     const time = el('time', '（' + month + '）');
@@ -71,8 +71,8 @@ function trend({profile,params,peakIndex}) {
   const history = (profile.history ?? []).map(({day,level}) => ({day,star:publicLevel(level,params)}));
   const box = $('trend');
   if (history.length < 2 || !history[peakIndex]) {
-    box.replaceChildren(el('p','积累两个时间节点后，这里会显示变化曲线。','muted'));
-    $('trend-note').textContent = '每 14 天为一个时间段，只统计有匹配成绩的时间段。';
+    box.replaceChildren(el('p','在不同两周里都有成绩后，这里会画出你的水平走势。','muted'));
+    $('trend-note').textContent = '每 14 天合算一个点，没打歌的时段会自动跳过。';
     return;
   }
   const start = history[0].day, end = history.at(-1).day;
@@ -104,7 +104,7 @@ function trend({profile,params,peakIndex}) {
     </g>
     <text x="40" y="158">${date(start*dayMs)}</text><text x="${width-5}" y="158" text-anchor="end">${date(end*dayMs)}</text>
   </svg>`;
-  $('trend-note').textContent = '星标为历史巅峰。节点日期按 UTC 计算，水平校准不改变历史曲线。';
+  $('trend-note').textContent = '五角星是历史巅峰；临时水平校准不会改动历史曲线。';
 }
 let recent = [];
 function more() {
@@ -133,7 +133,7 @@ function render(state, calibration) {
   $('demo').textContent = demo ? '退出示例' : '示例体验 ↗';
   $('name').textContent = player || (total ? '本机手填' : '我的档案');
   $('summary').textContent = total ? `共 ${total} 局 · 已匹配 ${matched} 局 · 待匹配 ${pending} 局`
-    : '导入后可在谱面评星和 PP 推荐中使用这份档案';
+    : '导入后，谱面评星和 PP 推荐都会自动用这份档案';
   // The shared profile shell includes historically excluded charts in incomplete.
   const special = plays.filter(p => p.excluded).length;
   if (incomplete > special) $('summary').textContent += ` · 未完局 ${incomplete - special} 局`;
@@ -150,24 +150,24 @@ function render(state, calibration) {
     $('level').parentElement.dataset.tier = starTier(level);
     const peak = profile.peakIndex == null ? historicalPeak(profile.history, params) : profile;
     showPeak(peak, level);
-    $('level-notes').textContent = (matched < 3 ? '仅有 ' + matched + ' 局，置信度低。' : '') +
-      (profile.calibration ? '按校准后的水平估计，' : '按最近节点估计，') +
-      '在偏科影响中性的谱面上，达到约 96% 准度对应的 V5 公共星数。';
+    $('level-notes').textContent = (matched < 3 ? '目前只有 ' + matched + ' 局，估得还不稳。' : '') +
+      (profile.calibration ? '按校准后的水平估算：不挑谱的话，你现在大概能稳打 96% ACC 的星数。'
+        : '不挑谱的话，你最近大概能稳打 96% ACC 的星数。');
     affinities(state);
     current = {profile, params, peakIndex:peak?.peakIndex};
     trend(current);
   } else if (incomplete && !pending) {
-    $('starter-title').textContent = '还需要完整的 4K 成绩';
+    $('starter-title').textContent = '还需要常规 4K 的完整过关成绩';
     $('starter-copy').textContent = special
-      ? 'SV、故事板等特殊谱及未完局不参与水平估算。请导入常规 4K 谱的完整成绩。'
-      : '现有成绩的判定数与整谱不符，未参与水平估计。请导入完整成绩或手填准度。';
+      ? 'SV 变速谱、故事板谱和未打完的局不会算进水平，请导入常规 4K 谱的完整过关成绩。'
+      : '现有成绩的判定数与整谱对不上，未算进水平。请导入完整成绩或手填准度。';
   } else {
-    $('starter-title').textContent = total ? '还需要配对谱面' : '从一局成绩开始';
+    $('starter-title').textContent = total ? '还缺原谱，暂时算不出星数' : '从一局成绩开始';
     $('starter-copy').textContent = !total
-      ? '有一局可匹配的成绩，就能在谱面评星页查看预计准度。没有成绩文件，也可以手动记录最近打过的谱。'
+      ? '只要有 1 局有效成绩，就能在评星页看单谱预计 ACC。手头没有成绩文件，也可以直接手填几局最近打的谱。'
       : plays.some(p => p.needsReplay)
-        ? '旧档案中的待重判成绩需要重新导入 .osr 回放。搭配 .osu 或 .osz 原谱即可按键重判。'
-        : '请补充对应的 .osu 或 .osz，或点击「重新匹配」。自定义倍速缺少目录读数时，需要原谱才可计算。';
+        ? '旧档案里的待重判成绩需要重新导入 .osr 回放，搭配对应的 .osu / .osz 原谱就能重算准度。'
+        : '把对应的 .osu / .osz 拖进来（或在上面展开「补算未收录谱与改速谱」选曲包目录），然后点「重新匹配」。改速成绩在目录里没有对应倍速时，也需要原谱才能算。';
   }
   recent = [...plays].sort((a,b) => b.at-a.at);
   $('rows').replaceChildren();

@@ -12,7 +12,7 @@ export function wireManual(context, getSelection) {
     const row = el('div','','entry');
     row.innerHTML = `<label>谱面<select></select></label>
       <label class="speed">倍速<input type="number" inputmode="decimal" min="0.25" max="4" step="0.01" required></label>
-      <label class="stars">V5 公共星<input type="number" inputmode="decimal" step="any" min="0.001" required placeholder="5.20"></label>
+      <label class="stars">V5 谱面星<input type="number" inputmode="decimal" step="any" min="0.001" required placeholder="5.20"></label>
       <label>准度 %<input class="accuracy" type="number" inputmode="decimal" min="0" max="100" step="any" placeholder="96.00" required></label>
       <button type="button" class="close" aria-label="删除该局">×</button>`;
     const select = row.querySelector('select');
@@ -53,7 +53,7 @@ export function wireManual(context, getSelection) {
     const row = Array.from(box.children).find(r => !r.querySelector('.accuracy').value
       && !r.querySelector('.stars input').value);
     if (!row && box.childElementCount >= 5) {
-      results.replaceChildren(el('p','每次最多记录 5 局，请先保存或移除一局。'));
+      results.replaceChildren(el('p','一次最多填 5 局，请先保存或删掉一行。'));
       return;
     }
     resetSearch();
@@ -84,7 +84,7 @@ export function wireManual(context, getSelection) {
         button.onclick = () => choose(c);
         return button;
       }));
-      if (!matches.size) results.append(el('p','暂未收录，请导入对应谱面或直接填星数。'));
+      if (!matches.size) results.append(el('p','目录里没找到这张谱，可以直接拖入原谱，或选「直接填星数」。'));
     },160);
   };
   search.onkeydown = e => {
@@ -108,7 +108,7 @@ export function wireManual(context, getSelection) {
   $('entry-form').onsubmit = async event => {
     event.preventDefault();
     $('save').disabled = true;
-    $('entry-status').textContent = '正在拟合…';
+    $('entry-status').textContent = '正在算档案…';
     const {selected, rating, rate} = getSelection();
     try {
       const rows = [];
@@ -129,7 +129,7 @@ export function wireManual(context, getSelection) {
       const result = await addManualPlays(rows,context);
       await context.refresh();
       dialog.close();
-      notice([`已记录 ${rows.length} 局，个人预测已更新。`,...result.warnings].join(' '));
+      notice([`已记入 ${rows.length} 局，预计 ACC 已更新。`,...result.warnings].join(' '));
     } catch (err) { $('entry-status').textContent = err.message; }
     finally { $('save').disabled = false; }
   };

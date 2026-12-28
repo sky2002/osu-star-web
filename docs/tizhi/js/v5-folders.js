@@ -65,7 +65,7 @@ export function wireImport(context) {
       if (folders.length) await scanFolders(folders, selected, accept, active.signal);
       active.signal.throwIfAborted();
       if (selected.length || retry) await context.history(selected, retry);
-      else notice('未找到可用文件。请在退出游戏后拖入 client.realm、成绩、回放或含原谱的文件夹。',true);
+      else notice('没找到能导入的文件。stable 请拖 scores.db 或 .osr；lazer 请先退出游戏再拖 client.realm（可连同 files/ 一起拖）。',true);
     } catch (err) {
       if (!active.signal.aborted) notice('读取文件夹失败，请用「选文件夹」重试。' + err.message,true);
     } finally {

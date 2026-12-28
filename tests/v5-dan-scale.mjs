@@ -79,9 +79,9 @@ test('LN 和并档在完整段位名后标高低', () => {
 test('两端外推在半档以内（含）标高低，超过半档标高于或低于', () => {
   // The merged scale has z = 1, 4, 7, so one tier spans 3 units at either end.
   for (const [dist, below, above] of [
-    [0.3, '1st 低（外推）', '4th 高（外推）'],
-    [0.5, '1st 低（外推）', '4th 高（外推）'],
-    [0.8, '低于 1st（外推）', '高于 4th（外推）'],
+    [0.3, '1st 偏下（超范围）', '4th 偏上（超范围）'],
+    [0.5, '1st 偏下（超范围）', '4th 偏上（超范围）'],
+    [0.8, '低于 1st（超范围）', '高于 4th（超范围）'],
   ]) {
     for (const [kind, z_dan_pub, label] of [['below', 1 - 3 * dist, below], ['above', 7 + 3 * dist, above]]) {
       const result = estimateDan({ z_dan_pub }, references)
@@ -98,7 +98,7 @@ test('插值和两端外推连续、单调，明确标记越界', () => {
   assert.equal(at(7).extrapolated, false)
   for (const z of [-1, 8]) {
     assert.equal(at(z).extrapolated, true)
-    assert.match(at(z).label, /外推/)
+    assert.match(at(z).label, /超范围/)
   }
   for (let n = -20; n < 100; n++) assert.ok(at(n / 10).position < at((n + 1) / 10).position)
 })

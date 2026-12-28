@@ -71,9 +71,10 @@ function personal() {
   }
   const result = predictAccuracy(account.profile, rating, {params:account.params, method:$('method').value});
   $('prediction').textContent = (result.acc * 100).toFixed(2) + '%';
-  $('confidence').textContent = result.confidence === 'low' ? '低置信' : account.matched + ' 局';
+  $('confidence').textContent = result.confidence === 'low' ? '样本少' : '基于 ' + account.matched + ' 局';
+  $('confidence').title = result.confidence === 'low' ? '目前不到 3 局，估得还不稳' : '';
   $('gap').className = result.gap96 >= 0 ? 'pos' : 'neg';
-  $('gap').replaceChildren(el('span', '距 96% 线'), el('b',signed(result.gap96*100) + ' 个百分点'));
+  $('gap').replaceChildren(el('span', result.gap96 >= 0 ? '高出 96% 线' : '离 96% 还差'), el('b', signed(result.gap96*100) + '%'));
   if ($('method').value === 'P1_prior') $('gap').append(el('span',signed(result.gapStars) + '★'));
   const max = Math.max(.05,...result.impacts.map(x => Math.abs(x.stars)));
   const effects = $('impacts');
@@ -90,14 +91,14 @@ function personal() {
     accLabel.textContent = impactDelta(acc*100);
   }
   const warnings = [...result.warnings];
-  if ($('effects').hidden) warnings.push('只有公共星时无法估计偏科。请选择谱面记录成绩，或导入谱面和成绩。');
+  if ($('effects').hidden) warnings.push('只填了星数没选具体谱面，算不出四轴偏科；选谱记录或导入成绩后就能看。');
   $('warnings').textContent = warnings.join(' ');
 }
 
 async function dan() {
   const scale = await references();
   const value = estimateDan(rating,scale,$('dan-group').value);
-  $('dan').textContent = value?.label ?? (!scale ? '段位参照暂不可用' : '暂无对应的段位读数');
+  $('dan').textContent = value?.label ?? (!scale ? '段位参考表暂不可用' : '这张谱暂无段位估算');
 }
 function draw() {
   plots.curve([...points.values()],rate,rating?.star_pub ?? points.get(rate)?.star_pub,selected.available);
@@ -116,12 +117,12 @@ function show(single, publicResult = single) {
   display = publicResult;
   showReadings();
   if (rating) points.set(rate,{rate,star_pub:rating.star_pub});
-  if (paused) $('curve-note').textContent = '已暂停 · 保留 ' + points.size + ' 个倍速读数';
+  if (paused) $('curve-note').textContent = '已暂停 · 保留已算的 ' + points.size + ' 个倍速';
   $('star').textContent = display ? display.star_pub.toFixed(2) : '—';
   document.querySelector('.public').dataset.tier = starTier(display?.star_pub);
-  $('model').textContent = !display ? '等待读数' : display.mode === 'dual' ? 's17 + s29 · 双底模'
-    : display.sliced ? (display.interpolated ? '示例 · 插值' : '示例 · 离线实测')
-    : selected.source === 'catalog' ? 's17 · 离线目录' : 's17 · 单底模';
+  $('model').textContent = !display ? '等待计算' : display.mode === 'dual' ? '双底模均值'
+    : display.sliced ? (display.interpolated ? '示例估算' : '示例谱面')
+    : selected.source === 'catalog' ? '离线目录' : '本地实算';
   draw();
   plots.segments(rating?.segments, Boolean(rating?.sliced));
   personal();
@@ -154,17 +155,17 @@ async function infer(rev) {
       store.putRating(chart.md5, speed, {...total,n_obj,n_ln,title}).catch(() => notice('此读数未能写入本机缓存。',true));
     }
     if (!$('dual').checked) return;
-    if (!dualHit) $('dual-result').textContent = '正在校验第二份模型…';
+    if (!dualHit) $('dual-result').textContent = '正在跑第二套模型…';
     const dual = dualHit || await (item ? pack.read(item, speed, true) : client.infer(chart.chartId,speed,{dual:true}));
     if (rev !== generation) return;
     show(single, dual);
-    $('dual-result').textContent = `s17 为 ${single.star_pub.toFixed(3)}★，主卡与诊断 JSON 的公共星使用双底模均值 ${dual.star_pub.toFixed(3)}★。下方原始读数、段位、个人预测与曲线仍取 s17。`;
+    $('dual-result').textContent = `主模型（s17）为 ${single.star_pub.toFixed(3)}★，双模型均值 ${dual.star_pub.toFixed(3)}★（已更新到主卡）。下方原始读数、段位、曲线和个人预计 ACC 仍以主模型为准。`;
   } catch (err) {
     if (rev !== generation || err.name === 'AbortError') return;
     if ($('dual').checked && rating) {
       $('dual').checked = false;
       if (item) item.dual = false;
-      $('dual-result').textContent = '校验未完成，保留 s17。' + err.message;
+      $('dual-result').textContent = '复核未完成，继续使用主模型。' + err.message;
     } else if (chart.example) {
       const sample = exampleRating(speed);
       show({...sample,sliced:true});
@@ -191,8 +192,8 @@ function setRate(next, immediate = false, direction = 0) {
   client.cancel('legacy');
   const fromCatalog = selected.source === 'catalog';
   $('compare').disabled = fromCatalog;
-  $('comparison').textContent = fromCatalog ? '旧版模型需要原始谱面。' : '仅在点击对比时加载所选模型。';
-  $('dual-result').textContent = fromCatalog ? '当前为离线目录读数，导入原谱后可用双底模校验。' : defaultDual;
+  $('comparison').textContent = fromCatalog ? '对比旧模型需要拖入原谱。' : '点「加载并对比」后才会下载对应旧模型。';
+  $('dual-result').textContent = fromCatalog ? '目录谱不支持双模型复核，拖入原谱后可开启。' : defaultDual;
   rate = speed;
   if (packItem) {
     packItem.rate = rate;
@@ -236,7 +237,7 @@ function stopCurve() {
   client.cancel('curve');
   $('stream').textContent = '继续计算';
   $('stream').onclick = stream;
-  $('curve-note').textContent = '已暂停 · 保留 ' + points.size + ' 个倍速读数';
+  $('curve-note').textContent = '已暂停 · 保留已算的 ' + points.size + ' 个倍速';
 }
 function startCurve(rev) {
   if (!packItem) return stream();
@@ -245,7 +246,7 @@ function startCurve(rev) {
   $('stream').hidden = false;
   $('stream').onclick = stopCurve;
   $('stream').textContent = '停止计算';
-  $('curve-note').textContent = '正在计算 · ' + points.size + ' 个倍速读数';
+  $('curve-note').textContent = '计算中 · 已出 ' + points.size + ' 个倍速';
   setTimeout(() => { if (rev === series) void stream(); }, 160);
 }
 async function stream() {
@@ -264,12 +265,12 @@ async function stream() {
         nav.pack.total(packItem, rating);
       } else if (rating) points.set(rate,{rate,star_pub:rating.star_pub});
       else failure = error;
-      $('curve-note').textContent = '正在计算 · ' + points.size + ' 个倍速读数';
+      $('curve-note').textContent = '计算中 · 已出 ' + points.size + ' 个倍速';
       draw();
     }});
   } catch (err) { failure = err.message; }
   if (rev !== series) return;
-  $('curve-note').textContent = failure || '已计算 ' + points.size + ' 个倍速 · 点击曲线调速';
+  $('curve-note').textContent = failure || '已计算 ' + points.size + ' 个倍速 · 点曲线可直接调速';
   $('stream').hidden = !missingRates(points).rates.length;
   $('stream').textContent = failure ? '重试' : '补齐 0.01×';
   $('stream').onclick = stream;
@@ -319,10 +320,10 @@ async function selectChart(chart, initialRate = 1) {
   for (const row of values) if (!points.has(row.rate)) points.set(row.rate,row);
   draw();
   if (!values.length && chart.source !== 'catalog') return startCurve(rev);
-  $('curve-note').textContent = (chart.example ? '示例实测' : '离线目录') + ' · ' + values.length + ' 个倍速 · 点击曲线调速';
+  $('curve-note').textContent = (chart.example ? '示例自带 ' : '离线目录 · ') + values.length + ' 个倍速 · 点曲线可直接调速';
   const missing = missingRates(points);
   if (chart.source === 'catalog') {
-    $('curve-note').textContent = '目录实测 ' + values.length + ' 档 · 导入原谱可自由调速并查看局部难度';
+    $('curve-note').textContent = '目录自带 ' + values.length + ' 档倍速 · 拖入原谱可自由调速并查看局部难度';
   }
   $('stream').hidden = !missing.rates.length || chart.source === 'catalog';
   $('stream').textContent = missing.fine ? '补齐 0.01×' : '补算曲线';
@@ -402,9 +403,9 @@ function search() {
       };
       return b;
     }));
-    if (catalog && !matches.length) menu.append(el('p','未找到匹配的 4K 谱面。可直接导入 .osu 或曲包。'));
-    if (catalog) menu.append(el('p','离线目录收录 22,668 张 4K 谱面，提供 0.50× 至 2.00× 共 7 档实测读数。'));
-    if (!catalog) menu.append(el('p','离线目录暂不可用，已搜索本地谱面。' + (matches.length ? '修改搜索词可重试。' : '按回车重试。')));
+    if (catalog && !matches.length) menu.append(el('p','目录里没找到这张 4K 谱，直接把 .osu 或 .osz 拖进来也能算。'));
+    if (catalog) menu.append(el('p','离线目录收了 22,668 张 4K 谱，自带 0.50×–2.00× 共 7 档倍速星数。'));
+    if (!catalog) menu.append(el('p','离线目录暂不可用，当前只搜了本地谱面。' + (matches.length ? '改词可重试。' : '按回车重试。')));
   },160);
 }
 $('search').oninput = search;
@@ -466,6 +467,10 @@ $('dan-group').onchange = dan;
 $('dan-help').onclick = () => {
   $('dan-info').hidden = !$('dan-info').hidden;
   $('dan-help').setAttribute('aria-expanded', !$('dan-info').hidden);
+};
+$('acc-help').onclick = () => {
+  $('acc-info').hidden = !$('acc-info').hidden;
+  $('acc-help').setAttribute('aria-expanded', !$('acc-info').hidden);
 };
 $('rate').oninput = e => setRate(e.target.valueAsNumber);
 $('rate').onkeydown = e => {

@@ -62,7 +62,7 @@ export function readMods(mods) {
   // Some tosu frames report a default rate of 1 alongside DT/HT. An explicit
   // lazer speed setting (including 1.00) always describes the chosen clock.
   const rate = custom ?? (reported != null && reported !== 1 ? reported : standard ?? 1);
-  if (odAdjusted) notes.push('V5 按文件 OD 计算，Mod 判定窗仅供参考');
+  if (odAdjusted) notes.push('按原谱 OD 算星，不计改判定 Mod');
   if (ignored.length) notes.push(`已忽略 ${ignored.join(' ')}`);
   const recordable = !odAdjusted && !ignored.some(ac => UNRECORDED.has(ac));
   // The legacy bit mask includes the DT bit for NC.

@@ -76,9 +76,9 @@
         <div class="row metadata" id="metadata"></div>
       </div>
       <div class="public">
-        <span class="public-label">V5 公共星数</span>
+        <span class="public-label" title="固定按零偏科算，所有人看同一张谱星数一样；你的偏科只用来预测个人 ACC">V5 谱面星数</span>
         <div class="big-number"><i data-icon="star"></i><strong id="star">—</strong></div>
-        <small id="model">s17 · 单底模</small>
+        <small id="model">本地实算</small>
       </div>
     </article>
     <div class="board">
@@ -120,13 +120,18 @@
       <div class="stack analysis">
         <section class="panel acc">
           <div class="row heading">
-            <h2><i data-icon="target"></i>个人预计 ACC</h2>
+            <h2><i data-icon="target"></i>个人预计 ACC<button id="acc-help" class="help-btn" aria-expanded="false" aria-controls="acc-info" aria-label="预计 ACC 怎么看？"><i data-icon="help"></i></button></h2>
             <button class="text" id="edit" data-profile hidden>管理档案<i data-icon="arrow"></i></button>
+          </div>
+          <div id="acc-info" class="help-info muted" hidden>
+            <p><strong>常态发挥参考，不是初见必打分</strong>：按你平时最好的过关成绩、当前水平和四轴偏科推算，最适合横向比较哪张谱更顺手、哪张踩短板。</p>
+            <p><strong>谱面星数与个人星数分开算</strong>：左侧的 V5 谱面星数固定按零偏科算，所有人看同一张谱都一样；右侧结合你偏科算出的个人星差（考虑了你偏科后的难度变化）只用来预测你本人的 ACC，不会改谱面星数。</p>
+            <p><strong>偏科与低分说明</strong>：四项各自单独和“无偏科”对比算出，不能直接相加；显示「+微量 / -微量」代表变化不到 0.005。预计低于 88% 时，因玩家平时多半只留过关成绩（选择偏差），实际可能掉得更狠。</p>
           </div>
           <div id="cold">
             <div aria-hidden="true" class="lanes"><b></b><b></b><b></b><b></b><i data-icon="user"></i></div>
-            <h3>这张谱，我能打多少？</h3>
-            <p class="muted">手填 1–5 张最近打过的谱，或导入本地成绩，查看预计准度和距 96% 还差多少。</p>
+            <h3>这张谱，我平时大概能打多少？</h3>
+            <p class="muted">手填 1–5 张最近打过的谱，或导入本地成绩，看看常态发挥预计能出多少 ACC、离 96% 还差多远。</p>
             <div class="actions">
               <button class="soft" id="manual"><i data-icon="pen"></i>手填准度</button>
               <button data-history><i data-icon="database"></i>导入成绩</button>
@@ -136,40 +141,40 @@
             <div class="row acc-number"><strong id="prediction"></strong><span id="confidence" class="badge"></span></div>
             <p id="gap"></p>
             <div id="effects">
-              <div class="row effect-title"><h3>个人偏科影响</h3><span class="muted">星差 / ACC 百分点</span></div>
+              <div class="row effect-title"><h3>个人偏科影响</h3><span class="muted">个人星差 / ACC 增减</span></div>
               <div id="impacts"></div>
-              <p class="small muted">正值表示更有利，微量表示变化幅度不足 0.005。<br>每行单独计算，不能直接相加。</p>
+              <p class="small muted">绿条帮你提分，红条拖后腿；四项各自算，不能直接相加。</p>
             </div>
             <p id="warnings" class="warn small"></p>
           </div>
         </section>
         <section class="panel dan">
           <div class="row heading">
-            <h2><i data-icon="layers"></i>实验段位估算<button id="dan-help" aria-expanded="false" aria-controls="dan-info" aria-label="公共星和社区段位有什么不同？"><i data-icon="help"></i></button></h2>
+            <h2><i data-icon="layers"></i>实验段位估算<button id="dan-help" aria-expanded="false" aria-controls="dan-info" aria-label="谱面星和社区段位有什么不同？"><i data-icon="help"></i></button></h2>
             <select id="dan-group" aria-label="段位参照"><option value="reform">Reform 整段</option><option value="reformSingles">Reform 单曲</option><option value="ln">LN 整段</option></select>
           </div>
           <p id="dan"></p>
-          <p class="muted small">参照 95 张锚谱 · 独立于公共星数</p>
-          <p class="muted small" id="dan-info" hidden>同一张谱会同时算出两个分数。公共星数（star_pub）看稳定打到 96% 有多难，独立伴生段位模型（z_dan_pub）看这张谱打起来接近哪个段位。两项分开算，段位分不会加进公共星。</p>
+          <p class="muted small">对照 95 张段位参考谱 · 与谱面星分开算，仅供参考</p>
+          <p class="muted small" id="dan-info" hidden>谱面星和段位估算是两套分开算的结果：谱面星看稳打 96% 有多难，段位估算看这张谱的体感接近哪个社区段位（对照 95 张参考谱推算）。段位只作参考，不会影响谱面星数（进阶工具里对应的原始分叫 star_pub 和 z_dan_pub）。</p>
         </section>
       </div>
     </div>
     <details class="panel advanced">
-      <summary><i data-icon="tune"></i>进阶对比与诊断<span>双底模校验 · 旧模型对比 · 匿名反馈</span></summary>
+      <summary><i data-icon="tune"></i>进阶工具<span>双模型复核 · 旧版对比 · 异常反馈</span></summary>
       <div class="row options">
-        <label><input type="checkbox" id="dual">双底模校验 <small>按需下载 s29 · 4.59 MB</small></label>
-        <label>个人预测<select id="method"><option value="P1_prior">P1 点预测</option><option value="P2_prior_gh">P2 积分预测</option></select></label>
+        <label><input type="checkbox" id="dual">双模型复核 <small>按需下载备用权重 s29 · 4.59 MB</small></label>
+        <label>个人 ACC 算法<select id="method"><option value="P1_prior">标准预测（P1）</option><option value="P2_prior_gh">保守平均（P2）</option></select></label>
       </div>
-      <p class="muted small" id="dual-result">校验时取两次公共星的平均值，段位与个人预测继续使用 s17。</p>
+      <p class="muted small" id="dual-result">开启后会多跑一套模型并取谱面星均值；段位、曲线和个人预计 ACC 仍按主模型（s17）算。</p>
       <div class="row options">
         <div class="small" id="raw-readings">
-          <div class="muted" id="raw-context">s17 原始读数</div>
-          <div>V5 公共星 (star_pub) = <b id="raw-star">—</b></div>
+          <div class="muted" id="raw-context">主模型（s17）原始读数</div>
+          <div>V5 谱面星 (star_pub) = <b id="raw-star">—</b></div>
           <div>V5 段位模型分 (z_dan_pub) = <b id="raw-dan">—</b></div>
         </div>
         <button id="copy-readings" disabled>复制读数信息</button>
         <span id="copy-status" class="muted small" role="status"></span>
-        <button id="feedback"><i data-icon="file"></i>预览诊断包</button>
+        <button id="feedback"><i data-icon="file"></i>导出异常反馈</button>
       </div>
       <div class="row options">
         <label>旧模型<select id="legacy"><option>v4</option><option>v3</option><option>P1h</option><option>CNN36</option></select></label>
@@ -177,14 +182,14 @@
         <button id="compare">加载并对比</button>
         <a class="button" href="./legacy.html">打开旧版评星</a>
       </div>
-      <div class="muted small" role="status" id="comparison">仅在点击对比时加载所选模型。旧版倍速与 OD 支持范围各有不同。</div>
+      <div class="muted small" role="status" id="comparison">点「加载并对比」后才会下载对应旧模型；各旧版支持的倍速和 OD 范围不同。</div>
     </details>
     <footer></footer>
   </main>
   <dialog id="manual-dialog">
     <form id="entry-form">
       <div class="row heading"><h2>手填最近成绩</h2><button type="button" class="close" data-close aria-label="关闭">×</button></div>
-      <p class="muted">填写 1–5 局实际成绩。选谱后只需填准度。也可以直接填 V5 公共星和准度，这一局只估计水平。</p>
+      <p class="muted">填 1–5 局你最近打过且过关的成绩。搜到谱直接填 ACC；搜不到也能直接填 V5 谱面星和 ACC（不选谱只估总水平，算不出偏科）。</p>
       <div class="search">
         <i data-icon="search"></i>
         <input type="search" id="entry-search" placeholder="搜谱添加 · 歌名、难度或 ID" autocomplete="off" aria-label="搜索最近打过的谱面">
@@ -197,8 +202,8 @@
     </form>
   </dialog>
   <dialog id="diagnostics">
-    <div class="row heading"><h2>匿名诊断包</h2><button class="close" data-close aria-label="关闭">×</button></div>
-    <p class="muted">仅含下列计算信息。下载后可自行分享，不含谱面标识、个人档案或成绩。</p>
+    <div class="row heading"><h2>匿名诊断信息</h2><button class="close" data-close aria-label="关闭">×</button></div>
+    <p class="muted">发现星数异常时可下载发给开发者。只含下面这几项计算数字，不含歌名、谱面文件、账号和个人成绩。</p>
     <pre id="payload"></pre>
     <button class="primary" id="download">下载 JSON</button>
   </dialog>

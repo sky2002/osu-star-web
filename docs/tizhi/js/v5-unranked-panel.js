@@ -16,7 +16,7 @@ export function wireUnranked(context) {
     pending = state.plays.filter(p => !p.incomplete && !p.excluded && !p.needsReplay &&
       p.source !== 'manual' && !Number.isFinite(p.rating?.star_pub)).length;
     guide.hidden = !pending;
-    guide.textContent = pending ? `还有 ${pending} 局待算星。选择原谱目录，将匹配的成绩纳入水平和四轴偏科估算。` : '';
+    guide.textContent = pending ? `还有 ${pending} 局缺星数，选一下谱面文件夹就能把它们算进水平和偏科。` : '';
     update?.(pending);
   };
 }

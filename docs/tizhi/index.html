@@ -26,10 +26,17 @@
     </section>
     <section class="panel ingest">
       <div>
-        <h2><i data-icon="drop"></i>拖入本地成绩或回放</h2>
-        <p class="muted formats"><span><strong>osu!lazer</strong> 退出游戏后拖入 <strong>client.realm</strong>，离线匹配 22,668 张谱面。</span></p>
-        <p class="muted">同时拖入 files/ 文件夹可按 SHA-256 关联 .osu 与 .osr，按键重判 ScoreV1。仅有成绩时按六档换算。</p>
-        <p class="muted formats"><span>也支持 .osr、scores.json、采集包 ZIP、.osu / .osz</span><span><strong>stable</strong> scores.db、.osr</span></p>
+        <h2><i data-icon="drop"></i>导入本地成绩<button id="ingest-help" class="help-btn" aria-expanded="false" aria-controls="ingest-info" aria-label="导入与换算说明"><i data-icon="help"></i></button></h2>
+        <div class="ingest-lines muted">
+          <p class="formats"><span><strong>osu!stable</strong> 拖入游戏目录下的 <strong>scores.db</strong>（或单个 .osr 回放）</span></p>
+          <p class="formats"><span><strong>osu!lazer</strong> <strong>先退出游戏</strong>，拖入数据目录下的 <strong>client.realm</strong>（连同 files/ 一起拖，可补算未收录谱并按回放重算准度）</span></p>
+          <p class="small">也支持 .osu / .osz 原谱、采集包 ZIP 或 scores.json。只在本地读取，不上传。</p>
+        </div>
+        <div id="ingest-info" class="help-info muted" hidden>
+          <p><strong>内置离线目录</strong>：已内置 22,668 张 Ranked / Loved 4K 谱，导入成绩后断网也能直接匹配星数。</p>
+          <p><strong>为什么建议 lazer 连同 files/ 一起拖</strong>：只拖 client.realm 时，lazer 成绩按六档判定计数折算成 ScoreV1 准度；把 files/ 一起拖进来后，浏览器会按文件校验值（SHA-256）关联原谱与 .osr 回放，逐键按 ScoreV1 重判，结果更准。</p>
+          <p><strong>自动过滤范围</strong>：SV 变速谱、故事板谱、非 4K 谱和未打完的局不会算进水平和偏科。</p>
+        </div>
       </div>
       <div class="actions">
         <button class="primary" id="choose-files"><i data-icon="upload"></i>选择文件</button>
@@ -40,28 +47,28 @@
       </div>
     </section>
     <details class="panel" id="unranked">
-      <summary id="unranked-summary"><i data-icon="database"></i>本地 Unranked 谱面授权批算
+      <summary id="unranked-summary"><i data-icon="database"></i>补算未收录谱与改速谱
         <span id="unranked-running" hidden></span>
         <span id="unranked-guide" role="status" hidden></span>
-        <span>补算未收录谱与自定义倍速，也可提前缓存原速星数</span>
+        <span>选你的谱面文件夹，把没进目录的 Unranked 谱和改速成绩也算进档案</span>
       </summary>
-      <div id="unranked-modes" role="radiogroup" aria-label="批算范围">
+      <div id="unranked-modes" role="radiogroup" aria-label="补算范围">
         <label>
           <input type="radio" name="unranked" value="pending" id="unranked-pending" checked>
-          <strong>只算待匹配成绩 <b>推荐</b></strong>
-          <small>按实际游玩倍速计算，更新 96% 水平和四轴偏科。</small>
+          <strong>只算我打过的缺星成绩 <b>推荐</b></strong>
+          <small>只算你成绩单里缺星的谱，按实际打的倍速算，快且准。</small>
         </label>
         <label>
           <input type="radio" name="unranked" value="all" id="unranked-all">
-          <strong>缓存全部未收录 4K 谱</strong>
-          <small>无需先导入成绩。按原速算星，后续导入可直接匹配。</small>
+          <strong>提前算完目录里的未收录 4K 谱</strong>
+          <small>不用先导成绩，按 1.00× 原速全算一遍存进本地缓存，以后导入直接出结果。</small>
         </label>
       </div>
       <div class="row heading">
-        <p class="small">选择 stable 的 <strong>Songs/</strong> 或 lazer 的 <strong>files/</strong>。只读授权，零上传。<br>
+        <p class="small">选 stable 的 <strong>Songs/</strong> 或 lazer 的 <strong>files/</strong> 文件夹。只在本地只读扫描，不上传。<br>
           <span class="muted" id="unranked-hint"></span>
         </p>
-        <button id="unranked-choose" class="primary" aria-describedby="unranked-hint" disabled><i data-icon="folder"></i>选择目录并批算</button>
+        <button id="unranked-choose" class="primary" aria-describedby="unranked-hint" disabled><i data-icon="folder"></i>选文件夹开始算</button>
         <input type="file" id="unranked-files" webkitdirectory multiple hidden>
       </div>
       <p class="warn small" id="unranked-error" role="alert" hidden></p>
@@ -70,38 +77,40 @@
     <section class="row journal-bar">
       <div>
         <h2 id="name">我的档案</h2>
-        <p class="muted small" id="summary">导入后可在谱面评星和 PP 推荐中使用这份档案</p>
-        <div id="sources" class="row" role="group" aria-label="参与拟合的成绩来源" hidden></div>
+        <p class="muted small" id="summary">导入后，谱面评星和 PP 推荐都会自动用这份档案</p>
+        <div id="sources" class="row" role="group" aria-label="计入档案的成绩来源" hidden></div>
       </div>
       <div class="row export-bar">
-        <span class="privacy"><i data-icon="shield"></i>零上传 · 导出拟合参数、巅峰星数和月份</span>
+        <span class="privacy" title="导出的匿名文件只含估算参数、历史巅峰星数和月份，不含账号名和具体对局"><i data-icon="shield"></i>不上传 · 导出不含账号名和具体成绩</span>
         <button id="tosu" class="primary" data-export disabled><i data-icon="download"></i>导出给 tosu 插件<span>匿名 profile.json</span></button>
       </div>
     </section>
     <section class="panel starter" id="starter">
       <div class="lanes" aria-hidden="true"><b></b><b></b><b></b><b></b><i data-icon="user"></i></div>
       <h2 id="starter-title">从一局成绩开始</h2>
-      <p id="starter-copy" class="muted">有一局可匹配的成绩，就能在谱面评星页查看预计准度。没有成绩文件，也可以手动记录最近打过的谱。</p>
+      <p id="starter-copy" class="muted">只要有 1 局有效成绩，就能在评星页看单谱预计 ACC。手头没有成绩文件，也可以直接手填几局最近打的谱。</p>
       <a class="button" href="../#manual"><i data-icon="pen"></i>手填准度</a>
     </section>
     <section id="calibration" class="panel" aria-label="水平校准" hidden></section>
     <div class="overview" id="overview" hidden>
       <article class="panel level">
-        <h2><i data-icon="target"></i>96% 水平估算</h2>
+        <h2><i data-icon="target"></i>当前 96% 水平</h2>
         <div class="big-number"><i data-icon="star"></i><strong id="level">—</strong></div>
         <div id="level-peak" hidden></div>
         <p id="level-notes" class="muted"></p>
-        <a class="row" href="../">查看单谱预计准度<i data-icon="arrow"></i></a>
+        <a class="row" href="../">去评星页看单谱预计 ACC<i data-icon="arrow"></i></a>
       </article>
       <article class="panel affinities">
-        <div class="row heading"><h2><i data-icon="axes"></i>个人四轴偏科</h2><span class="badge">拟合系数 u</span></div>
+        <div class="row heading"><h2><i data-icon="axes"></i>个人四轴偏科<button id="affinity-help" class="help-btn" aria-expanded="false" aria-controls="affinity-info" aria-label="四轴偏科怎么算？"><i data-icon="help"></i></button></h2></div>
         <div id="affinity-bars"></div>
         <p id="affinity-note" class="muted small"></p>
+        <p id="affinity-info" class="help-info muted" hidden>这里展示的是你的四轴偏科系数（u），中线为 0。预测单谱 ACC 时，每项系数会和谱面对应的四轴特征（v[0..3]）相乘，算出考虑了你偏科之后的个人星差；只用来预测你本人的 ACC，谱面星数不变。</p>
       </article>
       <article class="panel trend-panel">
-        <div class="row heading"><h2><i data-icon="pulse"></i>水平变化</h2><span class="badge">14 天 / 节点</span></div>
+        <div class="row heading"><h2><i data-icon="pulse"></i>水平变化<button id="trend-help" class="help-btn" aria-expanded="false" aria-controls="trend-info" aria-label="水平曲线怎么画的？"><i data-icon="help"></i></button></h2><span class="badge">每两周一点</span></div>
         <div id="trend"></div>
         <p id="trend-note" class="muted small"></p>
+        <p id="trend-info" class="help-info muted" hidden>曲线按每 14 天（UTC 日期分桶）估算一次当时水平，只画有有效成绩的时段；五角星标记历史巅峰，临时水平校准不会改动历史曲线。</p>
       </article>
     </div>
     <section class="panel" id="log" hidden>

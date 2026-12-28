@@ -378,7 +378,7 @@ def local_charts(page, log, metrics):
         assert copied == page.inner_text("#raw-readings")
         context, star, dan = copied.splitlines()
         assert "s17" in context and "1.00×" in context
-        assert star.startswith("V5 公共星 (star_pub) = ") and float(star.split()[-1]) == original["star_pub"]
+        assert star.startswith("V5 谱面星 (star_pub) = ") and float(star.split()[-1]) == original["star_pub"]
         assert dan.startswith("V5 段位模型分 (z_dan_pub) = ") and float(dan.split()[-1]) == original["z_dan_pub"]
         assert invariant == [page.inner_text(s) for s in ("#dan", "#hard")]
         page.uncheck("#dual")
@@ -664,9 +664,9 @@ def check_profile(page, count):
     assert not page.is_visible("#cold")
     acc = float(page.inner_text("#prediction").rstrip("%"))
     assert 0 <= acc <= 100 and "96%" in page.inner_text("#gap")
-    assert "低置信" in page.inner_text("#confidence") and f"{count} 局" in page.inner_text("#warnings")
+    assert "样本少" in page.inner_text("#confidence") and f"{count} 局" in page.inner_text("#warnings")
     if acc < 88:
-        assert "选择偏差" in page.inner_text("#warnings")
+        assert "88%" in page.inner_text("#warnings") and "参考性" in page.inner_text("#warnings")
     assert page.locator("#impacts .impact span").all_text_contents() == ["长条", "常规多押叠", "四连振指", "技巧"]
     deltas = page.locator("#impacts b").all_text_contents()
     assert len(deltas) == 8 and all(d in ("+微量", "-微量") or math.isfinite(float(d.rstrip("★"))) for d in deltas)
@@ -1017,7 +1017,7 @@ def profile(page, journal, base, metrics):
     page.locator("#personal").wait_for()
     ready(page, 1, "示例谱面")
     metrics["acc"] = check_profile(page, 2)
-    assert metrics["acc"] < 88 and "选择偏差" in page.inner_text("#warnings")
+    assert metrics["acc"] < 88 and "88%" in page.inner_text("#warnings")
     assert page.evaluate("""async () => {
         const req = indexedDB.open('osu-star-v5-local');
         const db = await new Promise((resolve,reject) => {
@@ -1031,7 +1031,7 @@ def profile(page, journal, base, metrics):
     load(journal, base + "/tizhi/")
     wait(journal, "document.querySelector('#summary').textContent.includes('已匹配 2 局')")
     assert "已匹配 2 局" in journal.inner_text("#summary")
-    assert "置信度低" in journal.inner_text("#level-notes")
+    assert "估得还不稳" in journal.inner_text("#level-notes")
     assert set(journal.locator("#rows b").all_inner_texts()) == {"93.71%", "96.23%"}
     with journal.expect_download() as pending:
         journal.click("#tosu")

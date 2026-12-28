@@ -373,11 +373,12 @@ h2 .icon, summary .icon { width: 20px; height: 20px; color: var(--accent); }
 .dan h2 { font-size: 16px; gap: 6px; }
 .dan h2 .icon, .advanced summary .icon { color: var(--muted); }
 .dan select { font-size: 13px; padding: 5px 8px; background: var(--surface); }
-#dan-help { border: none; padding: 5px; margin-left: -5px; background: transparent; }
-#dan-help .icon { width: 17px; height: 17px; }
-#dan-help:is(:hover,[aria-expanded="true"]) .icon { color: var(--accent); }
+#dan-help, .help-btn { border: none; padding: 5px; margin-left: -5px; background: transparent; color: var(--muted); }
+#dan-help .icon, .help-btn .icon { width: 17px; height: 17px; }
+#dan-help:is(:hover,[aria-expanded="true"]) .icon, .help-btn:is(:hover,[aria-expanded="true"]) .icon { color: var(--accent); }
 #dan { font-size: 18px; margin: 10px 0 4px; font-weight: 700; line-height: 1.45; }
-#dan-info { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
+#dan-info, .help-info { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; font-size: 12px; line-height: 1.7; }
+.help-info p + p { margin-top: 6px; }
 .advanced { padding-block: 0; }
 .advanced[open] { padding-bottom: 18px; }
 summary { list-style: none; cursor: pointer; min-height: 54px; font-size: 15px; }

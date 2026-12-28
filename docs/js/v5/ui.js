@@ -134,29 +134,29 @@ function shell(journal, pp) {
   </div>`;
   wireTheme();
   document.querySelector('footer').innerHTML = `
-    <span>osu!mania 4K · V5${journal ? ' · <a href="./legacy.html">打开旧版四轨手记</a>' : ''}</span>
-    <span class="row"><i data-icon="shield"></i>仅在本机计算 · <span id="storage">个人数据仅保存在此浏览器</span></span>`;
+    <span>osu!mania 4K · V5${journal ? ' · <a href="./legacy.html">旧版四轨手记</a>' : ''}</span>
+    <span class="row"><i data-icon="shield"></i>本地计算不上传 · <span id="storage">档案只存在当前浏览器</span></span>`;
   document.body.insertAdjacentHTML('beforeend', `
     <div id="drop" hidden><div class="row"><i data-icon="drop"></i>松开即可导入本地文件</div></div>
     <input type="file" multiple hidden accept=".db,.zip,.osr,.osu,.osz" id="history-files">
     <dialog id="profile">
-      <div class="row heading"><h2>本机个人档案</h2><button class="close" data-close aria-label="关闭">×</button></div>
+      <div class="row heading"><h2>个人档案</h2><button class="close" data-close aria-label="关闭">×</button></div>
       <p id="owner"></p>
       <p class="muted" id="local-info"></p>
       <div class="actions">
         <button class="primary" data-history>导入成绩</button>
         ${journal||pp?`<a class="button" href="${home}#manual">手填准度</a>`:'<button id="shortcut">手填准度</button>'}
       </div>
-      <p class="small muted">可选 scores.db、采集包 ZIP 或回放。匿名档案包含拟合参数，可附巅峰星数和月份，不含账号、谱面或原始成绩。</p>
-      <button id="export" data-export disabled><i data-icon="download"></i>导出 tosu 匿名档案</button>
-      <div class="row manage"><a href="${journal ? home : history}">${journal ? '查看谱面评星' : '查看四轨手记'} ↗</a><button class="text warn" id="clear">清除记录 / 切换账号</button></div>
+      <p class="small muted">支持 stable 的 scores.db、.osr 回放或采集包 ZIP${journal ? '，以及退出 lazer 后的 client.realm' : '（lazer 的 client.realm 请在「四轨手记」页导入）'}。导出的匿名档案不含账号名、谱面和具体对局，只含估算参数与历史巅峰记录（星数和月份）。</p>
+      <button id="export" data-export disabled><i data-icon="download"></i>导出给 tosu（匿名 profile.json）</button>
+      <div class="row manage"><a href="${journal ? home : history}">${journal ? '查看谱面评星' : '查看四轨手记'} ↗</a><button class="text warn" id="clear">清空档案 / 换号</button></div>
       <p class="warn" id="profile-status" role="status"></p>
     </dialog>
-    <dialog id="confirm-clear"><h2>清除本机数据？</h2><p>将删除此站点所有 V5 版本的账号、成绩、估星缓存和档案。所有页面同时生效，无法恢复。</p>
-      <div class="actions"><button data-close>取消</button><button id="erase" class="warn">确认清除</button></div>
+    <dialog id="confirm-clear"><h2>清空本机档案？</h2><p>会删掉当前浏览器里所有 V5 成绩、档案和本地算星缓存，三个页面同步清空，删了找不回来。</p>
+      <div class="actions"><button data-close>取消</button><button id="erase" class="warn">确认清空</button></div>
     </dialog>
-    <dialog id="choose"><div class="row heading"><h2>选择一个账号</h2><button class="close" data-close aria-label="取消">×</button></div>
-      <p>本机只保存一个账号的成绩，不同账号不会合并。</p><div id="players"></div>
+    <dialog id="choose"><div class="row heading"><h2>选你的账号</h2><button class="close" data-close aria-label="取消">×</button></div>
+      <p>浏览器一次只存一个账号的成绩，不同号不会混在一起。</p><div id="players"></div>
     </dialog>`);
   for (const i of document.querySelectorAll('[data-icon]')) i.outerHTML = icon(i.dataset.icon);
   for (const b of document.querySelectorAll('[data-close]')) b.onclick = () => b.closest('dialog').close();
@@ -177,7 +177,7 @@ async function calibration() {
     }
     return {params:normalizeParams(raw),key};
   } catch {
-    notice('V5 个人预测参数未通过加载或校验。暂用独立的 r1 预览档案，原有 V5 档案不受影响。',true);
+    notice('个人预测参数加载失败，暂时切到备用预览模式，不影响你原来的 V5 档案。',true);
   }
   return {params:DEFAULT_PARAMS, key:'future-plugin-r1'};
 }
@@ -188,11 +188,11 @@ export async function setup({journal = false, pp = false, onState, onDrop, getCh
   const {params, key} = await calibration();
   const store = await openProfileStore({modelVersion:'s17-da70da5a/' + key});
   let revision = 0, busy = false;
-  const local = store.persistent ? '成绩保存在本机，谱面评星、四轨手记和 PP 推荐共享同一份档案。'
-    : '浏览器未开放本地存储。本页关闭后记录将丢失，也无法跨页同步。';
+  const local = store.persistent ? '数据只存在当前浏览器，不会上传；评星、手记、PP 推荐共用这份档案。'
+    : '当前浏览器禁用了本地存储（如无痕模式），关掉页面后数据会清空，也无法跨页同步。';
   $('local-info').textContent = local;
   if (!store.persistent) $('storage').textContent = local;
-  if (key === 'future-plugin-r1') $('storage').append(' · 个人预测使用 r1 预览参数');
+  if (key === 'future-plugin-r1') $('storage').append(' · 个人预测暂用备用参数');
   const context = {store, params, get client() { return client ??= new V5WorkerClient(); },
     choosePlayer, onProgress: msg => notice(msg)};
   async function refresh() {
@@ -218,9 +218,9 @@ export async function setup({journal = false, pp = false, onState, onDrop, getCh
       hasAxes:plays.some(p=>p.rating?.v)});
   }
   async function history(files, retry = false) {
-    if (busy) return notice('正在处理上一批成绩，请稍候。');
+    if (busy) return notice('上一批成绩还没读完，稍等一下。');
     busy = true;
-    notice('正在本机读取成绩…');
+    notice('正在本地读取成绩…');
     try {
       const api = await import('../../tizhi/js/v5-import.js');
       const options = {...context, charts:getCharts?.() ?? []};
@@ -228,7 +228,7 @@ export async function setup({journal = false, pp = false, onState, onDrop, getCh
       if (outcome.importedCharts?.length) onCharts?.(outcome.importedCharts);
       await refresh();
       const text = outcome.total ? '已匹配 ' + outcome.matched + ' / ' + outcome.total + ' 局'
-        : '已登记 ' + outcome.importedCharts.length + ' 张谱面。接下来可选择成绩或回放。';
+        : '已读入 ' + outcome.importedCharts.length + ' 张谱面，接着拖入成绩文件或回放即可。';
       notice([text, ...outcome.warnings].join(' '));
     } catch (err) { notice(err.name === 'AbortError' ? '导入已取消' : err.message, true); }
     finally { busy = false; }
@@ -259,7 +259,7 @@ export async function setup({journal = false, pp = false, onState, onDrop, getCh
     try {
       await store.clear();
       $('profile').close();
-      notice('本机成绩与档案已清除。');
+      notice('本机档案已清空。');
     } catch (err) { $('profile-status').textContent = err.message; }
   };
   store.subscribe(() => refresh().catch(err => notice(err.message,true)));

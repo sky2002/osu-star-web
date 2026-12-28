@@ -5,7 +5,7 @@ import './collector-zip.js';
 
 const api = globalThis.TZ;
 const MB = 1024 * 1024;
-const realmGuide = '请退出游戏后，重新选择一份完整、未加密的 client.realm。也可导入 osu-diff-collector 采集包 ZIP、.osr、scores.json 或含回放和原谱的文件夹。';
+const realmGuide = '请先退出游戏（osu!lazer），再重新选一份完整、未加密的 client.realm；也可以改用 osu-diff-collector 采集包 ZIP、.osr 回放、scores.json，或含回放和原谱的文件夹。';
 const database = name => /\.realm$/i.test(name) ||
   /^client(?:_\d+)?\.realm(?!\.(?:lock|note|management)\b)/i.test(name);
 const hashName = /^[\da-f]{64}$/i;

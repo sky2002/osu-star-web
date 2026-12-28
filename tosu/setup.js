@@ -119,7 +119,7 @@ function refresh() {
     : imported ? '匿名档案 · ' + player.n + ' 局样本　/　本机记录 · ' + profile.plays + ' 局'
     : '使用本机记录 · ' + profile.plays + ' 局';
   $('advice').textContent = player
-    ? '中线为 0，向右偏强，向左偏弱。' + (player.n < 3 ? '样本较少，当前为初估。' : '数值为个人偏科系数。')
+    ? '中线向右擅长，向左偏弱；只用来预测你本人的 ACC，谱面星数不变。' + (player.n < 3 ? '局数还少，目前只是初估，多打几局会更稳。' : '')
     : opts.autoRecord ? '保持卡片开启，打完 1–2 局即可查看个人偏科。' : '导入匿名档案或开启自动记局，查看个人偏科。';
   $('axes').replaceChildren(...AXES.map(axis));
   preview.update({ ...opts, reminder: profile.calibration?.active ? '校准 ' + profile.calibration.samples.length + '/3'

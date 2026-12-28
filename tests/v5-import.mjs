@@ -157,7 +157,7 @@ test('catalog public-only rows use a neutral fit and gain personal features once
   const ctx = await context(t, {[md5]: {n_obj: 2, nm: {star_pub: 5.4}}});
   const result = await importHistory([database([{}])], ctx);
   assert.equal(result.matched, 1);
-  assert.ok(result.warnings.some(msg => msg.includes('中性')));
+  assert.ok(result.warnings.some(msg => msg.includes('只用来估总水平')));
   assert.deepEqual(result.profile.u, [0, 0, 0, 0]);
   const upgraded = await importHistory([file('chart.osu', chart)], ctx);
   assert.deepEqual(upgraded.plays[0].rating, rating);

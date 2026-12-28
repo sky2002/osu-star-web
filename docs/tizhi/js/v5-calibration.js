@@ -68,7 +68,7 @@ export function recalibrate(profile, samples, params = DEFAULT_PARAMS) {
     const {acc, star_pub, star_hm, s, v} = sample ?? {};
     if (!Number.isFinite(acc) || acc < 0 || acc > 100) throw RangeError('准度范围为 0–100%。');
     if (star_pub == null ? !Number.isFinite(star_hm) : !Number.isFinite(star_pub) || star_pub < 0) {
-      throw RangeError('请输入有效的 V5 公共星。');
+      throw RangeError('请输入有效的 V5 谱面星。');
     }
     const rating = {star_pub, star_hm, s, v};
     return root(d => {

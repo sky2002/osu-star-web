@@ -98,7 +98,7 @@ test('chart changes, converts, non-4K and changing clocks are rejected, OD is a 
   assert.equal(readMods([{ acronym: 'DA', settings: { circle_size: 7 } }]).ok, false);
   for (const ac of ['HR', 'EZ', { acronym: 'DA', settings: { overall_difficulty: 0 } }]) {
     const m = readMods([ac]);
-    assert.equal(m.notes[0], 'V5 按文件 OD 计算，Mod 判定窗仅供参考');
+    assert.equal(m.notes[0], '按原谱 OD 算星，不计改判定 Mod');
     assert.equal(m.recordable, false);
     assert.equal(m.key, readMods().key);
   }
@@ -398,11 +398,11 @@ test('ignored mod labels and OD warnings refresh immediately without recalculati
   for (const ac of ['FL', 'NF', 'HR']) {
     pick([ac]);
     assert.doesNotMatch(view.notes, /HD/);
-    assert.match(view.notes, ac === 'HR' ? /文件 OD/ : new RegExp(ac));
+    assert.match(view.notes, ac === 'HR' ? /原谱 OD/ : new RegExp(ac));
     assert.equal(view.star, '5.68');
   }
   pick(['EZ', 'HD']);
-  assert.match(view.notes, /文件 OD/);
+  assert.match(view.notes, /原谱 OD/);
   assert.match(view.extra, /HD/);
   pick([]);
   assert.equal(view.extra, '');
@@ -739,8 +739,8 @@ test('P1-1: 1–2 plays and a low forecast expose both warnings through predicto
       const { textContent, title } = nodes.caution;
       assert.equal(textContent.includes('初估'), n < 3);
       assert.equal(textContent.includes('仅供参考'), low);
-      assert.equal(title.includes('置信度低'), n < 3);
-      assert.equal(title.includes('选择偏差') && title.includes('88%'), low);
+      assert.equal(title.includes('估得还不稳'), n < 3);
+      assert.equal(title.includes('参考性') && title.includes('88%'), low);
     }
   }
 });
@@ -780,7 +780,7 @@ test('W2 uses only audited 1x s17 z_dan_pub tiers from 95 unique anchors in thre
       near(estimateDan((prev.z_dan_pub + point.z_dan_pub) / 2, tiers).position,
         (prev.position + point.position) / 2);
     }
-    for (const z of [0, 50]) assert.match(danLabel(z, tiers), /外推/);
+    for (const z of [0, 50]) assert.match(danLabel(z, tiers), /超范围/);
   }
   const broken = structuredClone(refs);
   broken.audit.scales.reform.s17.z_dan_pub.tiers.reverse();
@@ -823,11 +823,11 @@ test('dan extrapolation includes half the local gap at either end and leaves exa
   ];
   for (const [dist, low, high] of [
     [0, 'REFORM 1st', 'REFORM Eta'],
-    [.000001, 'REFORM 1st 低（外推）', 'REFORM Eta 高（外推）'],
-    [.499999, 'REFORM 1st 低（外推）', 'REFORM Eta 高（外推）'],
-    [.5, 'REFORM 1st 低（外推）', 'REFORM Eta 高（外推）'],
-    [.500001, '低于 REFORM 1st（外推）', '高于 REFORM Eta（外推）'],
-    [2, '低于 REFORM 1st（外推）', '高于 REFORM Eta（外推）'],
+    [.000001, 'REFORM 1st 偏下（超范围）', 'REFORM Eta 偏上（超范围）'],
+    [.499999, 'REFORM 1st 偏下（超范围）', 'REFORM Eta 偏上（超范围）'],
+    [.5, 'REFORM 1st 偏下（超范围）', 'REFORM Eta 偏上（超范围）'],
+    [.500001, '低于 REFORM 1st（超范围）', '高于 REFORM Eta（超范围）'],
+    [2, '低于 REFORM 1st（超范围）', '高于 REFORM Eta（超范围）'],
   ]) {
     for (const [z, label, position] of [
       [5 - dist * 2, low, 1 - dist * 1.5],

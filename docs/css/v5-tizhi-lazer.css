@@ -1,5 +1,7 @@
 /* Journal additions inherit the V5 light and dark palette. */
 .ingest .formats { display: flex; flex-wrap: wrap; gap: 0 18px; margin-bottom: 2px; }
+.ingest-lines { display: grid; gap: 3px; margin-top: 4px; }
+.ingest-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 6px; }
 .formats strong { color: var(--ink); margin-right: 4px; }
 .journal .ingest, #calibration { margin-bottom: var(--gap); }
 
@@ -43,8 +45,6 @@
   font-size: 13px; font-weight: 600;
 }
 #level-peak time { font-weight: 500; white-space: nowrap; }
-#affinity-bars .impact { grid-template-columns: 2.1em 5em minmax(0,1fr) 4em; }
-#affinity-bars small { font-size: 11px; }
 
 #calibration { padding-block: 14px; }
 #calibration.away { border-color: color-mix(in srgb, var(--accent) 32%, var(--line)); }

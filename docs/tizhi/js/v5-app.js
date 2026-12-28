@@ -32,6 +32,12 @@ context = await setup({
   onCharts:rows=>rows.forEach(c=>charts.set(c.md5,c)),
 });
 context.store.subscribe(({type}) => { if (type === 'clear') charts.clear(); });
+for (const [btn, box] of [['ingest-help', 'ingest-info'], ['affinity-help', 'affinity-info'], ['trend-help', 'trend-info']]) {
+  $(btn).onclick = () => {
+    $(box).hidden = !$(box).hidden;
+    $(btn).setAttribute('aria-expanded', !$(box).hidden);
+  };
+}
 wireImport(context);
 showPending = wireUnranked(context);
 await render(local);

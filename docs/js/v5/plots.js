@@ -245,7 +245,7 @@ function segmentPlot() {
     if (width <= left + right) return;
     if (!rows.length) {
       p.frame(width, 0, []);
-      p.message('暂无局部难度数据');
+      p.message('目录谱不含局部曲线，拖入原谱即可查看');
       return;
     }
     p.message('');
@@ -342,8 +342,8 @@ function segmentPlot() {
         star.textContent = stars(rows[peak].star_pub);
         el('hard').append('最难段落 ' + duration(rows[peak]) + ' ', star);
       }
-      el('slice-note').textContent = !rows.length ? '有分段读数时，这里会标出最难的 10 秒。'
-        : (example ? '示例按原谱每 10 秒独立估算' : '每个窗口 10 秒') + ' · 放大后可横向滚动';
+      el('slice-note').textContent = !rows.length ? '拖入原谱后，这里会画出整首歌的难度起伏，并标出最难的 10 秒。'
+        : (example ? '示例按每 10 秒分段展示' : '每段按 10 秒算') + ' · 点 + 放大后可左右拖动';
       draw();
     },
   };

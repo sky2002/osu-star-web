@@ -1,6 +1,6 @@
 import { $, notice } from '../../js/v5/ui.js';
 
-const phases = {scan:'扫描目录', compute:'计算星数', fit:'更新档案', done:'批算完成', stopped:'已停止'};
+const phases = {scan:'扫描目录', compute:'算星中', fit:'更新档案', done:'全部算完', stopped:'已停止'};
 const get = name => $('unranked-' + name);
 
 function remaining(seconds) {
@@ -28,11 +28,11 @@ export function controls(context) {
       </div>
       <progress id="unranked-meter" aria-label="本地批算进度"></progress>
       <div id="unranked-stats" class="small muted">
-        <span>发现 4K 谱 <b id="unranked-found"></b></span>
-        <span>缓存命中 <b id="unranked-cached"></b></span>
+        <span>找到 4K 谱 <b id="unranked-found"></b></span>
+        <span>已缓存 <b id="unranked-cached"></b></span>
         <span>已算 <b id="unranked-computed"></b></span>
         <span>速度 <b id="unranked-speed"></b> 谱/秒</span>
-        <span>预计剩余 <b id="unranked-eta"></b></span>
+        <span>预计还要 <b id="unranked-eta"></b></span>
       </div>
       <p id="unranked-skipped" class="small muted"></p>
       <p id="unranked-warnings" class="small warn"></p>
@@ -48,9 +48,9 @@ export function controls(context) {
     pending.disabled = all.disabled = !!active;
     const empty = !count && pending.checked;
     choose.disabled = !!active || empty;
-    const hint = active ? '可随时停止。已算结果会保留，下次选同一目录即可续算。'
-      : empty ? '暂无待匹配成绩。可选「缓存全部未收录 4K 谱」提前算星。'
-      : '跳过已缓存读数、SV 和故事板谱。只缓存谱面读数，不保存原文件。';
+    const hint = active ? '随时可以点停止，算完的会留着，下次再选同一目录接着算。'
+      : empty ? '目前没有缺星成绩。如果想提前算星，可以选右边「提前算完目录里的未收录 4K 谱」。'
+      : '算过的谱、SV 变速谱和故事板谱会自动跳过；本地只存星数结果，不复制原谱。';
     get('hint').textContent = hint + (context.store.persistent ? '' : '本地存储不可用，关闭此页后结果将丢失。');
   }
   get('modes').onchange = () => {
@@ -168,7 +168,7 @@ export function controls(context) {
       if (err.name === 'AbortError') return;
       fallback = true;
       if (err.name !== 'NotAllowedError' && navigator.userActivation?.isActive) return input.click();
-      return fail('浏览器未开放目录读取。请再次点击「选择目录并批算」，改用通用文件夹选择器。');
+      return fail('当前浏览器不支持直接授权目录，请再点一次「选文件夹开始算」，会切到普通文件夹选择器。');
     }
     return run(directory);
   };

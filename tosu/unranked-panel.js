@@ -37,11 +37,11 @@ export function createUnrankedPanel({ send, busy, message }) {
     panel.hidden = !item || !(item.missing || item.custom || item.unranked || item.refined);
     if (panel.hidden) return;
     $('unrankedCount').textContent = item.missing
-      ? '另有 ' + item.missing + ' 局未收录（Unranked）4K 成绩未计入'
-      : item.custom ? '有 ' + item.custom + ' 局自定义倍速可补算' : '本地 Unranked 补算';
+      ? '还有 ' + item.missing + ' 局未收录（Unranked）谱面的成绩没算进来'
+      : item.custom ? '有 ' + item.custom + ' 局改速成绩可以补算原谱' : '本地未收录谱补算';
     const hints = [];
-    if (item.missing && kind === 'stable') hints.push('stable 仅记录模式，候选局数需读谱确认键数。');
-    if (item.custom) hints.push(item.custom + ' 局自定义倍速已按插值计入，补算后使用实测值。');
+    if (item.missing && kind === 'stable') hints.push('stable 成绩库没记录具体键数，读一下原谱才能确认是不是 4K。');
+    if (item.custom) hints.push('有 ' + item.custom + ' 局改速成绩目前是估算的，补算原谱后会换成实算星数。');
     if (item.unranked + item.refined && report.hidden) hints.push('已复用本地缓存 ' + (item.unranked + item.refined) + ' 局。');
     if (cacheFailed) hints.push('浏览器缓存受限。');
     hints.push('跳过非原生 4K、SV 和故事板谱。');

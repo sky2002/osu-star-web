@@ -46,11 +46,11 @@ function summary(plays, player, profile, warnings, importedCharts = [], demo = f
   if (pending) {
     const missing = plays.filter(p => !p.incomplete && !p.rating && (p.rate < .5 || p.rate > 2 || p.rate * 4 % 1));
     warnings.push(missing.length
-      ? `${missing.length} 局自定义倍速待补原谱，请拖入 .osu、.osz 或 files/，将按实际倍速计算。`
-      : `${pending} 局待匹配谱面或核实判定数。可重试或补充对应的 4K 原谱。`);
+      ? `有 ${missing.length} 局改速成绩待补原谱，拖入对应的 .osu / .osz 或在上方展开补算，会按实际倍速算星。`
+      : `有 ${pending} 局还没找到对应 4K 原谱，可点「重新匹配」或在上方补算未收录谱。`);
   }
   const partial = plays.filter(p => usable(p.rating) && !complete(p.rating)).length;
-  if (partial) warnings.push(`${partial} 局缺少完整谱面特征，按中性斜率估计水平，未用于四轴偏科估计。`);
+  if (partial) warnings.push(`有 ${partial} 局只填了星数（缺少谱面特征），只用来估总水平，不参与四轴偏科估算。`);
   return {profile, player, total: plays.length, matched, pending, incomplete, warnings, plays, importedCharts, demo};
 }
 
@@ -149,7 +149,7 @@ async function rejudge(rows, charts, {client, onProgress = noop, player, checkpo
   // The directory pool can already have four charts in flight.
   const width = checkpoint ? 1 : 4;
   for (const [md5, group] of groups) {
-    onProgress(`正在按 ScoreV1 重判回放 · 谱面 ${++done} / ${groups.size}…`);
+    onProgress(`正在按回放重算准度 · 谱面 ${++done} / ${groups.size}…`);
     for (let i = 0; i < group.length; i += width) {
       await checkpoint?.();
       const batch = group.slice(i, i + width);
@@ -174,7 +174,7 @@ async function rejudge(rows, charts, {client, onProgress = noop, player, checkpo
       }
     }
   }
-  if (failed) warnings.push(`${failed} 局未能读取有效按键，保留六档换算准度。`);
+  if (failed) warnings.push(`有 ${failed} 局回放读不到有效按键，已保留按判定计数折算的准度。`);
   return changed;
 }
 

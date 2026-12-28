@@ -96,7 +96,7 @@ test('P1 gap to 96%, zero plays, low confidence at 1–2, selection bias only be
     assert.equal(result.selectionBias, false)
     const hard = predictAccuracy(p, {star_hm: p.level + 3})
     assert.equal(hard.selectionBias, true)
-    assert.ok(hard.warnings.some(s => s.includes('选择偏差')))
+    assert.ok(hard.warnings.some(s => s.includes('88%') && s.includes('参考性')))
     assert.ok(hard.gap96 < 0 && hard.gapStars < 0)
   }
 })

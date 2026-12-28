@@ -424,8 +424,8 @@ export function predictAccuracy(profile, rating, {params = DEFAULT_PARAMS, metho
   const confidence = profile.count < 3 ? 'low' : 'normal'
   const selectionBias = acc < 0.88
   const warnings = []
-  if (confidence === 'low') warnings.push(`仅有 ${profile.count} 局成绩，预测置信度低。多录入几张不同类型的谱面会更稳。`)
-  if (selectionBias) warnings.push('预计准度低于 88%，已保存成绩可能偏向完成度高的对局，存在选择偏差。')
+  if (confidence === 'low') warnings.push(`目前只有 ${profile.count} 局成绩，估得还不稳，多录几张不同键型的谱会准很多。`)
+  if (selectionBias) warnings.push('预计低于 88% 时参考性会变差（实际可能掉得更狠）。')
   return {acc, gap96: acc - 0.96, gapStars: z * toStar, impacts, confidence, selectionBias, warnings}
 }
 

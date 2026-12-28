@@ -84,10 +84,10 @@ export function estimateDan(rating, references, group = 'reform') {
   let label
   if (kind === 'below') {
     const dist = (lo.z_dan_pub - z) / gap
-    label = dist <= 0.5 ? `${lo.label} 低（外推）` : `低于 ${lo.label}（外推）`
+    label = dist <= 0.5 ? `${lo.label} 偏下（超范围）` : `低于 ${lo.label}（超范围）`
   } else if (kind === 'above') {
     const dist = (z - hi.z_dan_pub) / gap
-    label = dist <= 0.5 ? `${hi.label} 高（外推）` : `高于 ${hi.label}（外推）`
+    label = dist <= 0.5 ? `${hi.label} 偏上（超范围）` : `高于 ${hi.label}（超范围）`
   } else if (f <= 0.15) label = `≈ ${lo.label}`
   else if (f >= 0.85) label = `≈ ${hi.label}`
   else label = f < 0.5 ? `${lo.label} 高` : `${hi.label} 低`

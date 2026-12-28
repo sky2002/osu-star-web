@@ -9,8 +9,8 @@ const delta = level => signed(level) + '★';
 function sampleFields(i) {
   return `<div class="cal-pair">
     <span>第 ${i} 局</span>
-    <label><span class="sr">第 ${i} 局 V5 公共星</span>
-      <input id="cal-star-${i}" type="number" inputmode="decimal" min="0" step="any" placeholder="公共星"><span>★</span></label>
+    <label><span class="sr">第 ${i} 局 V5 谱面星</span>
+      <input id="cal-star-${i}" type="number" inputmode="decimal" min="0" step="any" placeholder="谱面星"><span>★</span></label>
     <label><span class="sr">第 ${i} 局 ScoreV1 准度</span>
       <input id="cal-acc-${i}" type="number" inputmode="decimal" min="0" max="100" step="any" placeholder="准度"><span>%</span></label>
   </div>`;
@@ -20,9 +20,9 @@ function readSamples() {
   const samples = [];
   for (const i of rows) {
     const star = $('cal-star-' + i), acc = $('cal-acc-' + i);
-    if (!star.validity.valid || !acc.validity.valid) throw Error(`请检查第 ${i} 局的公共星和准度（0–100%）。`);
+    if (!star.validity.valid || !acc.validity.valid) throw Error(`请检查第 ${i} 局的谱面星和准度（0–100%）。`);
     if (!star.value && !acc.value) continue;
-    if (!star.value || !acc.value) throw Error(`请补全第 ${i} 局的公共星和准度。`);
+    if (!star.value || !acc.value) throw Error(`请补全第 ${i} 局的谱面星和准度。`);
     samples.push({star_pub:star.valueAsNumber, acc:acc.valueAsNumber});
   }
   return samples;
@@ -37,18 +37,18 @@ export function createCalibrationPanel({store, params}) {
         <p class="muted small" id="cal-hint" role="status"></p>
       </div>
       <div class="row">
-        <button class="text" id="cal-reset" hidden>一键还原</button>
+        <button class="text" id="cal-reset" hidden>还原校准</button>
         <button class="soft" id="cal-toggle" aria-expanded="false" aria-controls="cal-form">开始校准</button>
       </div>
     </div>
     <form id="cal-form" hidden novalidate autocomplete="off">
       <div>
         <div class="row pills" role="group" aria-label="校准方式">
-          <button type="button" id="cal-manual" aria-controls="cal-samples">手填成绩 · 1–3 局</button>
-          <button type="button" id="cal-slider" aria-controls="cal-offset-box">手感偏移</button>
+          <button type="button" id="cal-manual" aria-controls="cal-samples">填刚打的 1–3 局</button>
+          <button type="button" id="cal-slider" aria-controls="cal-offset-box">手感微调</button>
         </div>
         <div id="cal-samples">
-          <p class="muted small">填写新成绩的 V5 公共星和 ScoreV1 准度，空行可跳过。这些成绩只用于本次校准。</p>
+          <p class="muted small">填刚打完的 V5 谱面星和 ACC（stable 准度），没打够 3 局可以留空。只用来临时调当前水平，不会写进历史记录。</p>
           <div class="cal-fields">${rows.map(sampleFields).join('')}</div>
         </div>
         <div id="cal-offset-box" hidden>
@@ -63,7 +63,7 @@ export function createCalibrationPanel({store, params}) {
           <div class="row" aria-live="polite"><strong id="cal-level"></strong><span class="badge" id="cal-delta"></span></div>
         </div>
         <button type="submit" class="primary" id="cal-apply">应用校准</button>
-        <p class="muted small">保留四轴偏科、个人斜率和历史成绩。参与拟合的成绩变化后将自动结束校准，重新估算水平。</p>
+        <p class="muted small">只调整当前水平，保留你的四轴偏科和历史曲线；以后重新导入新成绩时，会自动按完整历史重算。</p>
       </div>
     </form>
     <p class="warn small" role="alert" id="cal-error" hidden></p>`;
@@ -150,6 +150,6 @@ export function createCalibrationPanel({store, params}) {
     const hint = away ? `距上次记录已过 ${away} 天。可以用刚打完的 1–3 局更新水平，或按手感微调。` : '';
     $('cal-hint').textContent = cal
       ? hint + `校准前 ${stars(base)} → 当前 ${stars(level(profile.level))}（${delta(level(profile.level) - base)}），四轴偏科已保留。`
-      : hint || '用刚打完的成绩或手感微调当前水平，保留四轴偏科。';
+      : hint || '手感涨了或手生了？用刚打完的 1–3 局或滑块临时微调当前水平，保留四轴偏科。';
   };
 }

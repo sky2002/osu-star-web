@@ -34,10 +34,10 @@ export function estimateDan(z, tiers, format = label => label) {
   let label;
   if (i === 0) {
     const dist = (lo.z_dan_pub - z) / span;
-    label = dist <= .5 ? `${nearest} 低（外推）` : `低于 ${nearest}（外推）`;
+    label = dist <= .5 ? `${nearest} 偏下（超范围）` : `低于 ${nearest}（超范围）`;
   } else if (i < 0) {
     const dist = (z - hi.z_dan_pub) / span;
-    label = dist <= .5 ? `${nearest} 高（外推）` : `高于 ${nearest}（外推）`;
+    label = dist <= .5 ? `${nearest} 偏上（超范围）` : `高于 ${nearest}（超范围）`;
   } else if (f <= .15 || f >= .85) label = `≈ ${nearest}`;
   else label = f < .5 ? `${nearest} 高` : `${nearest} 低`;
   return { position, label, extrapolated: i <= 0 };
