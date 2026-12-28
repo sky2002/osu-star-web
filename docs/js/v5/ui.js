@@ -72,10 +72,11 @@ export function pickFiles(button, input, handler) {
   };
 }
 
-function choosePlayer(players) {
+function choosePlayer(players, warning) {
   const dialog = $('choose');
   const box = $('players');
   box.replaceChildren();
+  if (warning) box.append(el('p', warning));
   return new Promise(resolve => {
     let choice;
     for (const {name,count} of players) {

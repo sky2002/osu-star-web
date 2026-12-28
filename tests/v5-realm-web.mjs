@@ -6,6 +6,7 @@ import {createRequire, registerHooks} from 'node:module';
 import {dirname, extname, join, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
+import {scoreRealm} from './realm-fixture.mjs';
 import {createV5Catalog} from '../docs/js/v5/catalog.js';
 import {fitProfile, importAnonymousProfile, normalizeParams, predictAccuracy, publicLevel} from '../docs/js/v5/personal-predictor.js';
 import {openProfileStore} from '../docs/js/v5/profile-store.js';
@@ -39,10 +40,10 @@ async function checkExport(store, profile) {
   assert.equal(importAnonymousProfile(text).level, theta);
 }
 
-test('the two W19 modules match the pinned release byte for byte', async () => {
+test('the W19 reader and web adapter match their pinned bytes', async () => {
   for (const [name, length, sha] of [
-    ['realm-reader.mjs', 35406, '442974083a38ca06411096ba190da4745c13359786f8a873db09549a2994d059'],
-    ['realm-v5-adapter.mjs', 6320, 'd78f038e74981d5f43fce260b707d14c8ff5124f1af41963c39170837207cd17'],
+    ['realm-reader.mjs', 36134, '25e0a9e471bf92fe2b73def18fa254264c68d66b3345a8bbc092266747616808'],
+    ['realm-v5-adapter.mjs', 4832, '9504aa215fdb8330d2a74c1f4f7859d1e5aecb1278a3571e8ad79943104dedfc'],
   ]) {
     const bytes = await readFile(new URL('../docs/tizhi/js/' + name, import.meta.url));
     assert.equal(bytes.length, length);
@@ -72,6 +73,115 @@ test('only a Realm file loads the bridge and reader, with actionable errors on c
     });
   }
   assert.deepEqual(loaded, ['realm-v5-adapter.mjs', 'realm-reader.mjs']);
+});
+
+const withAssets = db => [db, new File(['unreferenced'], 'a'.repeat(64))];
+const placeholders = [1, -1, 0, null].map((id, time) => ({name:' nAmE ', id, time}));
+const online = {name:'Name', id:2, time:4};
+const other = {name:'name', id:87654321, time:5};
+const scoresJSON = (id, time) => new File([JSON.stringify([{
+  mode:3, username:'Name', user_id:id, at:at + time * 1000,
+  md5:'2af9474cdc00229d9cbc30b7a5d9dd57', statistics:{perfect:454},
+}])], 'scores.json');
+const client = {lookupMany:async rows => rows.map(() => ({...rating, n_obj:454, n_ln:0, source:'catalog'}))};
+
+test('Realm alone and with files/ merge placeholders in either order without treating ID 2 as Guest', async t => {
+  const {readHistory} = await import('../docs/tizhi/js/v5-import-reader.js');
+  const store = await openStore(t);
+  for (const rows of [[online, ...placeholders], [...placeholders, online]]) {
+    for (const files of [[scoreRealm(rows)], withAssets(scoreRealm(rows))]) {
+      const {scores, warnings} = await readHistory(files);
+      assert.deepEqual(scores.map(s => s.player), Array(5).fill('Name'));
+      assert.deepEqual(scores.map(s => s.userId).filter(Boolean), [2]);
+      assert.doesNotMatch(warnings.join(' '), /多个在线/);
+      const result = await importHistory(files, {store, params, client, choosePlayer:assert.fail});
+      assert.equal(result.profile.count, 5);
+      assert.equal(result.player, 'Name');
+    }
+  }
+  const offline = await readHistory([scoreRealm(placeholders), scoresJSON('', 6)]);
+  assert.equal(new Set(offline.scores.map(s => s.player)).size, 1);
+  assert.equal(offline.scores.length, 5);
+  assert.ok(offline.scores.every(s => !s.userId));
+});
+
+test('Realm splits real IDs before choosing or deduplicating, with and without an offline group', async t => {
+  const {readHistory} = await import('../docs/tizhi/js/v5-import-reader.js');
+  for (const offline of [[], placeholders]) {
+    const expected = {'Name (#2)':1, 'Name (#87654321)':1};
+    if (offline.length) expected['Name (离线/无ID)'] = offline.length;
+    for (const rows of [[online, ...offline, other], [other, ...offline, online]]) {
+      for (const files of [[scoreRealm(rows)], withAssets(scoreRealm(rows))]) {
+        const {scores, warnings} = await readHistory(files);
+        assert.match(warnings.join(' '), /同名.*在线 ID.*选择/);
+        assert.deepEqual(scores.map(s => s.player), rows.map(r => r.id > 1 ? 'Name (#' + r.id + ')' : 'Name (离线/无ID)'));
+      }
+    }
+    for (const [chosen, count] of Object.entries(expected)) {
+      const store = await openStore(t);
+      const ctx = {store, params, client, choosePlayer(players, warning) {
+        assert.match(warning, /同名.*在线 ID.*选择/);
+        assert.deepEqual(Object.fromEntries(players.map(p => [p.name, p.count])), expected);
+        return chosen;
+      }};
+      const files = withAssets(scoreRealm([other, ...offline, online]));
+      const result = await importHistory(files, ctx);
+      assert.equal(result.player, chosen);
+      assert.equal(result.profile.count, count);
+      const id = chosen.includes('#2') ? 2 : chosen.includes('#8') ? other.id : undefined;
+      assert.ok(result.plays.every(p => p.userId === id));
+      assert.equal((await importHistory(files, {...ctx, choosePlayer:assert.fail})).total, count);
+      await store.clear();
+    }
+  }
+});
+
+test('a saved owner follows the real ID across mixed drops and cannot be rebound by a duplicate legacy row', async t => {
+  const store = await openStore(t), ctx = {store, params, client, choosePlayer:assert.fail};
+  const initial = await importHistory([scoreRealm([{id:1, time:4}, online])], ctx);
+  assert.equal(initial.total, 1);
+  assert.equal(initial.plays[0].userId, 2);
+  const next = await importHistory([scoreRealm([other, ...placeholders]), scoresJSON('2', 7)], ctx);
+  assert.equal(next.player, 'Name');
+  assert.equal(next.matched, 2);
+  assert.ok(next.plays.every(p => p.userId === 2));
+  assert.match(next.warnings.join(' '), /离线\/无ID/);
+  await assert.rejects(importHistory([scoreRealm([other])], ctx), /账号/);
+  assert.deepEqual(await store.listPlays(), next.plays);
+});
+
+test('older saved placeholder IDs do not bind an account or absorb an ambiguous real ID', async t => {
+  const store = await openStore(t), ctx = {store, params, client, choosePlayer:assert.fail};
+  const initial = await importHistory([scoreRealm([{id:1}])], ctx);
+  await store.saveSnapshot({player:'Name', plays:[{...initial.plays[0], userId:1}]});
+  const ambiguous = await importHistory([scoreRealm([online, other])], ctx);
+  assert.equal(ambiguous.total, 1);
+  assert.match(ambiguous.warnings.join(' '), /已保留原档案/);
+  const result = await importHistory([scoreRealm([online, ...placeholders])], ctx);
+  assert.equal(result.matched, 5);
+  assert.equal(result.plays.filter(p => p.userId === 2).length, 1);
+});
+
+test('a literal username resembling a split label cannot take over a real account', async () => {
+  const {readHistory} = await import('../docs/tizhi/js/v5-import-reader.js');
+  const {scores} = await readHistory([scoreRealm([online, other, {name:'Name (#2)', id:55}])]);
+  assert.equal(new Set(scores.map(s => s.player.toLowerCase())).size, 3);
+  assert.equal(scores[2].player, 'Name (#2)');
+});
+
+test('bad score fields skip individual plays, retain Guest and still validate their underlying links', async () => {
+  const {readHistory} = await import('../docs/tizhi/js/v5-import-reader.js');
+  const bad = [{accuracy:1.0000001}, {accuracy:-.2}, {mods:'['}, {mods:'[null]'}, {mods:'{}'},
+    {mods:'[{"acronym":"DT","settings":{"speed_change":-1}}]'}, {stats:'{'}, {stats:'[]'},
+    {stats:'{"perfect":-1}'}, {stats:'{"Count300":1,"great":2}'}, {max:'bad'}];
+  const db = scoreRealm([online, ...bad, {name:'  ', id:5}, {name:'Guest', id:0}, {id:9, mods:'["RD"]'}]);
+  for (const files of [[db], withAssets(db)]) {
+    const {scores, warnings} = await readHistory(files);
+    assert.deepEqual(scores.map(s => [s.player, s.userId]), [['Name',2], ['Guest',undefined]]);
+    assert.ok(warnings.some(w => w.includes('跳过 ' + bad.length + ' 条原始准度')));
+    assert.match(warnings.join(' '), /跳过 2 条缺少玩家名/);
+  }
+  await assert.rejects(readHistory([scoreRealm([online, {mods:'[', userLink:42}])]), /成绩玩家链接/);
 });
 
 // One Score.Files link to a replay, independent of the optional SDK fixtures.
@@ -360,7 +470,7 @@ if (root) {
     const axes = () => page.locator('#affinity-bars b').allTextContents();
     await drop(join(fixtures, 'standard.realm'), 'V5 fixture');
     await page.locator('#calibration.away').waitFor();
-    assert.deepEqual(requests.filter(r => r.path.includes('/realm-')).map(r => r.bytes), [6320, 35406]);
+    assert.deepEqual(requests.filter(r => r.path.includes('/realm-')).map(r => r.bytes), [4832, 36134]);
     assert.match(await text('#summary'), /已匹配 3 局/);
     assert.equal(await text('#level'), '3.35');
     const originalAxes = await axes();

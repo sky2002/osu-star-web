@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { unzipSync } from 'fflate';
+import { scoreRealm } from './realm-fixture.mjs';
 // Resolve parameters, model and lazy imports beside the actual packaged modules.
 import { readMods } from '../dist/osu-star-tosu/mods.js';
 import { scoreV1Acc, readResult } from '../dist/osu-star-tosu/score.js';
@@ -21,7 +22,7 @@ import { createRecorder } from '../dist/osu-star-tosu/recorder.js';
 import { daysAway, offsetPlayer, recalibrate } from '../dist/osu-star-tosu/calibration.js';
 import { LOOKUP_MANIFEST, loadLookup, openLookup } from '../dist/osu-star-tosu/lookup.js';
 
-import { fitAccount, matchScores, parseScoresDb, parseLocalDb, loadRealmReader } from '../dist/osu-star-tosu/local-db.js';
+import { fitAccount, matchScores, parseScoresDb, parseLocalDb, parseRealmScores, loadRealmReader } from '../dist/osu-star-tosu/local-db.js';
 import { createDbHandler } from '../dist/osu-star-tosu/db-worker.js';
 import { scanBeatmaps } from '../dist/osu-star-tosu/unranked-scan.js';
 import { packRating, ratingKey } from '../dist/osu-star-tosu/unranked-cache.js';
@@ -1335,7 +1336,7 @@ if (hasRealm) test('W19 release is byte-identical to the manifest and parses the
   const original = readFileSync(new URL('dist/realm-reader.mjs', w19));
   const module = await loadRealmReader();
   assert.deepEqual(Object.keys(module).sort(), manifest.exports.slice().sort());
-  assert.equal(original.length, 35406);
+  assert.equal(original.length, 36134);
   assert.equal(original.length, manifest.files[manifest.entry].bytes);
   assert.equal(digest(original, 'sha256'), manifest.files[manifest.entry].sha256);
   for (const file of [releaseSource('vendor/realm-reader.mjs'), new URL('vendor/realm-reader.mjs', release)]) {
@@ -1353,7 +1354,7 @@ if (hasRealm) test('W19 release is byte-identical to the manifest and parses the
   assert.equal(eligible.length, 11);
   const parsed = await parseLocalDb(file);
   assert.deepEqual(parsed, await parseLocalDb(bytes));
-  assert.deepEqual(parsed, { kind: 'lazer', total: 17, scores: eligible.map(r => ({
+  assert.deepEqual(parsed, { kind: 'lazer', total: 17, warnings: raw.warnings, scores: eligible.map(r => ({
     player: r.playerName, md5: r.beatmapMd5, at: r.dateUtcMs, acc: r.accuracyV1 * 100, rate: r.rate,
     beatmapFileHash: r.beatmapFileHash,
   })) });
@@ -1387,7 +1388,8 @@ if (hasRealm) test('W19 standard.realm → exact W8 hashes → 3 P1 samples → 
   const worker = createDbHandler({ post: msg => messages.push(msg), catalogue: lookup, cache: memoryRatings() });
   await worker({ type: 'open', file });
   await worker({ type: 'fit', name: fixtureOwner });
-  assert.deepEqual(messages, [{ type: 'accounts', accounts: matched.accounts, kind: 'lazer', total: 17, cacheFailed: false },
+  assert.deepEqual(messages, [{ type: 'accounts', accounts: matched.accounts, kind: 'lazer', total: 17, cacheFailed: false,
+    warnings: matched.warnings },
     { type: 'fit', ...fitted }]);
   const { store, db } = memory();
   configure(store, { precisionMode: true });
@@ -1406,6 +1408,67 @@ if (hasRealm) test('W19 standard.realm → exact W8 hashes → 3 P1 samples → 
   assert.equal(after.player.beta, before.player.beta);
   resetCalibration(store, fixtureOwner);
   assert.deepEqual(read(), before);
+});
+
+test('tosu ships the same account rules as the website and merges offline plays in either order', async () => {
+  const webRules = readFileSync(new URL('../docs/tizhi/js/v5-accounts.js', import.meta.url), 'utf8');
+  assert.ok(source('local-db.js').includes(webRules.trim()));
+  const table = await lookup();
+  const offline = [null, -1, 0, 1].map(id => ({ name: ' aLiCe ', id }));
+  const user = { name: 'Alice', id: 2 };
+  for (const rows of [offline, [user, ...offline], [...offline, user]]) {
+    const parsed = await parseLocalDb(scoreRealm(rows));
+    const matched = matchScores(parsed, table);
+    assert.equal(matched.accounts.length, 1);
+    assert.equal(matched.accounts[0].count, rows.length);
+    if (rows.includes(user)) assert.equal(matched.accounts[0].name, 'Alice');
+    assert.equal(fitAccount(matched, 'alice').summary.matched, rows.length);
+    assert.doesNotMatch(parsed.warnings.join(' '), /多个在线/);
+  }
+  const maniaScores = ['', '2', '1'].map((playerOnlineId, i) => ({
+    playerName: 'Alice', playerOnlineId, rate: 1, mods: [], accuracyV1: .99, keys: 4, passed: true,
+    beatmapMd5: w8Hash, dateUtcMs: now - i,
+  }));
+  const parsed = parseRealmScores({ totalScores: 3, maniaScores });
+  assert.deepEqual(parsed.scores.map(p => p.player), Array(3).fill('Alice'));
+});
+
+test('tosu splits conflicting IDs before dedupe and sends the choice and warning to setup without score rows', async () => {
+  const table = await lookup();
+  const alice = { name: 'Alice', id: 2, time: 0 };
+  const samePlay = { name: 'ALICE', id: 9876, time: 0 };
+  const extra = { ...samePlay, time: 1, stats: '{"perfect":400,"miss":54}' };
+  for (const offline of [[], [{ name:'alice', id:1, time:0 }, { name:'ALIce', id:null, time:2 }]]) {
+    const expected = { 'Alice (#2)': 1, 'Alice (#9876)': 2 };
+    if (offline.length) expected['Alice (离线/无ID)'] = 2;
+    for (const rows of [[...offline, samePlay, extra, alice, alice], [alice, alice, extra, samePlay, ...offline]]) {
+      const file = scoreRealm(rows);
+      const matched = matchScores(await parseLocalDb(file), table);
+      assert.deepEqual(Object.fromEntries(matched.accounts.map(a => [a.name, a.count])), expected);
+      assert.deepEqual(matched.groups.get('alice (#2)').map(r => r.acc), [100]);
+      assert.ok(matched.groups.get('alice (#9876)').some(r => r.acc < 90));
+      assert.throws(() => fitAccount(matched, 'Alice'), /没有可用于拟合/);
+      const messages = [];
+      const worker = createDbHandler({ post: m => messages.push(m), catalogue: lookup, cache: memoryRatings() });
+      await worker({ type: 'open', file });
+      await worker({ type: 'fit', name: 'Alice (#2)' });
+      assert.deepEqual(messages[0].accounts, matched.accounts);
+      assert.match(messages[0].warnings.join(' '), /同名.*在线 ID.*选择/);
+      assert.equal(messages[0].warnings.join(' ').includes('离线/无ID'), !!offline.length);
+      assert.equal(messages[1].summary.matched, 1);
+      assert.doesNotMatch(JSON.stringify(messages), /"scores"|"acc"|md5|dateUtcMs/);
+    }
+  }
+});
+
+test('tosu keeps Guest and valid plays when neighbours have bad names, accuracy, mods or statistics', async () => {
+  const parsed = await parseLocalDb(scoreRealm([
+    { id: 2 }, { id: 77, accuracy: 1.0000001 }, { mods:'{' }, { stats:'[' }, { max:'oops' },
+    { name:' ' }, { name:'Guest', id:0 }, { id: 55, mods:'["RD"]' },
+  ]));
+  assert.deepEqual(parsed.scores.map(p => p.player), ['Name', 'Guest']);
+  assert.match(parsed.warnings.join(' '), /跳过 4 条原始准度.*跳过 2 条玩家名/);
+  await assert.rejects(parseLocalDb(scoreRealm([{ id: 2 }, { stats:'[', userLink:88 }])), /无法读取/);
 });
 
 test('W19 T-DB preflight, strict pass/keys/deletion gates, nulls, speed_change and separate accounts', async () => {

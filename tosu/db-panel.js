@@ -69,8 +69,9 @@ export function createDbPanel({ store, refresh }) {
     selected = library.accounts.find(item => item.name === account.value);
     scan.show(selected, library.kind, library.cacheFailed);
     apply.disabled = !selected?.count;
-    message(account.value ? '将「' + account.value + '」的成绩用于当前账号「' + owner + '」。'
-      : '请选择自己的库内玩家名，再应用到「' + owner + '」。');
+    const action = account.value ? '将「' + account.value + '」的成绩用于当前账号「' + owner + '」。'
+      : '请选择自己的库内玩家名，再应用到「' + owner + '」。';
+    message([...(library.warnings ?? []), action].join(' '));
   }
 
   function save(fit) {

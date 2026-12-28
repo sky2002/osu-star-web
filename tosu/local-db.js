@@ -166,13 +166,65 @@ function eligibleMods(mods, rate) {
     if (speedMods.has(name)) {
       if (speed || keys.some(k => !speedOptions.has(k))) return false;
       const clock = cfg.speed_change ?? cfg.SpeedChange ?? cfg.speedChange;
-      if (clock != null && Number(clock) !== rate) return false;
+      if (clock != null && (!['number', 'string'].includes(typeof clock) || Number(clock) !== rate)) return false;
       speed = true;
     } else if (name === 'AC') {
       if (keys.some(k => !['minimum_accuracy', 'accuracy_judge_mode', 'restart'].includes(k))) return false;
     } else if (name !== 'SD' && name !== 'PF' && keys.length) return false;
   }
   return true;
+}
+
+// Keep this section in sync with docs/tizhi/js/v5-accounts.js. The offline
+// plugin ships independently from the website.
+// RealmUser and APIUser default to 1. Guest/system is 0. Only IDs above
+// 1 identify an account, including in legacy exports and saved histories.
+export function onlineId(value) {
+  const id = typeof value === 'string' ? Number(value) : value;
+  return Number.isSafeInteger(id) && id > 1 ? id : null;
+}
+
+// Group eligible plays before deduplication. A later row can turn an
+// apparently unambiguous name into two accounts plus an offline group.
+export function groupPlayers(scores, warnings) {
+  const groups = new Map();
+  for (const {player, userId} of scores) {
+    const key = player.toLowerCase(), id = onlineId(userId);
+    let group = groups.get(key);
+    if (!group) {
+      group = {name: player, first: Infinity, ids: new Set()};
+      groups.set(key, group);
+    }
+    // Prefer the spelling of the lowest real ID, even if it arrived last.
+    const rank = id ?? Infinity;
+    if (rank < group.first || (rank === group.first && player < group.name)) {
+      group.name = player;
+      group.first = rank;
+    }
+    group.ids.add(id);
+  }
+  let conflicts = 0, offline = false;
+  for (const group of groups.values()) {
+    if (group.ids.size - Number(group.ids.has(null)) < 2) continue;
+    conflicts++;
+    offline ||= group.ids.has(null);
+    group.labels = new Map();
+    for (const id of group.ids) {
+      let label = group.name + (id ? ' (#' + id + ')' : ' (离线/无ID)');
+      // A literal username in an imported replay can itself look like a label.
+      while (groups.has(label.toLowerCase())) label += '·';
+      group.labels.set(id, label);
+    }
+  }
+  for (const score of scores) {
+    const group = groups.get(score.player.toLowerCase());
+    if (group.labels) {
+      score.player = group.labels.get(onlineId(score.userId));
+      score.accountSuffix = score.player.slice(group.name.length);
+    } else score.player = group.name;
+  }
+  if (conflicts) warnings.unshift('发现 ' + conflicts + ' 个同名玩家对应多个在线 ID，已按账号分开。' +
+    (offline ? '这些玩家的无 ID 成绩单列为「离线/无ID」。' : '') + '请在玩家列表中选择自己的档案。');
 }
 
 // W19 already resolved the mania ruleset, pass state, six ScoreV1 judgements
@@ -182,25 +234,34 @@ export function parseRealmScores(data, { now = Date.now() } = {}) {
   if (!Array.isArray(rows) || !Number.isSafeInteger(total) || total < rows.length) {
     throw new LocalDbError('lazer 读取器返回格式无效，请检查插件版本。');
   }
-  const scores = [], seen = new Set();
+  const scores = [], seen = new Set(), warnings = [...(data.warnings ?? [])];
+  let skipped = 0;
   for (const row of rows) {
     if (row?.passed !== true || row.deleted || row.keys !== 4) continue;
     const { beatmapMd5: hash, dateUtcMs: at, accuracyV1, rate } = row;
     const player = playerName(row.playerName);
     if (!player || typeof hash !== 'string' || !MD5.test(hash) || !validDate(at, now) ||
+        (row.accuracyRaw != null && (!Number.isFinite(row.accuracyRaw) || row.accuracyRaw < 0 || row.accuracyRaw > 1)) ||
         !Number.isFinite(accuracyV1) || accuracyV1 < 0 || accuracyV1 > 1 ||
-        !Number.isFinite(rate) || rate < .25 || rate > 4 || !eligibleMods(row.mods, rate)) continue;
-    const md5 = hash.toLowerCase();
-    if (unique(seen, player, [md5, at, rate, accuracyV1].join('/'))) {
-      const score = { player, md5, at, acc: accuracyV1 * 100, rate };
-      if (typeof row.beatmapFileHash === 'string' && /^[0-9a-f]{64}$/i.test(row.beatmapFileHash)) {
-        score.beatmapFileHash = row.beatmapFileHash.toLowerCase();
-      }
-      if (row.hasExternalStoryboard === true) score.hasExternalStoryboard = true;
-      scores.push(score);
+        !Number.isFinite(rate) || rate < .25 || rate > 4 || !eligibleMods(row.mods, rate)) {
+      skipped++;
+      continue;
     }
+    const score = { player, userId: onlineId(row.playerOnlineId), md5: hash.toLowerCase(), at, acc: accuracyV1 * 100, rate };
+    if (typeof row.beatmapFileHash === 'string' && /^[0-9a-f]{64}$/i.test(row.beatmapFileHash)) {
+      score.beatmapFileHash = row.beatmapFileHash.toLowerCase();
+    }
+    if (row.hasExternalStoryboard === true) score.hasExternalStoryboard = true;
+    scores.push(score);
   }
-  return { kind: 'lazer', total, scores };
+  if (skipped) warnings.push('已跳过 ' + skipped + ' 条玩家名、谱面、时间、准度或模组无效的四轨成绩。');
+  groupPlayers(scores, warnings);
+  const distinct = [];
+  for (const { userId, accountSuffix, ...score } of scores) {
+    const { player, md5, at, rate, acc } = score;
+    if (unique(seen, player, [md5, at, rate, acc].join('/'))) distinct.push(score);
+  }
+  return { kind: 'lazer', total, scores: distinct, warnings };
 }
 
 export async function parseLocalDb(file, { loadRealmReader: load = loadRealmReader, now = Date.now() } = {}) {
@@ -241,7 +302,7 @@ export function lookupRating(chart, rates, rate) {
   return { star_hm, s: nm[9], v: nm.slice(5, 9) };
 }
 
-export function matchScores({ kind, total, scores }, lookup) {
+export function matchScores({ kind, total, scores, warnings }, lookup) {
   if (!DEFAULT_PARAMS) throw new LocalDbError('V5 个人预测参数不可用，请检查插件文件。');
   const groups = new Map(), accounts = [], pending = new Map();
   const excluded = new Set();
@@ -277,7 +338,7 @@ export function matchScores({ kind, total, scores }, lookup) {
     for (const entry of pending.get(key)) item[entry.replace ? 'custom' : 'missing']++;
   }
   accounts.sort((a, b) => b.count - a.count || b.missing - a.missing || a.name.localeCompare(b.name));
-  return { kind, total, accounts, groups, pending, excluded };
+  return { kind, total, accounts, groups, pending, excluded, warnings };
 }
 
 // Only validated s17 vectors from the local scanner or its cache reach here.

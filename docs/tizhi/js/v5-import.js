@@ -1,5 +1,7 @@
 // Shared by both V5 previews. UI and persisted rows use UTC milliseconds and
 // percent (96.5). Only the solver boundary converts accuracy to a fraction.
+import {onlineId} from './v5-accounts.js';
+
 const noop = () => {};
 const key = ({md5, rate}) => md5 + '@' + Math.round(rate * 100);
 const complete = r => r?.v?.length === 4 && r.v.every(Number.isFinite) && Number.isFinite(r.s) && r.s > 0;
@@ -52,35 +54,66 @@ function summary(plays, player, profile, warnings, importedCharts = [], demo = f
   return {profile, player, total: plays.length, matched, pending, incomplete, warnings, plays, importedCharts, demo};
 }
 
-async function selectPlayer(scores, owner, ownerId, choosePlayer, warnings) {
-  if (!scores.length) return owner;
-  // A local replay normally has a username. An API export may have only
-  // user_id. Reconcile those aliases only on explicit, matching IDs.
+async function selectPlayer(scores, owner, previous, choosePlayer, warnings) {
+  if (!scores.length) return {player:owner, selected:[]};
+  const ownerId = onlineId(previous.find(p => onlineId(p.userId))?.userId);
+  const suffix = previous.find(p => p.accountSuffix)?.accountSuffix ?? '';
+  // Only alias synthetic API names. Renaming every score by ID here could
+  // undo the split or leave a named player's offline plays behind.
   const names = new Map();
-  if (ownerId && owner) names.set(ownerId, owner);
   for (const {player, userId} of scores) {
-    if (userId && player !== 'osu! #' + userId && !names.has(userId)) names.set(userId, player);
+    if (userId && player !== 'osu! #' + userId && (!names.has(userId) || player < names.get(userId)))
+      names.set(userId, player);
   }
-  for (const score of scores) if (names.has(score.userId)) score.player = names.get(score.userId);
   const byName = new Map();
-  for (const {player, id} of scores) {
-    const name = player.toLowerCase();
-    if (!byName.has(name)) byName.set(name, {name: player, ids: new Set()});
-    byName.get(name).ids.add(id);
+  for (const score of scores) {
+    if (score.player === 'osu! #' + score.userId && names.has(score.userId)) score.player = names.get(score.userId);
+    const key = score.player.toLowerCase();
+    if (!byName.has(key)) byName.set(key, {name: score.player, ids: new Set(), rows: []});
+    const group = byName.get(key);
+    group.ids.add(score.id);
+    group.rows.push(score);
+    group.userId ??= onlineId(score.userId);
+    group.suffix ??= score.accountSuffix;
   }
   const players = Array.from(byName.values(), ({name, ids}) => ({name, count: ids.size}))
-    .sort((a, b) => b.count - a.count);
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   let player = owner;
   if (!player && players.length > 1 && choosePlayer) {
-    player = await choosePlayer(players);
+    player = await choosePlayer(players, scores.some(p => p.accountSuffix) ? warnings[0] : undefined);
     if (!player) throw new DOMException('已取消账号选择。', 'AbortError');
   }
   player ||= players[0].name;
-  if (!byName.has(player.toLowerCase())) {
+  let group = byName.get(player.toLowerCase());
+  if (owner) {
+    // The stored name is immutable. A later import may add or lose the
+    // disambiguating suffix. Follow the bound ID, never a different account.
+    const candidates = [...byName.values()];
+    if (ownerId && group?.userId !== ownerId)
+      group = candidates.find(g => g.userId === ownerId) ?? group;
+    const original = owner.slice(0, owner.length - suffix.length).toLowerCase();
+    const siblings = candidates.filter(g => g.suffix && g.name.slice(0, -g.suffix.length).toLowerCase() === original);
+    if (!group && !ownerId) {
+      group = siblings.find(g => !g.userId);
+      if (!group && suffix && !byName.get(original)?.userId) group = byName.get(original);
+    }
+    if (suffix && !ownerId && group?.userId) group = null;
+    if (!group && siblings.length) {
+      warnings.push('这批同名成绩没有能确认属于当前档案的记录，已保留原档案。切换账号前请先导出并清除本机档案。');
+      return {player:owner, selected:[]};
+    }
+  }
+  if (!group) {
     throw Error('文件里没有当前账号的成绩。切换账号请先导出并清除本机档案。');
   }
+  if (group.rows.some(p => onlineId(p.userId) && p.userId !== (ownerId ?? group.userId)))
+    throw Error('成绩的在线 ID 与本机绑定账号不符，请核对账号。');
+  if (owner) for (const score of group.rows) {
+    if (suffix) score.accountSuffix = suffix;
+    else delete score.accountSuffix;
+  }
   if (players.length > 1) warnings.push(`仅导入了「${player}」的记录，其他账号已跳过。`);
-  return player;
+  return {player, selected:group.rows};
 }
 
 // File handles live only in this page, so adding a chart in a later drop can
@@ -280,6 +313,10 @@ function addScores(rows, selected) {
       byTime.set(k, score.id);
     }
     const old = rows.get(score.id);
+    // A replay and a legacy row can describe the same play. Deduplication
+    // must not drop the only real ID binding this local history.
+    const userId = onlineId(old?.userId) ?? onlineId(score.userId);
+    if (userId) score.userId = userId;
     if (!old || old.needsReplay) rows.set(score.id, score);
     else if (score.replayFile && old.sourceKind === 'lazer-counts' && !old.incomplete) {
       rows.set(score.id, {...old, ...score});
@@ -290,6 +327,8 @@ function addScores(rows, selected) {
       rows.set(score.id, {...old, beatmapFileHash:score.beatmapFileHash ?? old.beatmapFileHash,
         replayFileHash:score.replayFileHash ?? old.replayFileHash});
     }
+    if (userId && rows.get(score.id).userId !== userId)
+      rows.set(score.id, {...rows.get(score.id), userId});
   }
 }
 
@@ -347,11 +386,7 @@ async function merge(parsed, options) {
   if (parsed.realm && !scores.length && !chartFiles.length && !deferred.length) {
     return summary(previous, owner, await store.getProfile(), warnings);
   }
-  const ownerId = previous.find(p => p.userId)?.userId;
-  const player = await selectPlayer(scores, owner, ownerId, choosePlayer, warnings);
-  const selected = scores.filter(s => s.player.toLowerCase() === player.toLowerCase());
-  const userIds = new Set([...previous, ...selected].map(p => p.userId).filter(Boolean));
-  if (userIds.size > 1) throw Error('同名玩家对应多个账号 ID，请分别导入。');
+  const {player, selected} = await selectPlayer(scores, owner, previous, choosePlayer, warnings);
   const charts = new Map(), importedCharts = [...deferred];
   const wanted = new Set(selected.map(p => p.md5));
   for (const p of previous) if (needsMap(p)) wanted.add(p.md5);
@@ -424,6 +459,7 @@ async function merge(parsed, options) {
     }
     plays.push(play);
     if (item.player || dirty.has(play.id) || manual.includes(item) || item.rating !== play.rating ||
+        item.userId !== savedRows.get(play.id)?.userId ||
         item.ratingSource !== play.ratingSource ||
         item.beatmapFileHash !== savedRows.get(play.id)?.beatmapFileHash ||
         item.replayFileHash !== savedRows.get(play.id)?.replayFileHash ||

@@ -1,5 +1,6 @@
 // Loaded only when reading history, never by the landing page.
-import {readLazerReplay, readLazerJSON, realmPlay, sniffLazerFile} from './v5-lazer.js';
+import {readLazerReplay, readLazerJSON, sniffLazerFile} from './v5-lazer.js';
+import {groupPlayers, onlineId} from './v5-accounts.js';
 import './collector-zip.js';
 
 const api = globalThis.TZ;
@@ -43,43 +44,11 @@ async function readLinkedReplay(file, play, player) {
     throw Error('关联回放的 SHA-256 校验失败。');
   const {score, payload} = readLazerReplay(bytes);
   if (!payload.length || score.md5 !== play.md5 || score.rate !== play.rate || score.at !== play.at ||
-      score.player.toLowerCase() !== player?.trim().toLowerCase() ||
-      (score.userId && play.userId && score.userId !== play.userId) ||
+      (score.player + (play.accountSuffix ?? '')).toLowerCase() !== player?.trim().toLowerCase() ||
+      (score.userId && score.userId !== onlineId(play.userId)) ||
       score.total !== play.total || score.mirror !== play.mirror || !Number.isFinite(play.acc) ||
       Math.abs(score.acc - play.acc) > 1e-9) throw Error('回放与成绩不一致。');
   return {score, payload};
-}
-
-// The pinned W19 adapter resolves hashes immediately when files/ accompanies
-// the database. For a separate grant, keep those hashes in the same pass over
-// the paged snapshot, before the adapter would discard them.
-async function readRealmScores(snapshot, progress, scores, excluded, warnings) {
-  const {readLazerClientRealm} = await import('./realm-reader.mjs');
-  let last = -Infinity;
-  const {maniaScores, warnings: notes} = await readLazerClientRealm(snapshot, {
-    onProgress({bytesRead}) {
-      if (performance.now() - last < 120) return;
-      last = performance.now();
-      progress('正在读取本机 Realm，已读取 ' + (bytesRead / MB).toFixed(1) + ' MiB…');
-    },
-  });
-  warnings.push(...notes);
-  for (const row of maniaScores) {
-    if (row.hasExternalStoryboard && row.beatmapMd5) excluded.add(row.beatmapMd5);
-  }
-  const owners = new Map();
-  let skipped = 0;
-  for (const row of maniaScores) {
-    if (excluded.has(row.beatmapMd5)) continue;
-    const play = realmPlay(row);
-    if (!play) { skipped++; continue; }
-    const key = play.player.toLowerCase();
-    if (owners.has(key) && owners.get(key) !== play.userId)
-      throw Error('同名成绩的账号 ID 不一致，不能合并到一个档案。');
-    owners.set(key, play.userId);
-    scores.push(play);
-  }
-  if (skipped) warnings.push('已跳过 ' + skipped + ' 条非四轨、未确认通过、已删除或无法按 V5 换算的成绩。');
 }
 
 // Directory paths are not reliably preserved by structured cloning File objects.
@@ -93,7 +62,9 @@ export function storyboardIndices(files) {
   return indices;
 }
 
-export async function readHistory(files, progress = () => {}, {storyboards = storyboardIndices(files), pending = []} = {}) {
+export async function readHistory(files, progress = () => {}, {
+  storyboards = storyboardIndices(files), pending = [], deferAccounts = false,
+} = {}) {
   const objects = [], maps = [], scores = [], warnings = [], excluded = new Set();
   const databases = files.filter(f => database(f.name));
   if (databases.length > 1) throw Error('发现多份 Realm 数据库。请一次只选择一份 client.realm，可同时拖入 files/ 文件夹。');
@@ -105,11 +76,8 @@ export async function readHistory(files, progress = () => {}, {storyboards = sto
     const snapshot = {name: 'client.realm', size: db.size, slice: db.slice.bind(db)};
     try {
       const {readV5Realm} = await import('./realm-v5-adapter.mjs');
-      if (files.some(f => hashName.test(f.name))) {
-        return await readV5Realm(files.map(f => f === db ? snapshot : f),
-          {readHistory, readLazerJSON, readLazerReplay, progress, storyboards, pending});
-      }
-      await readRealmScores(snapshot, progress, scores, excluded, warnings);
+      return await readV5Realm(files.map(f => f === db ? snapshot : f),
+        {readHistory, progress, storyboards, pending});
     } catch (error) {
       if (error.name === 'AbortError') throw error;
       const detail = /[\u3400-\u9fff]/u.test(error.message) ? error.message : '读取模块加载失败，请检查站点资源。';
@@ -140,7 +108,7 @@ export async function readHistory(files, progress = () => {}, {storyboards = sto
           const entries = await api.openCollectorZip(file, progress);
           for (const entry of entries) objects.push({file:entry, kind:entry.name.slice(-3)});
         } catch (error) {
-          if (!scores.length || error.name === 'AbortError') throw error;
+          if ((!scores.length && !deferAccounts) || error.name === 'AbortError') throw error;
           warn('未导入附带文件。' + error.message);
         }
       } else if (kind) objects.push({file, kind, storyboard:storyboards.has(i+j)});
@@ -207,13 +175,13 @@ export async function readHistory(files, progress = () => {}, {storyboards = sto
   }
   for (const md5 of excluded) charts.delete(md5);
   if (skipped) warnings.push(`已跳过 ${skipped} 条无效成绩、未完局或不适用的文件与模组。`);
-  if (!scores.length && !charts.size && !excluded.size && !unreadableRealm) {
-    if (db) throw Error('未找到可用于 V5 的完整四轨成绩。' + realmGuide);
+  if (!scores.length && !charts.size && !excluded.size && !unreadableRealm && !deferAccounts) {
     throw Error(warnings[0] || '请选择 scores.db、scores.json、采集 ZIP、.osr 或含原谱的文件夹。');
   }
   // A large maps-first drop has no scores to select by. Retain screened File
   // handles on the page and load only the matching bytes on the next drop.
   const defer = !wanted.size && charts.size > 128;
+  if (!deferAccounts) groupPlayers(scores, warnings);
   return {scores, chartFiles:defer ? [] : [...charts.values()], excluded, warnings, realm:unreadableRealm,
     deferred:defer ? Array.from(charts, ([md5, historyFile]) => ({md5, historyFile})) : []};
 }

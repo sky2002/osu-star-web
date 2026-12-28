@@ -3,6 +3,7 @@
 import './scores-db.js';
 import './lzma.js';
 import './osr-parser.js';
+import {onlineId} from './v5-accounts.js';
 
 const api = globalThis.TZ;
 const {Reader, readScoreHeader, md5Pattern} = api.binary;
@@ -117,10 +118,10 @@ function lazerScore(row, info, owner = {}) {
   const md5 = String(row.beatmapmd5 ?? beatmap.checksum ?? beatmap.md5hash ?? row.md5 ?? row.checksum ?? '').toLowerCase();
   if (!md5Pattern.test(md5)) fail('成绩缺少谱面 MD5，无法配对。');
   const user = fields(row.user ?? row.player);
-  const uid = Number(row.userid ?? info.userid ?? user.id ?? owner.userid);
+  const uid = onlineId(row.userid ?? info.userid ?? user.id ?? owner.userid);
   const name = [row.player, row.username, user.username, row.playername, row.user, owner.username, owner.player]
     .find(s => typeof s === 'string' && s.trim());
-  const player = name?.trim() || (Number.isSafeInteger(uid) && uid > 0 ? 'osu! #' + uid : '');
+  const player = name?.trim() || (uid ? 'osu! #' + uid : '');
   if (!player || player.length > 256) fail('成绩缺少有效的玩家名或账号 ID。');
   const at = time(row.endedat ?? row.createdat ?? row.at ?? row.date ?? row.timestamp);
   if (!Number.isFinite(at) || at < Date.UTC(2007,0,1) || at > Date.now()) fail('成绩时间无效。');
@@ -143,13 +144,14 @@ function lazerScore(row, info, owner = {}) {
     ? 'replay:' + replayHash.toLowerCase() : 'lazer:' + [md5, at, rate].join(':');
   return {id, player, md5, rate, at, ...actual, source: 'lazer', sourceKind: 'lazer-counts',
     classic, mirror, splitJudgements: split || !legacy, allowLegacy: classic && !split,
-    ...(od != null ? {od} : {}), ...(Number.isSafeInteger(uid) && uid > 0 ? {userId: uid} : {})};
+    ...(od != null ? {od} : {}), ...(uid ? {userId: uid} : {})};
 }
 
 // Only W19's validated Realm records can supply content addresses. API JSON
 // cannot direct a subsequent folder picker to arbitrary named files.
 export function realmPlay(row) {
-  if (row.keys !== 4 || row.passed !== true || row.deleted || !Number.isFinite(row.dateUtcMs) ||
+  if (typeof row?.playerName !== 'string' || !row.playerName.trim() ||
+      row.keys !== 4 || row.passed !== true || row.deleted || !Number.isFinite(row.dateUtcMs) ||
       !Number.isFinite(row.accuracyV1) || !Number.isFinite(row.rate) || !Array.isArray(row.mods) ||
       !['perfect','great','good','ok','meh','miss'].every(k =>
         Number.isSafeInteger(row.stats?.[k]) && row.stats[k] >= 0)) return null;

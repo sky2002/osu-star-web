@@ -41,9 +41,9 @@ export function createDbHandler({ post = data => self.postMessage(data), open = 
         if (current !== generation) return;
         lookup = table;
         matched = next;
-        const { accounts, kind, total } = matched;
+        const { accounts, kind, total, warnings } = matched;
         if (!accounts.length) throw new LocalDbError('未匹配到有效成绩，请确认是原生 4K 谱面、有效模组和完整成绩库。');
-        post({ type: 'accounts', accounts, kind, total, cacheFailed });
+        post({ type: 'accounts', accounts, kind, total, cacheFailed, ...(warnings?.length ? { warnings } : {}) });
       } else if (batch) return;
       else if (type === 'fit' && matched) {
         post({ type: 'fit', ...fitSelected(name) });

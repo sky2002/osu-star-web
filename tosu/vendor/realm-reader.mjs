@@ -498,18 +498,17 @@ const scoreFields='ID OnlineID LegacyOnlineID TotalScore BeatmapInfo Beatmap Bea
 const mapFields='OnlineID BeatmapSet BeatmapSetInfo BeatmapSetOnlineID Difficulty DifficultyName Version CircleSize Keys Metadata BeatmapMetadata Title TitleUnicode Artist ArtistUnicode TotalObjectCount TotalObjects Ruleset RulesetID Hash MD5Hash MD5 FileHash';
 const sha256 = x => typeof x==='string' && /^[0-9a-f]{64}$/i.test(x) ? x.toLowerCase() : null;
 const md5 = x => typeof x==='string' && /^[0-9a-f]{32}$/i.test(x) ? x.toLowerCase() : null;
-function valueJSON(s,field) {
-  try { return JSON.parse(s); }
-  catch { throw new Error('成绩的 '+field+' JSON 无效，已停止读取以避免误算。'); }
-}
+// Only application payloads may fail per play. Keep binary decoding, object
+// links, duplicate IDs and the final snapshot check outside this boundary.
+class InvalidScore extends Error {}
 function parseStats(db,r,maximum=false) {
   let source=r.Statistics ?? r.StatisticsJson;
   if (source instanceof Uint8Array) source=text(source);
-  if (typeof source==='string') source=source.trim() ? valueJSON(source,'Statistics') : null;
+  if (typeof source==='string') source=source.trim() ? JSON.parse(source) : null;
   if (source==null) {
     source=Object.fromEntries(Object.entries(r).filter(([k])=>k.startsWith('Count')));
   }
-  requireValid(source && typeof source==='object' && !Array.isArray(source),'六档统计');
+  if (typeof source!=='object' || Array.isArray(source)) throw new InvalidScore();
   const names={perfect:'perfect',great:'great',ok:'ok',good:'good',meh:'meh',miss:'miss',
     geki:'perfect',katu:'good',320:'perfect',300:'great',200:'good',100:'ok',50:'meh',
     1:'miss',2:'meh',3:'ok',4:'good',5:'great',6:'perfect'};
@@ -519,7 +518,7 @@ function parseStats(db,r,maximum=false) {
     const k=name.toLowerCase().replace(/^count_?/,'');
     if (!Object.hasOwn(names,k)) continue;
     const field=names[k];
-    requireValid(!seen.has(field) && safe(value) && value>=0 && value<=2147483647,'六档统计值');
+    if (seen.has(field) || !safe(value) || value<0 || value>2147483647) throw new InvalidScore();
     seen.add(field);
     stats[field]=value;
   }
@@ -532,20 +531,22 @@ function parseStats(db,r,maximum=false) {
 function parseMods(db,raw) {
   if (raw instanceof Uint8Array) raw=text(raw);
   const modsJson=typeof raw==='string' ? raw : raw==null ? '' : JSON.stringify(raw);
-  const mods=modsJson.trim() ? valueJSON(modsJson,'Mods') : [];
-  requireValid(Array.isArray(mods) && mods.length<=512,'Mod 列表');
+  const mods=modsJson.trim() ? JSON.parse(modsJson) : [];
+  if (!Array.isArray(mods) || mods.length>512) throw new InvalidScore();
   let rate=1, changing=false;
   for (const mod of mods) {
     const code=typeof mod==='string' ? mod : mod?.acronym ?? mod?.Acronym;
-    requireValid(typeof code==='string','Mod 名称');
+    if (typeof code!=='string') throw new InvalidScore();
     const settings=mod.settings ?? mod.Settings;
+    if (settings!=null && (typeof settings!=='object' || Array.isArray(settings))) throw new InvalidScore();
     const configured=settings?.speed_change ?? settings?.SpeedChange ?? settings?.speedChange;
     const ac=code.toUpperCase();
     const base=ac==='DT' || ac==='NC' ? 1.5 : ac==='HT' || ac==='DC' ? 0.75 : null;
     if (['WU','WD','AS'].includes(ac)) changing=true;
     if (base!=null || configured!=null) {
+      if (configured!=null && typeof configured!=='number' && typeof configured!=='string') throw new InvalidScore();
       const v=configured==null ? base : Number(configured);
-      requireValid(Number.isFinite(v) && v>0,'Mod 倍速');
+      if (!Number.isFinite(v) || v<=0) throw new InvalidScore();
       if (rate!==1 && rate!==v) changing=true;
       rate=v;
     }
@@ -555,6 +556,21 @@ function parseMods(db,raw) {
     rate=null;
   }
   return {modsJson,mods,rate};
+}
+function scorePayload(db,r) {
+  const accuracyRaw=r.Accuracy ?? null;
+  if (accuracyRaw!==null && (!Number.isFinite(accuracyRaw) || accuracyRaw<0 || accuracyRaw>1)) return null;
+  try {
+    return {
+      ...parseMods(db,r.Mods ?? r.ModsJson),...parseStats(db,r),accuracyRaw,
+      maximumStatistics:(r.MaximumStatistics || r.MaximumStatisticsJson)
+        ? parseStats(db,{Statistics:r.MaximumStatistics ?? r.MaximumStatisticsJson},true) : null
+    };
+  } catch (error) {
+    // SyntaxError for JSON, TypeError for non-serialisable Mixed values.
+    if (error instanceof InvalidScore || error instanceof SyntaxError || error instanceof TypeError) return null;
+    throw error;
+  }
 }
 function passInfo(db,r) {
   if (typeof r.Passed==='boolean') return {passed:r.Passed,passedSource:'Passed'};
@@ -701,6 +717,7 @@ async function project(db) {
   if (ut) await schema(db,ut);
   const owners=new Map();
   const maniaScores=[], files=[], ids=new Set();
+  let skipped=0;
   const totalScores=await scan(db,score,scoreFields,r=>{
     let chart=getLinked(maps.byKey,r.BeatmapInfo ?? r.Beatmap,bt);
     const sha=sha256(r.BeatmapHash);
@@ -723,8 +740,7 @@ async function project(db) {
     const id=portable(r.ID ?? null);
     requireValid(id===null || !ids.has(id),'重复成绩 ID');
     if (id!=null) ids.add(id);
-    const accuracyRaw=r.Accuracy ?? null;
-    requireValid(accuracyRaw===null || (Number.isFinite(accuracyRaw) && accuracyRaw>=0 && accuracyRaw<=1),'原始准度');
+    const payload=scorePayload(db,r);
     const result={
       id,onlineId:portable(r.OnlineID ?? null),legacyOnlineId:portable(r.LegacyOnlineID ?? null),
       totalScore:portable(r.TotalScore ?? null),beatmapMd5:hash,
@@ -733,9 +749,7 @@ async function project(db) {
       keys:b?.keys ?? null,beatmapTotalObjects:b?.totalObjects ?? null,
       playerName:r.Username ?? null,playerOnlineId:portable(r.UserID ?? null),
       dateUtcMs:r.Date ?? null,...passInfo(db,r),isLegacyScore:r.IsLegacyScore ?? null,
-      ...parseMods(db,r.Mods ?? r.ModsJson),...parseStats(db,r),accuracyRaw,
-      maximumStatistics:(r.MaximumStatistics || r.MaximumStatisticsJson)
-        ? parseStats(db,{Statistics:r.MaximumStatistics ?? r.MaximumStatisticsJson},true) : null,
+      ...payload,
       replayFileHash:sha256(r.ReplayFileHash),beatmapFileHash:sha ?? b?.fileHash ?? null,
       deleted:r.DeletePending ?? r.Deleted ?? false
     };
@@ -750,8 +764,10 @@ async function project(db) {
       group.push(result);
       owners.set(userKey,group);
     }
-    maniaScores.push(result);
+    if (payload) maniaScores.push(result);
+    else skipped++;
   });
+  if (skipped) db.warnings.add('已跳过 '+skipped+' 条原始准度、模组或判定统计异常的成绩。');
   await scan(db,ut,'Username UserName OnlineID',(u,k)=>{
     for (const row of owners.get(k)) {
       row.playerName=u.Username ?? u.UserName ?? row.playerName;
@@ -770,7 +786,7 @@ async function project(db) {
 }
 
 /**
- * Read a single, unencrypted, consistent local snapshot. Returns ALL mania plays;
+ * Read a single, unencrypted, consistent local snapshot. Returns readable mania plays;
  * filter keys === 4, passed === true and !deleted for eligible native 4K records.
  * onProgress receives {phase, completed, total, bytesRead}. Both accuracies are 0..1.
  */
