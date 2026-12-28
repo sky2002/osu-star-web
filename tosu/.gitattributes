@@ -1,0 +1,3 @@
+# Keep the signed release bytes, including mixed CRLF/LF line endings.
+model/ssm_v5_fp32_*.mjs -text
+vendor/realm-reader.mjs -text

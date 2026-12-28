@@ -39,15 +39,42 @@
         <input type="file" multiple webkitdirectory id="folders" hidden>
       </div>
     </section>
+    <details class="panel" id="unranked">
+      <summary id="unranked-summary"><i data-icon="database"></i>本地 Unranked 谱面授权批算
+        <span id="unranked-running" hidden></span>
+        <span id="unranked-guide" role="status" hidden></span>
+        <span>补算未收录谱与自定义倍速，也可提前缓存原速星数</span>
+      </summary>
+      <div id="unranked-modes" role="radiogroup" aria-label="批算范围">
+        <label>
+          <input type="radio" name="unranked" value="pending" id="unranked-pending" checked>
+          <strong>只算待匹配成绩 <b>推荐</b></strong>
+          <small>按实际游玩倍速计算，更新 96% 水平和四轴偏科。</small>
+        </label>
+        <label>
+          <input type="radio" name="unranked" value="all" id="unranked-all">
+          <strong>缓存全部未收录 4K 谱</strong>
+          <small>无需先导入成绩。按原速算星，后续导入可直接匹配。</small>
+        </label>
+      </div>
+      <div class="row heading">
+        <p class="small">选择 stable 的 <strong>Songs/</strong> 或 lazer 的 <strong>files/</strong>。只读授权，零上传。<br>
+          <span class="muted" id="unranked-hint"></span>
+        </p>
+        <button id="unranked-choose" class="primary" aria-describedby="unranked-hint" disabled><i data-icon="folder"></i>选择目录并批算</button>
+        <input type="file" id="unranked-files" webkitdirectory multiple hidden>
+      </div>
+      <p class="warn small" id="unranked-error" role="alert" hidden></p>
+    </details>
     <p class="notice" id="status" role="status" hidden></p>
     <section class="row journal-bar">
       <div>
         <h2 id="name">我的档案</h2>
-        <p class="muted small" id="summary">导入后可在两个页面查看同一份档案</p>
+        <p class="muted small" id="summary">导入后可在谱面评星和 PP 推荐中使用这份档案</p>
         <div id="sources" class="row" role="group" aria-label="参与拟合的成绩来源" hidden></div>
       </div>
       <div class="row export-bar">
-        <span class="privacy"><i data-icon="shield"></i>零上传 · 仅含拟合参数</span>
+        <span class="privacy"><i data-icon="shield"></i>零上传 · 导出拟合参数、巅峰星数和月份</span>
         <button id="tosu" class="primary" data-export disabled><i data-icon="download"></i>导出给 tosu 插件<span>匿名 profile.json</span></button>
       </div>
     </section>
@@ -62,6 +89,7 @@
       <article class="panel level">
         <h2><i data-icon="target"></i>96% 水平估算</h2>
         <div class="big-number"><i data-icon="star"></i><strong id="level">—</strong></div>
+        <div id="level-peak" hidden></div>
         <p id="level-notes" class="muted"></p>
         <a class="row" href="../">查看单谱预计准度<i data-icon="arrow"></i></a>
       </article>

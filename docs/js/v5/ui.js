@@ -120,13 +120,14 @@ function wireTheme() {
   reflect();
 }
 
-function shell(journal) {
-  const home = journal ? '../' : './';
-  const history = journal ? './' : './tizhi/';
+function shell(journal, pp) {
+  const home = journal || pp ? '../' : './';
+  const history = journal ? './' : home + 'tizhi/';
   $('header').innerHTML = `<div class="wrap row">
     <a class="brand" href="${home}"><span class="mark" aria-hidden="true"><b></b><b></b><b></b><b></b></span>四轨星图<span class="version">V5</span></a>
-    <nav aria-label="主导航"><a href="${home}" ${journal?'':'aria-current="page"'}>谱面评星</a>
-    <a href="${history}" ${journal?'aria-current="page"':''}>四轨手记</a></nav>
+    <nav aria-label="主导航"><a href="${home}" ${journal||pp?'':'aria-current="page"'}>谱面评星</a>
+    <a href="${history}" ${journal?'aria-current="page"':''}>四轨手记</a>
+    <a href="${pp ? './' : home+'pp/'}" ${pp?'aria-current="page"':''}>PP 推荐</a></nav>
     <button data-profile class="account"><i data-icon="user"></i><span id="account">个人档案</span></button>
     <button id="theme" aria-label="切换主题"></button>
   </div>`;
@@ -143,14 +144,14 @@ function shell(journal) {
       <p class="muted" id="local-info"></p>
       <div class="actions">
         <button class="primary" data-history>导入成绩</button>
-        ${journal?`<a class="button" href="${home}#manual">手填准度</a>`:'<button id="shortcut">手填准度</button>'}
+        ${journal||pp?`<a class="button" href="${home}#manual">手填准度</a>`:'<button id="shortcut">手填准度</button>'}
       </div>
-      <p class="small muted">可选 scores.db、采集包 ZIP 或回放。匿名档案仅导出预测所需的参数，不含账号、谱面或原始成绩。</p>
+      <p class="small muted">可选 scores.db、采集包 ZIP 或回放。匿名档案包含拟合参数，可附巅峰星数和月份，不含账号、谱面或原始成绩。</p>
       <button id="export" data-export disabled><i data-icon="download"></i>导出 tosu 匿名档案</button>
       <div class="row manage"><a href="${journal ? home : history}">${journal ? '查看谱面评星' : '查看四轨手记'} ↗</a><button class="text warn" id="clear">清除记录 / 切换账号</button></div>
       <p class="warn" id="profile-status" role="status"></p>
     </dialog>
-    <dialog id="confirm-clear"><h2>清除本机数据？</h2><p>将删除此站点所有 V5 版本的账号、成绩、估星缓存和档案。两页同时生效，无法恢复。</p>
+    <dialog id="confirm-clear"><h2>清除本机数据？</h2><p>将删除此站点所有 V5 版本的账号、成绩、估星缓存和档案。所有页面同时生效，无法恢复。</p>
       <div class="actions"><button data-close>取消</button><button id="erase" class="warn">确认清除</button></div>
     </dialog>
     <dialog id="choose"><div class="row heading"><h2>选择一个账号</h2><button class="close" data-close aria-label="取消">×</button></div>
@@ -161,7 +162,7 @@ function shell(journal) {
   paintSky(document.querySelector('.sky'));
 }
 
-// Both pages use the same model key. A changed calibration must never reuse a
+// All pages use the same model key. A changed calibration must never reuse a
 // profile fit with different coefficients, even under the same public label.
 async function calibration() {
   const url = new URL('./model/frozen_v5_plugin_params.json', import.meta.url);
@@ -180,13 +181,13 @@ async function calibration() {
   return {params:DEFAULT_PARAMS, key:'future-plugin-r1'};
 }
 
-export async function setup({journal = false, onState, onDrop, getCharts, onCharts}) {
-  shell(journal);
+export async function setup({journal = false, pp = false, onState, onDrop, getCharts, onCharts}) {
+  shell(journal, pp);
   let client;
   const {params, key} = await calibration();
   const store = await openProfileStore({modelVersion:'s17-da70da5a/' + key});
   let revision = 0, busy = false;
-  const local = store.persistent ? '成绩保存在本机，谱面评星和四轨手记共享同一份档案。'
+  const local = store.persistent ? '成绩保存在本机，谱面评星、四轨手记和 PP 推荐共享同一份档案。'
     : '浏览器未开放本地存储。本页关闭后记录将丢失，也无法跨页同步。';
   $('local-info').textContent = local;
   if (!store.persistent) $('storage').textContent = local;
@@ -272,7 +273,7 @@ export async function setup({journal = false, onState, onDrop, getCharts, onChar
     e.preventDefault();
     $('drop').hidden = true;
     const files = [...e.dataTransfer.files];
-    if (journal || files.some(f => /\.(zip|db|osr)$/i.test(f.name))) history(files);
+    if (journal || pp || files.some(f => /\.(zip|db|osr)$/i.test(f.name))) history(files);
     else Promise.resolve(onDrop(e.dataTransfer)).catch(err => notice(err.message,true));
   });
   await refresh();

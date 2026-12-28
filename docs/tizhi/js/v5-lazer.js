@@ -146,6 +146,28 @@ function lazerScore(row, info, owner = {}) {
     ...(od != null ? {od} : {}), ...(Number.isSafeInteger(uid) && uid > 0 ? {userId: uid} : {})};
 }
 
+// Only W19's validated Realm records can supply content addresses. API JSON
+// cannot direct a subsequent folder picker to arbitrary named files.
+export function realmPlay(row) {
+  if (row.keys !== 4 || row.passed !== true || row.deleted || !Number.isFinite(row.dateUtcMs) ||
+      !Number.isFinite(row.accuracyV1) || !Number.isFinite(row.rate) || !Array.isArray(row.mods) ||
+      !['perfect','great','good','ok','meh','miss'].every(k =>
+        Number.isSafeInteger(row.stats?.[k]) && row.stats[k] >= 0)) return null;
+  let play;
+  try {
+    play = lazerScore({
+      mode:3, keys:4, beatmapmd5:row.beatmapMd5, at:row.dateUtcMs,
+      username:row.playerName, userid:row.playerOnlineId, mods:row.mods,
+      statistics:row.stats, maximumstatistics:row.maximumStatistics, islegacy:row.isLegacyScore,
+    }, {});
+  } catch { return null; } // e.g. unsupported mods
+  if (Math.abs(play.rate - row.rate) > 1e-9 || Math.abs(play.acc / 100 - row.accuracyV1) > 1e-10) return null;
+  if (row.isLegacyScore === false) play.allowLegacy = false;
+  if (row.beatmapFileHash) play.beatmapFileHash = row.beatmapFileHash;
+  if (!row.isLegacyScore && row.replayFileHash) play.replayFileHash = row.replayFileHash;
+  return play;
+}
+
 export function readLazerJSON(bytes) {
   let data;
   try { data = JSON.parse(utf8.decode(bytes)); }

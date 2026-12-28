@@ -3,9 +3,46 @@
 .formats strong { color: var(--ink); margin-right: 4px; }
 .journal .ingest, #calibration { margin-bottom: var(--gap); }
 
+#unranked { margin-bottom: var(--gap); padding-block: 0; }
+#unranked[open] { padding-bottom: var(--gap); }
+#unranked-summary { display: grid; grid-template-columns: auto auto 1fr auto; }
+#unranked:not([open]):has(#unranked-guide:not([hidden])) {
+  background: var(--soft); border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+#unranked-summary:hover, #unranked-guide, #unranked-running { color: var(--accent); }
+#unranked-summary span:not([hidden]) ~ span { display: none; }
+#unranked-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+#unranked-modes label {
+  cursor: pointer; display: grid; grid-template-columns: auto 1fr; align-items: center;
+  gap: 2px 9px; border: 1px solid var(--line); padding: 10px 13px; border-radius: 11px;
+}
+#unranked-modes label:has(:checked) {
+  background: var(--soft); border-color: color-mix(in srgb,var(--accent) 55%,var(--line));
+}
+#unranked-modes b { color: var(--accent); font-size: 12px; margin-left: 6px; }
+#unranked-modes small { grid-column: 2; }
+#unranked-modes input { cursor: inherit; width: 16px; height: 16px; padding: 0; margin: 0; }
+#unranked-progress { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+#unranked-phase, #unranked-computed { color: var(--accent); }
+#unranked progress { display: block; width: 100%; height: 9px; margin: 6px 0; accent-color: var(--accent); }
+#unranked-stats { display: flex; flex-wrap: wrap; gap: 4px 22px; margin-bottom: 6px; }
+#unranked-stats b { font: 600 17px var(--number); color: var(--ink); margin-left: 4px; }
+@media (max-width: 720px) {
+  #unranked-summary { grid-template-columns: auto 1fr auto; padding-block: 12px; gap: 4px 8px; }
+  #unranked-summary span { grid-area: 2 / 2 / auto / -1; margin: 0; }
+  #unranked-modes { grid-template-columns: 1fr; }
+  #unranked-choose { width: 100%; }
+}
+
 #sources { gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 #sources .lazer-rejudge { color: var(--accent); background: var(--soft); }
 #sources .lazer-counts { color: var(--violet); background: color-mix(in srgb, var(--violet) 10%, var(--surface)); }
+#level-peak {
+  align-self: flex-start; margin: 1px 0 9px; padding: 4px 9px; border-radius: 7px;
+  background: color-mix(in srgb, var(--mid) 10%, var(--surface)); color: var(--mid);
+  font-size: 13px; font-weight: 600;
+}
+#level-peak time { font-weight: 500; white-space: nowrap; }
 #affinity-bars .impact { grid-template-columns: 2.1em 5em minmax(0,1fr) 4em; }
 #affinity-bars small { font-size: 11px; }
 

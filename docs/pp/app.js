@@ -1,0 +1,170 @@
+import {$, icon, setup, signed, starTier} from '../js/v5/ui.js';
+import {publicLevel} from '../js/v5/personal-predictor.js';
+
+let worker, state, pendingState, generation = 0, frame, dtReady = false;
+let mod = 'nm', client = 'stable', page = 1;
+const results = $('results'), empty = $('empty'), pager = document.querySelector('.pagination');
+const count = n => n.toLocaleString('en-US');
+const template = $('card').content.firstElementChild;
+template.querySelector('.curve').insertAdjacentHTML('afterbegin', icon('pulse'));
+
+function card(row) {
+  const node = template.cloneNode(true);
+  const find = selector => node.querySelector(selector);
+  const write = (selector, text) => {
+    const target = find(selector);
+    target.textContent = text;
+    return target;
+  };
+  node.dataset.bid = row.bid;
+  node.dataset.mod = row.mod;
+  node.dataset.tier = starTier(row.star);
+  write('.rank', String(row.rank).padStart(2,'0')).classList.toggle('long', row.rank >= 1000);
+  write('.mod', row.mod.toUpperCase());
+  write('h3', row.title).title = row.title;
+  const version = '[' + row.version + ']';
+  write('.difficulty', version).title = version;
+  const credits = [row.artist, '谱师 ' + row.creator, 'OD ' + row.od].join('  ·  ');
+  write('.credits', credits).title = credits;
+  write('.comparison strong', row.star.toFixed(2) + '★');
+  write('.comparison b', row.sr.toFixed(2) + '★');
+  const diff = row.sr - row.star;
+  const delta = write('.comparison span', signed(diff));
+  delta.className = diff > 0 ? 'pos' : 'muted';
+  delta.title = '官方 SR − V5 公共星数';
+  const impact = row.impact;
+  if (impact) {
+    const pct = impact.delta * 100;
+    const change = Math.abs(pct) < .005 ? (pct > 0 ? '+微量' : '−微量') : signed(pct) + '%';
+    const label = write('.influence b', impact.label + ' ' + change);
+    label.className = pct > 0 ? 'pos' : 'neg';
+    label.title = '该轴对预计准度的影响（百分点）';
+  } else write('.influence b', '中性');
+  write('.expected strong', row.pp.toFixed(1));
+  write('.expected b', (row.acc * 100).toFixed(2) + '%');
+  find('.official').href = 'https://osu.ppy.sh/beatmaps/' + row.bid;
+  find('.official').title = '在 osu! 官网查看或下载谱面';
+  find('.curve').href = '../#b=' + row.bid + (row.mod === 'dt' ? '&mod=DT' : '');
+  find('.curve').title = '在四轨星图查看' + row.mod.toUpperCase() + ' 曲线';
+  return node;
+}
+
+function failure(message) {
+  results.replaceChildren();
+  results.setAttribute('aria-busy','false');
+  pager.hidden = true;
+  $('progress').textContent = '加载失败';
+  $('total').textContent = '';
+  empty.hidden = false;
+  empty.querySelector('p').textContent = message;
+  $('retry').textContent = '重试';
+  $('retry').onclick = () => request();
+}
+
+function render(data) {
+  if (data.id !== generation) return;
+  if (data.error) return failure(data.error);
+  if (mod !== 'nm') dtReady = true;
+  $('sr-version').textContent = data.officialSrVersion;
+  $('cutoff').textContent = data.sourceCutoff;
+  $('progress').textContent = '预计 PP 从高到低 ↓';
+  $('progress').title = '扫描 ' + count(data.scanned) + ' 项，用时 ' + data.ms.toFixed(1) + ' ms';
+  $('total').textContent = count(data.total);
+  page = data.page;
+  $('page').textContent = count(page) + ' / ' + count(data.pages);
+  $('prev').disabled = page === 1;
+  $('next').disabled = page === data.pages;
+  pager.hidden = data.pages < 2;
+  empty.hidden = !!data.total;
+  if (!data.total) {
+    empty.querySelector('p').textContent = '没有符合条件的谱面，可降低最低准度或清除关键词。';
+    $('retry').textContent = '重置筛选';
+    $('retry').onclick = () => {
+      $('query').value = '';
+      $('min-acc').value = '95';
+      $('exclude-played').checked = $('boost').checked = false;
+      request();
+    };
+  }
+  results.replaceChildren(...data.results.map(card));
+  Object.assign(results.dataset, {client, mod, page, total:data.total, ms:data.ms, scanned:data.scanned});
+  results.setAttribute('aria-busy','false');
+}
+
+function request(number = 1) {
+  const id = ++generation;
+  results.setAttribute('aria-busy','true');
+  empty.hidden = true;
+  if (!dtReady && mod !== 'nm') $('progress').textContent = '读取 DT 数据 · 6.90 MB…';
+  else if (!results.children.length) $('progress').textContent = '正在读取目录…';
+  cancelAnimationFrame(frame);
+  frame = requestAnimationFrame(() => {
+    if (!state) return;
+    if (!worker) {
+      worker = new Worker(new URL('./worker.js', import.meta.url), {type:'module'});
+      worker.onmessage = ({data}) => render(data);
+      worker.onerror = () => {
+        worker.terminate();
+        worker = null;
+        pendingState = state;
+        failure('推荐模块加载失败，请检查网络后重试。');
+      };
+    }
+    const options = {client, mod, page:number, minAcc:Number($('min-acc').value),
+      boost:$('boost').checked, excludePlayed:$('exclude-played').checked,
+      target:$('target').valueAsNumber, query:$('query').value};
+    worker.postMessage({id, options, state:pendingState});
+    pendingState = null;
+  });
+}
+
+function showTarget() {
+  const text = $('target').valueAsNumber.toFixed(2) + '★';
+  $('target-value').textContent = $('pp-level').textContent = text;
+}
+function onState({profile, params, plays, matched}) {
+  // Never forward raw scores or identities, even to the local ranking worker.
+  const player = matched ? {paramsVersion:profile.paramsVersion, count:matched,
+    level:profile.level, u:profile.u, beta:profile.beta} : null;
+  const seen = plays.filter(row => /^[a-f0-9]{32}$/i.test(row.md5)).map(({md5,rate}) => ({md5,rate}));
+  state = pendingState = {params, profile:player, plays:seen};
+  $('preview').hidden = !!player;
+  $('level-label').textContent = !player ? '目标 96% 水平' : profile.calibration ? '校准后 96% 水平' : '当前 96% 水平';
+  if (player) {
+    $('pp-level').textContent = publicLevel(player.level, params).toFixed(2) + '★';
+    $('profile-note').textContent = count(matched) + ' 局成绩 · ' +
+      (matched < 3 ? '样本较少，预测置信度低' : player.u.some(Boolean) ? '已计入个人四轴偏科' : '偏科中性');
+  } else {
+    showTarget();
+    $('profile-note').textContent = '中性试看 · 不计偏科';
+  }
+  $('exclude-played').disabled = !seen.length;
+  $('boost').disabled = !player?.u.some(Boolean);
+  for (const input of [$('boost'), $('exclude-played')]) {
+    if (input.disabled) input.checked = false;
+  }
+  results.replaceChildren();
+  request();
+}
+
+for (const group of document.querySelectorAll('.segments')) {
+  group.onclick = e => {
+    const choice = e.target.closest('button');
+    if (!choice || choice.getAttribute('aria-pressed') === 'true') return;
+    for (const b of group.children) b.setAttribute('aria-pressed', b === choice);
+    if (choice.dataset.mod) mod = choice.dataset.mod;
+    else client = choice.dataset.client;
+    request();
+  };
+}
+$('target').oninput = () => { showTarget(); request(); };
+for (const id of ['query', 'min-acc', 'boost', 'exclude-played']) $(id).oninput = () => request();
+$('help').onclick = () => $('info').showModal();
+function turn(step) {
+  if (results.getAttribute('aria-busy') === 'true') return;
+  request(page + step);
+  document.querySelector('.filters').scrollIntoView({block:'start'});
+}
+$('prev').onclick = () => turn(-1);
+$('next').onclick = () => turn(1);
+await setup({pp:true, onState});

@@ -129,17 +129,28 @@ export function createCalibrationPanel({ store, preview, refresh }) {
     reset.disabled = !enabled || !cal;
     offset.disabled = $('calApply').disabled = !enabled || active;
     rows.forEach(row => row.enable(enabled && !active));
-    if (playing) return;
+    if (playing) {
+      $('calPeak').hidden = $('awayHint').hidden = true;
+      $('calLevel').textContent = '—';
+      $('calStatus').textContent = '返回选歌后更新水平。';
+      return;
+    }
     const count = cal?.samples.length ?? 0;
     start.textContent = !active ? '开启水平校准（1–3 局）' : count ? '以这 ' + count + ' 局完成校准' : '取消实战校准';
     start.setAttribute('aria-pressed', String(active));
     const hint = $('awayHint');
     hint.hidden = !profile?.away || active;
     hint.textContent = hint.hidden ? '' : '距上次有效记录已过 ' + profile.away + ' 天，若手感生疏，试试 1–3 局快速校准。';
-    $('calLevel').textContent = player ? publicLevel(player.theta).toFixed(2) + '★' : '—';
-    const delta = cal && '较历史峰值 ' + signed(cal.deltaLevel) + '，保留四轴偏科。';
+    const level = player && publicLevel(player.theta);
+    $('calLevel').textContent = player ? level.toFixed(2) + '★' : '—';
+    const hasPeak = !!player && Number.isFinite(profile.peakLevelPub);
+    $('calPeak').hidden = !hasPeak;
+    $('peakLevel').textContent = hasPeak ? profile.peakLevelPub.toFixed(2) + '★' : '';
+    $('peakMonth').textContent = hasPeak && profile.peakMonth ? '（' + profile.peakMonth + '）' : '';
+    $('peakNow').hidden = !hasPeak || Math.abs(level - profile.peakLevelPub) > 1e-10;
+    const delta = cal && (hasPeak ? '较历史巅峰 ' : '较导入水平 ') + signed(cal.deltaLevel) + '，保留四轴偏科。';
     $('calStatus').textContent = !player ? '完成一局或导入档案后即可校准。'
-      : !cal ? '使用历史档案。校准后可随时重置。'
+      : !cal ? hasPeak ? '校准后可随时重置。' : '这份档案未记录历史巅峰。校准后可随时重置。'
       : cal.mode === 'offset' ? '已微调手感，' + delta
       : active && !count ? '等待第 1 局。请保持本页或卡片打开。'
       : '已按近 ' + count + ' 局校准，' + delta + (active ? '可再打 ' + (3 - count) + ' 局。' : '');

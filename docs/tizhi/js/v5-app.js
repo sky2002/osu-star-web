@@ -1,12 +1,14 @@
 import { $, notice, setup } from '../../js/v5/ui.js';
 import { wireImport } from './v5-folders.js';
+import { wireUnranked } from './v5-unranked-panel.js';
 
 const charts = new Map();
-let context, local, sample, showJournal, demoRequest = 0;
+let context, local, sample, showJournal, showPending, demoRequest = 0;
 
 // The empty journal needs neither chart rendering nor the calibration form.
 // A newer store notification may arrive while the module is in flight.
 async function render(state) {
+  showPending?.(state);
   if (!showJournal && !state.total) return;
   try {
     if (!showJournal) {
@@ -31,6 +33,7 @@ context = await setup({
 });
 context.store.subscribe(({type}) => { if (type === 'clear') charts.clear(); });
 wireImport(context);
+showPending = wireUnranked(context);
 await render(local);
 $('demo').onclick = async () => {
   if (sample) {

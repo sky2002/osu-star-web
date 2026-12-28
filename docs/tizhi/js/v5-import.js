@@ -97,28 +97,35 @@ function sessionFor(store) {
   return sessions.get(store);
 }
 
-async function rejudge(rows, charts, {client, onProgress = noop}, warnings, files) {
+async function rejudge(rows, charts, {client, onProgress = noop, player, checkpoint}, warnings, files) {
   const groups = new Map();
   const changed = new Set();
   for (const row of rows) {
     if (row.sourceKind !== 'lazer-counts' || row.incomplete) continue;
     const chart = charts.get(row.md5);
-    if (!chart || !client?.rejudgeLazer || !(row.replayFile || files.has(row.id))) continue;
+    const linked = chart?.replays?.get(row.replayFileHash);
+    if (!chart || !client?.rejudgeLazer || !(linked || row.replayFile || files.has(row.id))) continue;
     // The engine synthesises timeouts through the last object. Never let it
     // turn a partial play into what looks like a full run.
     if (expected(chart, row) !== row.total) continue;
-    row.replayFile ??= files.get(row.id);
+    row.replayFile ??= linked ?? files.get(row.id);
     if (!groups.has(row.md5)) groups.set(row.md5, []);
     groups.get(row.md5).push(row);
   }
   let done = 0, failed = 0;
+  // The directory pool can already have four charts in flight.
+  const width = checkpoint ? 1 : 4;
   for (const [md5, group] of groups) {
     onProgress(`正在按 ScoreV1 重判回放 · 谱面 ${++done} / ${groups.size}…`);
-    for (let i = 0; i < group.length; i += 4) {
-      const batch = group.slice(i, i + 4);
+    for (let i = 0; i < group.length; i += width) {
+      await checkpoint?.();
+      const batch = group.slice(i, i + width);
       try {
-        const bytes = await Promise.all(batch.map(row => row.replayFile.arrayBuffer()));
         const chart = charts.get(md5);
+        const bytes = await Promise.all(batch.map(({replayFile, ...play}) =>
+          chart.replays?.has(play.replayFileHash)
+            ? {linked:true, file:replayFile, play, player}
+            : replayFile.arrayBuffer()));
         const results = await client.rejudgeLazer(chart.chartId, bytes);
         for (const [j, row] of batch.entries()) {
           const result = results[j];
@@ -136,6 +143,17 @@ async function rejudge(rows, charts, {client, onProgress = noop}, warnings, file
   }
   if (failed) warnings.push(`${failed} 局未能读取有效按键，保留六档换算准度。`);
   return changed;
+}
+
+// Calculate against the already registered chart in its private worker. Only
+// small identity-checked updates survive until the final locked history merge.
+export async function rejudgeScanned(chart, plays, options, changes) {
+  const rows = plays.map(p => ({...p})), warnings = [];
+  const changed = await rejudge(rows, new Map([[chart.md5, chart]]), options, warnings, sessionFor(options.store).files);
+  rows.forEach(({id, acc, total}, i) => {
+    if (changed.has(id)) changes.set(id, {before:plays[i], acc, total});
+  });
+  return warnings.length > 0;
 }
 
 // Drop segment curves, timings and other per-request data before persistence.
@@ -227,7 +245,8 @@ async function ratingsFor(rows, charts, {store, client, onProgress = noop}, warn
     onProgress(`正在计算本地谱面 ${i + 1} / ${local.length}…`);
     try {
       const {chartId} = charts.get(row.md5);
-      remember(row, await client.infer(chartId, row.rate, {scope: 'history'}));
+      const rating = await client.infer(chartId, row.rate, {scope: 'history'});
+      remember(row, {...rating, source:'unranked'});
     } catch (error) {
       if (error.name === 'AbortError') throw error;
       if (warnings.length < 8) warnings.push(error.message);
@@ -264,6 +283,12 @@ function addScores(rows, selected) {
     if (!old || old.needsReplay) rows.set(score.id, score);
     else if (score.replayFile && old.sourceKind === 'lazer-counts' && !old.incomplete) {
       rows.set(score.id, {...old, ...score});
+    } else if (old.sourceKind === 'lazer-counts' && !old.incomplete &&
+        identity(old) === identity(score) && old.total === score.total && old.mirror === score.mirror &&
+        Math.abs(old.acc - score.acc) < 1e-9 && (score.beatmapFileHash || score.replayFileHash)) {
+      // A scores.json import can precede the Realm that supplies file links.
+      rows.set(score.id, {...old, beatmapFileHash:score.beatmapFileHash ?? old.beatmapFileHash,
+        replayFileHash:score.replayFileHash ?? old.replayFileHash});
     }
   }
 }
@@ -290,6 +315,28 @@ async function screenCharts(rows, charts, client, excluded, warnings) {
     }
     if (excluded.has(md5)) charts.delete(md5);
   }
+}
+
+// Older compact plays omitted provenance. Label only exact matches against
+// their verified cache entries; never infer the source from playback speed.
+async function previousSources(plays, store) {
+  const missing = new Map();
+  for (const p of plays) {
+    if (p.source !== 'manual' && !p.ratingSource && usable(p.rating) && p.verifiedTotal)
+      missing.set(key(p), p);
+  }
+  const previous = [...missing.values()], sources = new Map();
+  for (let i = 0; i < previous.length; i += 512) {
+    const chunk = previous.slice(i, i + 512);
+    const cached = await store.getRatings(chunk);
+    chunk.forEach((p,j) => {
+      const r = cached[j];
+      if (r?.star_pub !== p.rating.star_pub || special(r) || expected(r,p) !== p.total) return;
+      if (r.source === 'catalog') sources.set(key(p), 'catalog');
+      else if (r.screened) sources.set(key(p), 'unranked');
+    });
+  }
+  return sources;
 }
 
 async function merge(parsed, options) {
@@ -332,11 +379,21 @@ async function merge(parsed, options) {
   for (const play of previous) if (play.excluded) excluded.add(play.md5);
   await screenCharts(rows, charts, client, excluded, warnings);
   const dirty = await rejudge(rows.values(), charts, options, warnings, files);
+  for (const [id, {before, acc, total}] of options.rejudged ?? []) {
+    const p = rows.get(id);
+    if (p?.sourceKind !== 'lazer-counts' || p.incomplete || excluded.has(p.md5) ||
+        p.md5 !== before.md5 || p.at !== before.at || p.rate !== before.rate ||
+        p.total !== before.total || p.acc !== before.acc || p.replayFileHash !== before.replayFileHash) continue;
+    rows.set(id, {...p, acc, total, splitJudgements:false, sourceKind:'lazer-rejudge', verifiedTotal:total});
+    dirty.add(id);
+  }
   const ratings = await ratingsFor(rows.values(), charts, options, warnings, excluded);
+  const sources = options.recoverSources && await previousSources(previous, store);
   const plays = [], updates = [];
   let partial = 0, filtered = 0;
   for (const item of rows.values()) {
     const {player: ignored, replayFile, unchecked, ...play} = item;
+    if (play.sourceKind === 'lazer-rejudge') delete play.replayFileHash;
     if (play.source !== 'manual') {
       const chart = charts.get(play.md5), rating = ratings.get(key(play));
       const units = expected(chart, play) ?? expected(rating, play) ?? play.verifiedTotal;
@@ -358,12 +415,18 @@ async function merge(parsed, options) {
         play.verifiedTotal = units;
         if (usable(rating) && (!usable(play.rating) || (!complete(play.rating) && complete(rating)))) {
           play.rating = compact(rating);
+          play.ratingSource = rating.source === 'catalog' ? 'catalog' : 'unranked';
           play.title = chart?.title ?? rating.title ?? '';
+        } else if (!play.ratingSource && sources && sources.has(key(play))) {
+          play.ratingSource = sources.get(key(play));
         }
       }
     }
     plays.push(play);
     if (item.player || dirty.has(play.id) || manual.includes(item) || item.rating !== play.rating ||
+        item.ratingSource !== play.ratingSource ||
+        item.beatmapFileHash !== savedRows.get(play.id)?.beatmapFileHash ||
+        item.replayFileHash !== savedRows.get(play.id)?.replayFileHash ||
         item.verifiedTotal !== play.verifiedTotal || item.incomplete !== play.incomplete) updates.push(play);
   }
   if (filtered || parsed.excluded?.size) warnings.push(`已排除变速、故事板或非四轨谱面${filtered ? '的 ' + filtered + ' 局成绩' : ''}。`);
@@ -427,7 +490,7 @@ export async function importHistory(files, options) {
 
 /** Revisit pending plays whenever the user adds charts or a catalog appears. */
 export function refreshHistory(options) {
-  return withProfileLock(options.store, () => merge({}, options));
+  return withProfileLock(options.store, () => merge({excluded:options.excluded}, options));
 }
 
 /** rows = [{rating, acc: 96.5, rate?, md5?, title?, at?}], one to five. */

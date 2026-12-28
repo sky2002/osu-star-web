@@ -52,7 +52,7 @@ export function createCalibrationPanel({store, params}) {
           <div class="cal-fields">${rows.map(sampleFields).join('')}</div>
         </div>
         <div id="cal-offset-box" hidden>
-          <label for="cal-offset" class="row heading small">相对历史水平微调 <b id="cal-shift"></b></label>
+          <label for="cal-offset" class="row heading small">相对校准前的水平微调 <b id="cal-shift"></b></label>
           <input type="range" id="cal-offset" min="-1.50" max="1.50" step="0.01" value="0">
           <div class="row heading muted small"><span>−1.50★</span><span>0</span><span>+1.50★</span></div>
         </div>
@@ -111,7 +111,7 @@ export function createCalibrationPanel({store, params}) {
     form.reset();
     if (show) {
       slider.value = profile.calibration?.delta ?? 0;
-      $('cal-base').textContent = '96% 水平预览 · 历史 ' + stars(base);
+      $('cal-base').textContent = '96% 水平预览 · 校准前 ' + stars(base);
       mode(true);
     }
   }
@@ -149,7 +149,7 @@ export function createCalibrationPanel({store, params}) {
     $('cal-title').textContent = away ? '久未游玩 · 水平校准' : cal ? '水平校准已生效' : '水平校准';
     const hint = away ? `距上次记录已过 ${away} 天。可以用刚打完的 1–3 局更新水平，或按手感微调。` : '';
     $('cal-hint').textContent = cal
-      ? hint + `历史 ${stars(base)} → 当前 ${stars(level(profile.level))}（${delta(level(profile.level) - base)}），四轴偏科已保留。`
+      ? hint + `校准前 ${stars(base)} → 当前 ${stars(level(profile.level))}（${delta(level(profile.level) - base)}），四轴偏科已保留。`
       : hint || '用刚打完的成绩或手感微调当前水平，保留四轴偏科。';
   };
 }

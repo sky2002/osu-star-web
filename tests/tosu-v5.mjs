@@ -23,6 +23,8 @@ import { LOOKUP_MANIFEST, loadLookup, openLookup } from '../dist/osu-star-tosu/l
 
 import { fitAccount, matchScores, parseScoresDb, parseLocalDb, loadRealmReader } from '../dist/osu-star-tosu/local-db.js';
 import { createDbHandler } from '../dist/osu-star-tosu/db-worker.js';
+import { scanBeatmaps } from '../dist/osu-star-tosu/unranked-scan.js';
+import { packRating, ratingKey } from '../dist/osu-star-tosu/unranked-cache.js';
 import { activeProfile, addScore, recordResult, configure, settings, parseProfile, directoryProfile, downloadText,
   useProfile, useDatabase, setCalibration, finishCalibration, resetCalibration } from '../dist/osu-star-tosu/profiles.js';
 import { buildDanScale, cardView, danLabel, estimateDan, predictionLine, renderCard } from '../dist/osu-star-tosu/card.js';
@@ -32,13 +34,7 @@ import { DEFAULT_PARAMS as P, createPlugin, evaluateM1, explain, fitProfile, fro
 const url = name => new URL('../tosu/' + name, import.meta.url);
 const web = new URL('../docs/js/v5/', import.meta.url);
 const webModel = new URL('model/', web);
-function releaseSource(file) {
-  if (file.startsWith('model/')) return new URL(file, web);
-  if (file === 'lookup.bin.gz') return new URL('catalog/' + file, webModel);
-  if (file === 'frozen_v5_plugin_params.json') return new URL(file, webModel);
-  if (file === 'vendor/realm-reader.mjs') return new URL('../docs/tizhi/js/realm-reader.mjs', import.meta.url);
-  return url(file);
-}
+const releaseSource = url;
 const source = name => readFileSync(releaseSource(name), 'utf8');
 const digest = (input, alg = 'md5') => createHash(alg).update(input).digest('hex');
 const GOLD = JSON.parse(source('fixtures/future-plugin-r1.json'));
@@ -887,6 +883,9 @@ test('anonymous profile round-trip rejects stale versions, score payloads, inval
   assert.throws(() => parseProfile('{'));
   assert.throws(() => parseProfile(' '.repeat(32769)));
   for (const extra of [{ version: 2 }, { schema: 'v4' }, { paramsVersion: 'other' }, { plays: [] },
+    { peakStarPub: 5 }, { peakMonth: '2025-01' }, { peakStarPub: -1, peakMonth: '2025-01' },
+    { peakStarPub: 5, peakMonth: '2025-13' }, { peakStarPub: '5', peakMonth: '2025-01' },
+    { peakStarPub: 5, peakMonth: '2025-12-17' }, { peakDate: '2025-12-17' }, { peakIndex: 0 },
     ...[{ theta: null }, { n: 0, nodes: 0 }, { nodes: 1000 }, { u: [0] }, { beta: 2 },
       { cov6: Array(36).fill(0) }, { history: [] }].map(patch => ({ player: { ...player, ...patch } }))]) {
     assert.throws(() => parseProfile(JSON.stringify({ ...clean, ...extra })));
@@ -999,6 +998,14 @@ if (existsSync(new URL('personal-predictor.js', web))) {
     for (const method of METHODS) near(site.predictAccuracy(webProfile, result, { params, method }).acc,
       predict(P, player, result, method));
     assert.deepEqual(site.importAnonymousProfile(downloadText(local)), toProfile(local));
+    const historical = site.fitProfile(rows, params, { history: true });
+    const snapshot = parseProfile(JSON.stringify(site.exportAnonymousProfile(historical)));
+    const { store } = memory();
+    useProfile(store, 'Alice', snapshot);
+    const view = activeProfile(store, 'Alice');
+    assert.equal(view.peakLevelPub, historical.peakLevelPub);
+    assert.equal(view.peakMonth, historical.peakDate.slice(0, 7));
+    assert.deepEqual(JSON.parse(downloadText(view.player, view)), snapshot);
   });
 }
 
@@ -1103,15 +1110,19 @@ if (hasGolden) for (const variant of ['simd', 'scalar']) {
 }
 
 test('package uses only the two pinned single-threaded web WASM pairs with matching SHA-256', async () => {
-  const audit = readFileSync(new URL('BUILD.md', webModel), 'utf8');
+  const auditFile = new URL('BUILD.md', webModel);
+  const audit = existsSync(auditFile) && readFileSync(auditFile, 'utf8');
   const files = [];
   for (const variant of ['simd', 'scalar']) {
     for (const ext of ['mjs', 'wasm']) {
       const file = 'ssm_v5_fp32_' + variant + '.' + ext;
       const bytes = readFileSync(new URL(file, model));
-      assert.ok(bytes.equals(readFileSync(new URL(file, webModel))));
-      const row = audit.split('\n').find(line => line.includes('| ' + file + ' |'));
-      assert.ok(row?.includes(digest(bytes, 'sha256')), file);
+      assert.ok(bytes.equals(readFileSync(url('model/' + file))));
+      if (audit) {
+        assert.ok(bytes.equals(readFileSync(new URL(file, webModel))));
+        const row = audit.split('\n').find(line => line.includes('| ' + file + ' |'));
+        assert.ok(row?.includes(digest(bytes, 'sha256')), file);
+      }
       if (ext === 'wasm') assert.equal(bytes.length, variant === 'simd' ? 339308 : 357604);
       files.push(file);
     }
@@ -1130,10 +1141,13 @@ test('release checks the offline dependency graph, exact byte counts and exclude
   for (const file of ['index.html', 'style.css', 'setup.html', 'setup.css', 'sky.css', 'preview.js', 'setup.js', 'worker.js', 'md5.js', 'predictor.js',
     'v5-adapter.js', 'curve.js', 'dan-references-v5.json', 'frozen_v5_plugin_params.json', 'local-db.js', 'db-worker.js',
     'lookup.js', 'lookup.bin.gz', 'db-panel.js', 'calibration.js', 'calibration-panel.js',
+    'unranked-batch.js', 'unranked-cache.js', 'unranked-panel.js', 'unranked-scan.js',
     'vendor/README.md', 'vendor/realm-reader.mjs']) assert.ok(report.includes(' ' + file + '\n'));
   assert.doesNotMatch(report, /fixtures|profile\.json|player\.js|settings\.json|s29|\.onnx|ort\.wasm|sl-worker|legacy|\.realm\b|scores\.db/);
-  assert.match(source('metadata.txt'), /^Version: 0\.5\.0$/m);
+  assert.match(source('metadata.txt'), /^Version: 0\.5\.1$/m);
   for (const file of ['README.md', 'setup.html']) {
+    assert.match(source(file), /0\.5\.1\b/);
+    assert.match(source(file), /历史巅峰/);
     assert.match(source(file), /osu-star-tosu\b/);
     assert.doesNotMatch(source(file), /osu-star-tosu-v5/);
   }
@@ -1270,7 +1284,10 @@ test('scores.db → W8 → per-account P1 prior, historical peak, privacy and re
   ]);
   const parsed = await parseLocalDb(new File([input], 'scores.db'), { now });
   const matched = matchScores(parsed, table);
-  assert.deepEqual(matched.accounts, [{ name: 'Alice', count: 3 }, { name: 'Bob', count: 1 }]);
+  assert.deepEqual(matched.accounts, [
+    { name: 'Alice', count: 3, missing: 1, custom: 0, unranked: 0, refined: 0 },
+    { name: 'Bob', count: 1, missing: 0, custom: 0, unranked: 0, refined: 0 },
+  ]);
   const rows = matched.groups.get('alice'), chart = table.get({ md5: w8Hash });
   assert.deepEqual(rows[0].v, chart.nm.slice(5, 9));
   near(rows[0].star_hm, chart.nm[1]);
@@ -1292,6 +1309,10 @@ test('scores.db → W8 → per-account P1 prior, historical peak, privacy and re
   useDatabase(store, 'Alice', profile, { ...summary, rows, player: 'Bob' });
   const view = activeProfile(store, 'alice');
   assert.deepEqual(view.player, expected);
+  near(view.peakLevelPub, publicLevel(summary.peakTheta));
+  assert.equal(view.peakIndex, levels.indexOf(summary.peakTheta));
+  assert.equal(view.peakDate, summary.peakDate);
+  assert.equal(view.peakMonth, profile.peakMonth);
   assert.equal(view.plays, 0);
   assert.equal(view.lastPlayUtcMs, now);
   assert.equal(activeProfile(store, 'Bob').player, null);
@@ -1334,6 +1355,7 @@ if (hasRealm) test('W19 release is byte-identical to the manifest and parses the
   assert.deepEqual(parsed, await parseLocalDb(bytes));
   assert.deepEqual(parsed, { kind: 'lazer', total: 17, scores: eligible.map(r => ({
     player: r.playerName, md5: r.beatmapMd5, at: r.dateUtcMs, acc: r.accuracyV1 * 100, rate: r.rate,
+    beatmapFileHash: r.beatmapFileHash,
   })) });
   for (const [i, r] of eligible.entries()) {
     const { perfect, great, good, ok, meh, miss } = r.stats;
@@ -1347,7 +1369,8 @@ if (hasRealm) test('W19 standard.realm → exact W8 hashes → 3 P1 samples → 
   const file = new File([readFileSync(standardRealm)], 'standard.realm');
   const table = await lookup();
   const matched = matchScores(await parseLocalDb(file), table);
-  assert.deepEqual(matched.accounts, [{ name: fixtureOwner, count: 3 }]);
+  assert.deepEqual(matched.accounts[0], { name: fixtureOwner, count: 3, missing: 0, custom: 0, unranked: 0, refined: 0 });
+  assert.deepEqual(matched.accounts.slice(1).map(a => [a.count, a.missing]), [[0, 3], [0, 2], [0, 2], [0, 1]]);
   const rows = matched.groups.get(fixtureOwner.toLowerCase());
   assert.deepEqual(rows.map(r => table.get({ md5: r.md5 }).beatmap_id), [193127, 193128, 193129]);
   assert.deepEqual(rows.map(r => r.rate), [1, 1.25, 1.5]);
@@ -1359,12 +1382,12 @@ if (hasRealm) test('W19 standard.realm → exact W8 hashes → 3 P1 samples → 
   [.00281042885293594, -.004584710135048391, .0976232611655233, .001253710365380311]
     .forEach((expected, i) => near(profile.player.u[i], expected));
   assert.deepEqual(summary, { kind: 'lazer', total: 17, matched: 3, lastPlayUtcMs: 1755389065037,
-    peakTheta: profile.player.theta });
+    peakTheta: profile.player.theta, peakIndex: 0, peakDate: '2025-08-17' });
   const messages = [];
-  const worker = createDbHandler({ post: msg => messages.push(msg), catalogue: lookup });
+  const worker = createDbHandler({ post: msg => messages.push(msg), catalogue: lookup, cache: memoryRatings() });
   await worker({ type: 'open', file });
   await worker({ type: 'fit', name: fixtureOwner });
-  assert.deepEqual(messages, [{ type: 'accounts', accounts: matched.accounts, kind: 'lazer', total: 17 },
+  assert.deepEqual(messages, [{ type: 'accounts', accounts: matched.accounts, kind: 'lazer', total: 17, cacheFailed: false },
     { type: 'fit', ...fitted }]);
   const { store, db } = memory();
   configure(store, { precisionMode: true });
@@ -1496,6 +1519,48 @@ test('1–3 P1 observations move theta monotonically toward current form, freezi
   }
   for (const n of [-1.5, 0, 1.5]) near(offsetPlayer(base, n).theta, base.theta + n / P.pub_scale_a);
   for (const n of [-1.51, 1.51, NaN]) assert.throws(() => offsetPlayer(base, n));
+});
+
+test('local 14-day peak survives calibration and anonymous transfer without revealing its day or node', () => {
+  const { store } = memory();
+  const chart = { star_hm: 5, s: 1, v: [.2, .3, .5, -.2] };
+  const rows = [92, 99, 88].map((acc, i) => ({ owner: 'Alice', id: 'id:' + i, acc, rate: 1,
+    at: Date.UTC(2025, i * 3, 9), checksum: String(i).padStart(32, '0') }));
+  for (const row of rows) assert.ok(addScore(store, row, chart));
+  const fit = fitProfile(rows.map(r => ({ ...chart, at: r.at, acc: r.acc / 100, md5: r.checksum })), P, { history: true });
+  const peak = publicLevel(fit.history[1].level);
+  assert.ok(peak > publicLevel(fit.level));
+  const read = () => activeProfile(store, 'Alice');
+  const before = read();
+  assert.equal(before.peakIndex, 1);
+  assert.equal(before.peakDate, '2025-04-09');
+  assert.equal(before.peakLevelPub, peak);
+  setCalibration(store, 'Alice', { mode: 'offset', offset: -.5 });
+  const lower = read();
+  assert.ok(lower.player.theta < before.player.theta);
+  assert.equal(lower.peakIndex, 1);
+  assert.equal(lower.peakDate, before.peakDate);
+  assert.equal(lower.peakLevelPub, peak);
+  const oldCal = { ...lower.calibration, peakDate: undefined, peakIndex: undefined };
+  const legacyStore = { get: k => k.includes('|calibration|regular|') ? oldCal : store.get(k) };
+  assert.equal(activeProfile(legacyStore, 'Alice').peakDate, before.peakDate);
+  const text = downloadText(lower.player, lower);
+  assert.doesNotMatch(text, /Alice|md5|timestamp|peakDate|peakIndex|2025-04-09|calibrat|history/);
+  const file = parseProfile(text);
+  assert.equal(file.peakStarPub, peak);
+  assert.equal(file.peakMonth, '2025-04');
+  useProfile(store, 'Bob', file);
+  setCalibration(store, 'Bob', { mode: 'offset', offset: .25 });
+  const imported = activeProfile(store, 'Bob');
+  assert.equal(imported.peakLevelPub, peak);
+  assert.equal(imported.peakMonth, file.peakMonth);
+  assert.equal(imported.peakDate, undefined);
+  assert.equal(imported.away, 0);
+  near(imported.calibration.deltaLevel, publicLevel(imported.player.theta) - peak);
+  useProfile(store, 'Bob', JSON.parse(downloadText(lower.player)));
+  assert.equal(activeProfile(store, 'Bob').peakLevelPub, undefined);
+  resetCalibration(store, 'Alice');
+  assert.deepEqual(read(), before);
 });
 
 test('manual, slider and automatic fits use the original baseline and report the historical peak, reset is lossless', () => {
@@ -1697,7 +1762,7 @@ if (process.env.TOSU_V5_CHROME === '1') test('Chrome · offline tosu, stable, li
     const evaluate = async expression => (await command('Runtime.evaluate',
       { expression, returnByValue: true, awaitPromise: true })).result.value;
     const wait = expression => until(() => evaluate(expression), expression).catch(async error => {
-      const status = await evaluate(`['state', 'dbStatus', 'awayHint', 'calStatus', 'status'].map(id =>
+      const status = await evaluate(`['state', 'dbStatus', 'dbSummary', 'scanStatus', 'awayHint', 'calStatus', 'status'].map(id =>
         window.ui?.(id)?.textContent ?? window.card?.(id)?.textContent)`).catch(() => []);
       throw Error(error.message + ' ' + JSON.stringify({ status, unexpected }));
     });
@@ -1894,6 +1959,9 @@ if (process.env.TOSU_V5_CHROME === '1') test('Chrome · offline tosu, stable, li
     assert.equal(recalibrated.plays, 0);
     await evaluate("ui('calReset').click()");
     assert.deepEqual(await evaluate('profile()'), imported);
+    send(lazerSocket, frame(5, { owner: 'Mika', checksum: '' }));
+    await wait("ui('state').textContent.includes('Mika')");
+    await chromeUnranked({ evaluate, command, wait });
     assert.deepEqual(unexpected, []);
   } finally {
     if (cdp?.readyState === WebSocket.OPEN) cdp.send(JSON.stringify({ id: 999999, method: 'Browser.close' }));
@@ -1908,5 +1976,477 @@ if (process.env.TOSU_V5_CHROME === '1') test('Chrome · offline tosu, stable, li
     await new Promise(resolve => server.close(resolve));
     assert.equal(dirname(realpathSync(dir)), fixtures);
     rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
+  }
+});
+
+// TOSU_V5_UNRANKED_SCREENSHOT=1 captures the actual post-merge setup page.
+async function chromeUnranked({ evaluate, command, wait }) {
+  const chart = spacing => osu.split('[HitObjects]')[0] + '[HitObjects]\n' +
+    Array.from({ length: 720 }, (_, i) => (64 + i % 4 * 128) + ',192,' + (1000 + i * spacing) + ',1,0').join('\n');
+  const a = chart(58), b = chart(83), c = chart(99);
+  const fresh = Date.now() - dayMs;
+  const stable = stableDb(Array.from({ length: 36 }, (_, i) => ({
+    player: 'Mika', md5: [w8Hash, digest(a), digest(b)][i % 3], at: fresh - i * dayMs,
+    mods: i % 4 === 1 ? 64 : 0, counts: [162, 7 + i % 7, 2, 509 - i % 7, 35, 5],
+  })));
+  await evaluate(`(async () => {
+    const { activeProfile } = await import('./profiles.js');
+    const { localStore } = await import('./storage.js');
+    window.profile = () => activeProfile(localStore(), 'Mika');
+    window.dropDb = (base64, name = 'scores.db') => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([Uint8Array.from(atob(base64), c => c.charCodeAt(0))], name));
+      ui('dbDrop').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    };
+    window.cachedRatings = async () => {
+      const { createRatingCache } = await import('./unranked-cache.js');
+      const local = createRatingCache();
+      try { return Array.from(await local.getMany(${JSON.stringify([a, b].flatMap(text =>
+        [1, 1.5].map(rate => ratingKey(digest(text), rate))))})); }
+      finally { local.close(); }
+    };
+    window.saveMap = async (dir, file, text) => {
+      const handle = await dir.getFileHandle(file, { create:true });
+      const w = await handle.createWritable();
+      await w.write(new TextEncoder().encode(text));
+      await w.close();
+    };
+    window.rootDir = await navigator.storage.getDirectory();
+    const songs = await rootDir.getDirectoryHandle('Songs', { create:true });
+    const set = await songs.getDirectoryHandle('set', { create:true });
+    await saveMap(set, 'a.osu', ${JSON.stringify(a)});
+    await saveMap(set, 'b.osu', ${JSON.stringify(b)});
+    await saveMap(set, 'sound.mp3', 'ignored');
+    window.authorizations = [];
+    window.showDirectoryPicker = async opts => { authorizations.push(opts.mode); return songs; };
+    window.previewData = () => ['star', 'dan', 'acc'].map(id => ui('preview').contentDocument.getElementById(id).textContent);
+    window.stableImport = () => dropDb('${stable.toString('base64')}');
+    stableImport();
+  })()`);
+  await wait("!ui('unranked').hidden && ui('unrankedCount').textContent.includes('另有 24 局')");
+  assert.deepEqual(await evaluate('authorizations'), []);
+  assert.deepEqual(await evaluate('cachedRatings()'), []);
+  assert.ok(await evaluate("ui('scanPlayed').checked && !ui('scanAll').checked && ui('scanFiles').webkitdirectory"));
+  await evaluate("ui('dbApply').click()");
+  await wait("profile().summary?.matched === 12 && !ui('scanPick').disabled");
+  const before = await evaluate('[profile().player, previewData()]');
+  await evaluate("ui('scanThreads').value = '2'; ui('scanPick').click()");
+  await wait("ui('scanStatus').textContent.includes('补算完成') && profile().summary?.unranked === 24");
+  assert.deepEqual(await evaluate('authorizations'), ['read']);
+  assert.ok(await evaluate("ui('dbSummary').textContent.includes('已采用 36 局（含本地 Unranked 24 局）')"));
+  assert.ok(await evaluate("ui('scanStop').hidden && ui('scanProgress').position === 1 && ui('scanStatus').textContent.includes('项/秒')"));
+  assert.ok(await evaluate("ui('axes').querySelectorAll('.axis').length === 4 && ui('calLevel').textContent.endsWith('★')"));
+  const [player, preview] = await evaluate('[profile().player, previewData()]');
+  assert.notDeepEqual(player.u, before[0].u);
+  assert.notEqual(player.theta, before[0].theta);
+  assert.notEqual(preview[2], before[1][2]);
+  assert.deepEqual(preview.slice(0, 2), before[1].slice(0, 2));
+  // Read the raw store as well. The public cache API would itself sanitize a
+  // bad entry and therefore cannot establish the on-disk privacy guarantee.
+  const saved = await evaluate(`(async () => {
+    const request = r => new Promise((ok, fail) => {
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => fail(r.error);
+    });
+    const db = await request(indexedDB.open('osu-star-tosu-v5-ratings'));
+    try {
+      const store = db.transaction('out11').objectStore('out11');
+      const [keys, values] = await Promise.all([request(store.getAllKeys()), request(store.getAll())]);
+      return keys.map((key, i) => [key, values[i]]);
+    } finally { db.close(); }
+  })()`);
+  assert.equal(saved.length, 4);
+  assert.deepEqual(saved, (await evaluate('cachedRatings()')).sort(([a], [b]) => a.localeCompare(b)));
+  for (const [key, out11] of saved) {
+    assert.ok(key.startsWith('v5-s17:') && out11.length === 11 && out11.every(Number.isFinite));
+    assert.ok(!await evaluate(`JSON.stringify(localStorage).includes('${key.split(':')[1]}')`));
+  }
+  await evaluate("window.scrollTo(0, 0); document.fonts.ready.then(() => true)");
+  const bounds = await evaluate(`({
+    width: innerWidth, height: Math.ceil(document.querySelector('footer').getBoundingClientRect().bottom),
+    fits: ['unranked', 'dbPanel'].every(id => ui(id).scrollWidth <= ui(id).clientWidth)
+  })`);
+  assert.equal(bounds.fits, true);
+  if (process.env.TOSU_V5_UNRANKED_SCREENSHOT === '1') {
+    const { writeFileSync, mkdirSync } = await import('node:fs');
+    const folder = new URL('out/v5-ui-preview/tosu/', import.meta.url);
+    mkdirSync(folder, { recursive: true });
+    const shot = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true,
+      clip: { x: 0, y: 0, width: bounds.width, height: bounds.height, scale: 1 } });
+    writeFileSync(new URL('tosu-setup-unranked.png', folder), Buffer.from(shot.data, 'base64'));
+  }
+  await command('Emulation.setDeviceMetricsOverride', { width: 360, height: 860, deviceScaleFactor: 1, mobile: false });
+  assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth"));
+  await evaluate('stableImport()');
+  await wait("!ui('dbChoose').hidden && ui('unrankedHint').textContent.includes('复用本地缓存 24 局')");
+  await evaluate("ui('dbApply').click()");
+  await wait("ui('dbChoose').hidden && profile().summary?.matched === 36");
+  assert.deepEqual(await evaluate('profile().player'), player);
+  assert.deepEqual(await evaluate('authorizations'), ['read']);
+  // Request more than two IDB batches and ensure malformed stored arrays
+  // cannot be used on a future import.
+  assert.deepEqual(await evaluate(`(async () => {
+    const { createRatingCache, ratingKey } = await import('./unranked-cache.js');
+    const keys = Array.from({length: 1060}, (_, i) => ratingKey(i.toString(16).padStart(32, '0'), 1));
+    const conn = indexedDB.open('osu-star-tosu-v5-ratings');
+    const db = await new Promise(resolve => conn.onsuccess = () => resolve(conn.result));
+    const tx = db.transaction('out11', 'readwrite'), store = tx.objectStore('out11');
+    store.put([1,2], keys[0]);
+    store.put(${JSON.stringify(out)}, keys[1025]);
+    await new Promise(resolve => tx.oncomplete = resolve);
+    db.close();
+    const cache = createRatingCache();
+    try { return Array.from((await cache.getMany(keys)).keys()); }
+    finally { cache.close(); }
+  })()`), [ratingKey((1025).toString(16).padStart(32, '0'), 1)]);
+
+  // Rebind one SDK fixture chart in memory, keeping Realm field widths and
+  // object links intact. The real W19 reader must recover the custom clock.
+  const realmBytes = readFileSync(standardRealm);
+  const raw = await (await loadRealmReader()).readLazerClientRealm(realmBytes);
+  const row = raw.maniaScores.find(r => r.rate === 1.15);
+  const sha = digest(c, 'sha256');
+  for (const [old, value] of [[row.beatmapMd5, digest(c)], [row.beatmapFileHash, sha]]) {
+    assert.ok(realmBytes.includes(old));
+    for (let i = realmBytes.indexOf(old); i !== -1; i = realmBytes.indexOf(old, i + value.length)) realmBytes.write(value, i);
+  }
+  await evaluate(`(async () => {
+    const files = await rootDir.getDirectoryHandle('files', { create:true });
+    const bucket = await files.getDirectoryHandle('${sha.slice(0, 2)}', { create:true });
+    const dir = await bucket.getDirectoryHandle('${sha[0]}', { create:true });
+    await saveMap(dir, '${sha}', ${JSON.stringify(c)});
+    window.showDirectoryPicker = async opts => { authorizations.push(opts.mode); return files; };
+    dropDb('${realmBytes.toString('base64')}', 'client.realm');
+  })()`);
+  await wait("!ui('dbChoose').hidden && ui('dbAccount').length > 2");
+  await evaluate(`ui('dbAccount').value = ${JSON.stringify(row.playerName)}; ui('dbAccount').dispatchEvent(new Event('change'))`);
+  assert.ok(await evaluate("ui('dbApply').disabled && !ui('scanPick').disabled"));
+  await evaluate("ui('scanPick').click()");
+  await wait("profile().summary?.kind === 'lazer' && profile().summary.unranked === 1");
+  assert.deepEqual(await evaluate('authorizations'), ['read', 'read']);
+  assert.ok(await evaluate("ui('scanStatus').textContent.includes('已检查 1 个文件')"));
+  assert.ok(!await evaluate(`JSON.stringify(localStorage).includes('${sha}')`));
+
+  // Fallback through an actual FileList. Stop while a dual-worker full
+  // directory run is active and verify at least one committed cache entry.
+  await evaluate(`(() => {
+    window.showDirectoryPicker = undefined;
+    const dt = new DataTransfer();
+    const base = ${JSON.stringify(a)};
+    for (let i = 0; i < 200; i++) dt.items.add(new File([base + '\\n//' + i], 'map' + i + '.osu'));
+    ui('scanFiles').onclick = e => {
+      e.preventDefault();
+      ui('scanFiles').files = dt.files;
+      ui('scanFiles').dispatchEvent(new Event('change'));
+    };
+    const observer = new MutationObserver(() => {
+      if (/实算 [1-9]/.test(ui('scanStatus').textContent) && !ui('scanStop').hidden) {
+        observer.disconnect();
+        ui('scanStop').click();
+      }
+    });
+    observer.observe(ui('scanStatus'), {childList:true});
+    ui('scanAll').click();
+    ui('scanPick').click();
+  })()`);
+  await wait("ui('scanStop').hidden && ui('scanStatus').textContent.includes('已停止')");
+  assert.ok(await evaluate(`(async () => {
+    const {createRatingCache} = await import('./unranked-cache.js');
+    const cache = createRatingCache();
+    const hits = await cache.getMany(['${ratingKey(digest(a + '\n//0'), 1)}', '${ratingKey(digest(a + '\n//1'), 1)}']);
+    cache.close();
+    return hits.size > 0 && profile().summary.matched === 1;
+  })()`));
+}
+
+// Use the same instrumented files for directory handles and webkitdirectory.
+class ScanFile extends File {
+  touched = 0;
+  constructor(path, data) {
+    super([data], path.split('/').at(-1));
+    this.webkitRelativePath = path;
+  }
+  slice(...args) {
+    const part = super.slice(...args);
+    this.touched += part.size;
+    return part;
+  }
+  arrayBuffer() { this.touched += this.size; return super.arrayBuffer(); }
+  text() { this.touched += this.size; return super.text(); }
+}
+
+function scanDirectory(files) {
+  let walks = 0;
+  function dir(name) {
+    const children = new Map();
+    const get = async key => {
+      if (!children.has(key)) throw new DOMException('Missing entry', 'NotFoundError');
+      return children.get(key);
+    };
+    return { kind: 'directory', name, children, getDirectoryHandle: get, getFileHandle: get,
+      async *values() { walks++; yield* children.values(); },
+      async *entries() { walks++; yield* children; },
+      get walks() { return walks; } };
+  }
+  const root = dir(files[0].webkitRelativePath.split('/')[0]);
+  for (const file of files) {
+    let parent = root;
+    for (const part of file.webkitRelativePath.split('/').slice(1, -1)) {
+      if (!parent.children.has(part)) parent.children.set(part, dir(part));
+      parent = parent.children.get(part);
+    }
+    parent.children.set(file.name, { kind: 'file', name: file.name, getFile: async () => file });
+  }
+  return root;
+}
+
+function scanFixture(source, kind, targets = new Map(), all = false, signal = new AbortController().signal) {
+  const stats = { scanned: 0, filtered: 0, errors: 0, onScan() {} };
+  return scanBeatmaps({ source, kind, targets, all, signal, stats });
+}
+
+function memoryRatings() {
+  const entries = new Map();
+  return {
+    entries, async getMany(keys) {
+      return new Map(Array.from(keys).filter(k => entries.has(k)).map(k => [k, entries.get(k)]));
+    },
+    async put(key, values) { entries.set(key, structuredClone(values)); },
+  };
+}
+
+// Exercise real database parsing, file streaming, transfers, worker protocol
+// and P1 fits. Replace only the expensive synchronous WASM call for scheduling.
+function dbBatch({ cache = memoryRatings(), open, respond = (job, done) => setImmediate(done) } = {}) {
+  const sent = [], jobs = [];
+  let active = 0, peak = 0, terminated = 0;
+  const handler = createDbHandler({ cache, open, catalogue: lookup, post: m => sent.push(structuredClone(m)),
+    createWorker: () => ({
+      postMessage(message, transfer) {
+        const job = structuredClone(message, { transfer });
+        jobs.push(job);
+        peak = Math.max(peak, ++active);
+        respond(job, () => {
+          active--;
+          this.onmessage({ data: { id: job.id, result: { ...result, star_hm: result.star_hm * job.rate } } });
+        });
+      },
+      terminate() { terminated++; },
+    }),
+  });
+  return { sent, jobs, cache, handler, counts: () => [peak, terminated] };
+}
+
+test('Unranked per-clock out11 keys validate and strip unrelated model and personal fields', () => {
+  assert.equal(ratingKey(md5.toUpperCase(), 1.12345), 'v5-s17:' + md5 + ':1.12345');
+  assert.throws(() => ratingKey('Alice', 1));
+  assert.throws(() => ratingKey(md5, 4.1));
+  assert.deepEqual(packRating({ ...result, player: 'Alice', path: 'Songs', accuracy: .98 }), out);
+  assert.throws(() => packRating(out.slice(1)));
+  assert.throws(() => packRating(out.with(7, NaN)));
+});
+
+test('Unranked import deduplicates work for 10,000 plays, retaining every valid repeat and existing W8 matches', async () => {
+  const chart = (await lookup()).get({ md5: w8Hash });
+  const data = { kind: 'stable', total: 10000, scores: Array.from({ length: 10000 }, (_, i) => ({
+    player: 'Alice', md5: i < 2000 ? w8Hash : md5, rate: i % 2 ? 1.5 : 1, at: now - i * 1000, acc: 96,
+  })) };
+  const cache = memoryRatings(), reads = [];
+  cache.getMany = async keys => {
+    reads.push(...keys);
+    return new Map([...keys].map(key => [key, out]));
+  };
+  const messages = [];
+  const handle = createDbHandler({ cache, open: async () => data, post: m => messages.push(m),
+    catalogue: async () => ({ rates: LOOKUP_MANIFEST.config.grid,
+      get: ({ md5 }) => md5 === w8Hash ? { ...chart, flags: 7 } : null }) });
+  await handle({ type: 'open' });
+  assert.deepEqual(reads, [ratingKey(md5, 1), ratingKey(md5, 1.5)]);
+  assert.deepEqual(messages[0].accounts.map(a => [a.count, a.unranked, a.missing]), [[10000, 8000, 0]]);
+  await handle({ type: 'fit', name: 'Alice' });
+  assert.equal(messages[1].profile.player.n, 10000);
+  assert.ok(JSON.stringify(messages).length < 3000);
+});
+
+test('Unranked scores.db merges repeats and clocks once, updates P1 ACC / axes and rebases calibration', async () => {
+  const file = stableDb([{ at: now - 45 * dayMs }, { md5, at: now - dayMs }, { md5, at: now, mods: 64 },
+    { md5, at: now - 1000 }, { md5: other, player: 'Bob' }]);
+  const { sent, jobs, cache, handler, counts } = dbBatch();
+  await handler({ type: 'open', file });
+  assert.deepEqual(sent[0].accounts.map(a => [a.name, a.count, a.missing]), [['Alice', 1, 3], ['Bob', 0, 1]]);
+  await handler({ type: 'fit', name: 'Alice' });
+  const first = sent.at(-1), { store, db } = memory();
+  assert.equal(first.profile.player.n, 1);
+  configure(store, { precisionMode: true });
+  useDatabase(store, 'Alice', first.profile, first.summary);
+  setCalibration(store, 'Alice', { mode: 'offset', offset: -.25 });
+  assert.equal(jobs.length, 0);
+  await handler({ type: 'scan', name: 'Alice', source: scanDirectory([new ScanFile('Songs/set/a.osu', osu)]) });
+  assert.deepEqual(counts(), [1, 1]);
+  assert.deepEqual(jobs.map(j => [j.rate, digest(Buffer.from(j.bytes))]), [[1, md5], [1.5, md5]]);
+  const { fit, stats, item } = sent.at(-1);
+  assert.deepEqual([stats.computed, item.missing, fit.summary.unranked, fit.summary.matched], [2, 0, 3, 4]);
+  assert.equal(fit.summary.lastPlayUtcMs, now);
+  const parsed = parseScoresDb(file);
+  const ranked = matchScores(parsed, await lookup()).groups.get('alice');
+  const played = parsed.scores.filter(r => r.md5 === md5).map(r =>
+    ({ ...r, star_hm: result.star_hm * r.rate, s: result.s, v: result.v }));
+  const expected = solvePlayer(P, [...ranked, ...played]);
+  assert.deepEqual(fit.profile.player, expected);
+  assert.notDeepEqual(expected.u, first.profile.player.u);
+  assert.notEqual(predict(P, expected, result), predict(P, first.profile.player, result));
+  useDatabase(store, 'Alice', fit.profile, fit.summary, { refit: true });
+  const view = activeProfile(store, 'Alice');
+  near(view.player.theta, expected.theta - .25 / P.pub_scale_a);
+  assert.deepEqual(view.player.u, expected.u);
+  resetCalibration(store, 'Alice');
+  assert.deepEqual(activeProfile(store, 'Alice').player, expected);
+  assert.equal(activeProfile(store, 'Alice').summary.unranked, 3);
+  assert.doesNotMatch(JSON.stringify([...db]), /md5|Bob|out11|\.osu|"acc"/);
+  assert.doesNotMatch(JSON.stringify(sent), /md5|\.osu|"acc"|checksum|out11|beatmapFileHash/);
+  assert.deepEqual([...cache.entries.keys()], [ratingKey(md5, 1), ratingKey(md5, 1.5)]);
+  const warm = dbBatch({ cache });
+  await warm.handler({ type: 'open', file });
+  await warm.handler({ type: 'fit', name: 'Alice' });
+  assert.deepEqual(warm.sent.at(-1).profile, fit.profile);
+  assert.equal(warm.jobs.length, 0);
+});
+
+test('Unranked lazer SHA-256 targeting, wide clocks, external storyboards and in-place interpolation upgrade', async () => {
+  const target = scanBlob(osu), storyboard = scanBlob(osu + '\n');
+  const rows = [1.15, 2.25, 1, 1.15].map((rate, i) => ({
+    passed: true, keys: 4, playerName: 'Alice', rate, dateUtcMs: now - i * dayMs, accuracyV1: .958,
+    mods: [{ acronym: 'DT', settings: { speed_change: rate } }],
+    beatmapMd5: [md5, md5, digest(osu + '\n'), w8Hash][i],
+    beatmapFileHash: i === 3 ? 'f'.repeat(64) : (i === 2 ? storyboard : target).name.toUpperCase(),
+    hasExternalStoryboard: i === 2,
+  }));
+  const header = Buffer.alloc(24);
+  header.write('T-DB', 16);
+  const open = file => parseLocalDb(file, { loadRealmReader: async () => ({
+    isRealmFileHeader: () => true, readLazerClientRealm: () => ({ totalScores: 4, maniaScores: rows }),
+  }) });
+  const batch = dbBatch({ open });
+  await batch.handler({ type: 'open', file: header });
+  assert.deepEqual(batch.sent[0].accounts.map(a => [a.count, a.missing, a.custom]), [[1, 2, 1]]);
+  // The known chart's file is absent. This is a different cold SHA from the two clocks above.
+  const source = scanDirectory([storyboard, target]);
+  await batch.handler({ type: 'scan', name: 'Alice', source });
+  assert.equal(source.walks, 0);
+  assert.equal(storyboard.touched, 0);
+  assert.deepEqual(batch.jobs.map(j => j.rate), [1.15, 2.25]);
+  assert.deepEqual([batch.sent.at(-1).fit.summary.matched, batch.sent.at(-1).fit.summary.unranked], [3, 2]);
+  batch.cache.entries.set(ratingKey(w8Hash, 1.15), out);
+  await batch.handler({ type: 'open', file: header });
+  await batch.handler({ type: 'fit', name: 'Alice' });
+  assert.equal(batch.sent.at(-1).summary.refined, 1);
+  assert.equal(batch.sent.at(-1).profile.player.n, 3);
+  assert.ok(!JSON.stringify(batch.sent).includes(target.name));
+});
+
+test('Unranked stop preempts the active job, keeps the partial fit and resumes only cold work', async () => {
+  const files = [osu, osu + '\n', osu + '\n\n'].map((data, i) => new ScanFile('Songs/' + i + '.osu', data));
+  const file = stableDb([{}, { md5 }, { md5: digest(osu + '\n') }, { md5: digest(osu + '\n\n') }]);
+  const waiting = Promise.withResolvers();
+  const batch = dbBatch({ respond(job, done) { if (job.checksum === md5) done(); else waiting.resolve(); } });
+  await batch.handler({ type: 'open', file });
+  const running = batch.handler({ type: 'scan', source: files, name: 'Alice', threads: 1 });
+  await waiting.promise;
+  await batch.handler({ type: 'stop' });
+  await running;
+  const { stats, fit } = batch.sent.at(-1);
+  assert.deepEqual([stats.stopped, stats.computed, fit.summary.matched, fit.summary.unranked], [true, 1, 2, 1]);
+  assert.equal(files[2].touched, 0);
+  assert.deepEqual([...batch.cache.entries.keys()], [ratingKey(md5, 1)]);
+  assert.deepEqual(batch.counts(), [1, 1]);
+  const retry = dbBatch({ cache: batch.cache });
+  await retry.handler({ type: 'open', file });
+  await retry.handler({ type: 'scan', source: files, name: 'Alice', threads: 2 });
+  assert.deepEqual(retry.counts(), [2, 2]);
+  assert.equal(retry.sent.at(-1).fit.summary.matched, 4);
+  assert.deepEqual(retry.jobs.map(j => j.checksum), [digest(osu + '\n'), digest(osu + '\n\n')]);
+});
+
+test('Unranked all mode caches unplayed 1× only, never fits extras, deduplicates and survives IDB denial', async () => {
+  const file = stableDb([{ md5, mods: 64 }]);
+  const source = [osu, osu + '\n', osu].map((data, i) => new ScanFile('Songs/' + i + '.osu', data));
+  const batch = dbBatch();
+  await batch.handler({ type: 'open', file });
+  await batch.handler({ type: 'scan', source, all: true, name: 'Alice' });
+  assert.deepEqual([...batch.cache.entries.keys()], [ratingKey(md5, 1.5), ratingKey(md5, 1), ratingKey(digest(osu + '\n'), 1)]);
+  assert.equal(batch.sent.at(-1).fit.summary.matched, 1);
+  await batch.handler({ type: 'scan', source, all: true, name: 'Alice' });
+  assert.equal(batch.sent.at(-1).stats.cached, 2);
+  assert.equal(batch.sent.at(-1).stats.computed, 0);
+  const restricted = dbBatch({ cache: { getMany() { throw Error('private'); }, put() { throw Error('quota'); } } });
+  await restricted.handler({ type: 'open', file });
+  await restricted.handler({ type: 'scan', source, name: 'Alice' });
+  assert.equal(restricted.sent.at(-1).fit.summary.unranked, 1);
+  assert.equal(restricted.sent.at(-1).stats.cacheFailed, true);
+  assert.doesNotMatch(JSON.stringify(restricted.sent), /private|quota/);
+});
+
+test('authorized Songs handles and lists skip media, sniff non-4K and exclude SV, embedded and sibling storyboards', async () => {
+  const normal = osu.replace('[HitObjects]', '[Events]\n0,0,"bg.png",0,0\n[TimingPoints]\n' +
+    '0,500,4,2,0,70,1,0\n1150,-100,4,2,0,70,0,0\n[HitObjects]');
+  for (const handles of [true, false]) {
+    const media = ['music.mp3', 'video.mp4', 'bg.png', 'other.osu.bak'].map(f => new ScanFile('Songs/a/' + f, osu));
+    const seven = new ScanFile('Songs/a/7k.osu', osu.replace('Size:4', 'Size:7') + ' '.repeat(131072));
+    const storyboard = new ScanFile('Songs/b/script.OSB', '[Events]');
+    const files = [...media, seven, new ScanFile('Songs/a/sv.osu', normal.replace('-100', '-50')),
+      new ScanFile('Songs/a/sb.osu', normal.replace('0,0,"bg.png"', 'Sprite,Foreground,Centre,"bg.png"')),
+      new ScanFile('Songs/b/external.osu', osu), storyboard, new ScanFile('Songs/c/4K.OSU', normal)];
+    const found = await Array.fromAsync(scanFixture(handles ? scanDirectory(files) : files, 'stable', new Map(), true));
+    assert.deepEqual(found.map(f => f.md5), [digest(normal)]);
+    assert.ok(found[0].bytes instanceof ArrayBuffer);
+    assert.deepEqual(Buffer.from(found[0].bytes), Buffer.from(normal));
+    assert.ok([...media, storyboard].every(f => f.touched === 0));
+    assert.ok(seven.touched > 0 && seven.touched < seven.size);
+  }
+});
+
+test('Songs target scan stops at the final checksum and honours cancellation between results', async () => {
+  const a = new ScanFile('Songs/a.osu', osu + '\n'), b = new ScanFile('Songs/b.osu', osu);
+  const c = new ScanFile('Songs/c.osu', osu + '\n\n');
+  const found = await Array.fromAsync(scanFixture([a, b, c], 'stable', new Map([[md5, { rates: new Set([1, 1.5]) }]])));
+  assert.deepEqual(found.map(f => f.md5), [md5]);
+  assert.equal(c.touched, 0);
+  const stop = new AbortController();
+  const stream = scanFixture(scanDirectory([a, b, c]), 'stable', new Map(), true, stop.signal);
+  assert.equal((await stream.next()).done, false);
+  stop.abort();
+  assert.equal((await stream.next()).done, true);
+  assert.equal(c.touched, 0);
+});
+
+function scanBlob(contents, reverse = false) {
+  const hash = digest(contents, 'sha256'), path = [hash.slice(0, 2), hash[0]];
+  return new ScanFile('files/' + (reverse ? path.reverse() : path).join('/') + '/' + hash, contents);
+}
+
+test('lazer uses SHA-256 paths without listing or reading unrelated blobs and verifies the original MD5', async () => {
+  for (const reverse of [false, true]) {
+    const media = scanBlob('unrelated'), target = scanBlob(osu, reverse);
+    const root = scanDirectory([media, target]);
+    for (const source of [root, [media, target]]) {
+      for (const expected of [md5, other]) {
+        const targets = new Map([[expected, { hash: target.name, rates: new Set([1.15]) }]]);
+        const found = await Array.fromAsync(scanFixture(source, 'lazer', targets));
+        assert.deepEqual(found.map(f => f.md5), expected === md5 ? [md5] : []);
+      }
+    }
+    assert.equal(root.walks, 0);
+    assert.equal(media.touched, 0);
+  }
+});
+
+test('lazer sniffs only a short magic header on media when a hash is missing or all charts are requested', async () => {
+  for (const all of [false, true]) {
+    const media = scanBlob('OggS' + ' '.repeat(131072));
+    const files = [media, scanBlob(osu + '\n'), scanBlob(osu)];
+    const targets = new Map([[md5, { rates: new Set([1]) }]]);
+    const found = await Array.fromAsync(scanFixture(all ? files : scanDirectory(files), 'lazer', targets, all));
+    assert.deepEqual(found.map(f => f.md5).sort(), all ? [digest(osu + '\n'), md5].sort() : [md5]);
+    assert.ok(media.touched > 0 && media.touched <= 256);
   }
 });

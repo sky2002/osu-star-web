@@ -92,9 +92,10 @@ function binaryIndex(bytes, info, prefix = '') {
   function identify(md5) {
     const offset = offsets.get(md5)
     if (!offset) return null
-    return { beatmapId: view.getUint32(offset - 22, true), star_pub: view.getFloat32(offset, true) }
+    return { beatmapId: view.getUint32(offset - 22, true), star_pub: view.getFloat32(offset, true),
+      approved: bytes[offset - 2], flags: bytes[offset - 1] }
   }
-  return { grid, read, curve, identify, has: id => offsets.has(id) }
+  return { grid, read, curve, identify, has: id => offsets.has(id), keys: () => offsets.keys() }
 }
 
 function metadata(row) {
@@ -317,11 +318,39 @@ export function createV5Catalog({
       .map(({ rate, star_pub }) => ({ rate, star_pub }))
   }
 
-  async function search(query, { limit = 50, offset = 0, throwOnFailure = false } = {}) {
-    if (limit <= 0) return []
+  async function metadataIndex() {
     const info = await load()
     const table = info && await lookupTable(info)
-    const records = (info?.maps || table) && await searchTable(info, table)
+    return (info?.maps || table) && searchTable(info, table)
+  }
+
+  // Full, player-independent inventory. Only measured float32 outputs enter
+  // predictions. The light table's millistar curve cannot substitute for DT.
+  async function ranked(rate) {
+    const info = await load()
+    const table = info?.complete && await lookupTable(info)
+    if (!table || info.config.v4_sha256 !== fullSource || !table.grid.includes(rate)) {
+      throw Error('V5 完整目录暂不可用，请重试。')
+    }
+    const details = rate === 1 ? null : await Promise.all(
+      Array.from('0123456789abcdef', prefix => shard(info, prefix)))
+    if (details?.some(part => !part)) throw Error('变速读数未加载完整，请重试。')
+    const ratings = []
+    for (const md5 of table.keys()) {
+      const {beatmapId, approved, flags} = table.identify(md5)
+      // 1 = Ranked. Skip SV, embedded storyboard, .osb, exclusions and failures.
+      if (approved !== 1 || (flags & 0x8f)) continue
+      const block = details ? details[parseInt(md5[0], 16)] : table
+      if (details && block.identify(md5)?.beatmapId !== beatmapId) throw Error('变速目录与原速版本不一致。')
+      const rating = block.read(md5, tick(rate))
+      if (rating?.s > 0) ratings.push({bid: beatmapId, rating})
+    }
+    return {source: info.config.v4_sha256, ratings}
+  }
+
+  async function search(query, { limit = 50, offset = 0, throwOnFailure = false } = {}) {
+    if (limit <= 0) return []
+    const records = await metadataIndex()
     if (!records) {
       if (throwOnFailure) throw new Error('离线目录暂不可用，请重试。')
       return []
@@ -336,5 +365,5 @@ export function createV5Catalog({
     return result
   }
 
-  return { lookup, curve, search, lookupMany }
+  return { lookup, curve, search, lookupMany, ranked, metadataIndex }
 }

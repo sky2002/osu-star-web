@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>四轨星图 · tosu 叠加层设置</title>
+  <title>四轨星图 · tosu 叠加层设置 · 0.5.1</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./setup.css">
   <link rel="stylesheet" href="./sky.css">
@@ -13,7 +13,7 @@
   <header>
     <div class="wrap top">
       <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>四轨星图 <small>V5</small></div>
-      <h1>tosu 叠加层设置</h1>
+      <h1>tosu 叠加层设置 <small>v0.5.1</small></h1>
       <span id="state" role="status">正在查找 tosu…</span>
       <button id="connect" class="square" aria-label="测试连接" title="重新连接 tosu">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5M4 18v-5h5M20 11A8 8 0 0 0 5 8m-1 5a8 8 0 0 0 15 3"/></svg>
@@ -196,12 +196,35 @@
         </div>
         <p role="status" id="dbStatus"></p>
         <p id="dbSummary"></p>
+        <div id="unranked" hidden>
+          <strong id="unrankedCount"></strong>
+          <p id="unrankedHint"></p>
+          <fieldset id="scanOptions">
+            <legend>补算范围</legend>
+            <label><input type="radio" name="scope" id="scanPlayed" checked>仅补算成绩单中打过的未收录谱（推荐，极快）</label>
+            <label><input type="radio" name="scope" id="scanAll">顺便算完目录内全部本地 4K 未收录谱（存入本地缓存）</label>
+          </fieldset>
+          <div class="actions">
+            <button type="button" class="primary-action" id="scanPick">授权目录补算 Unranked（stable Songs/ 或 lazer files/）</button>
+            <input type="file" id="scanFiles" webkitdirectory multiple hidden>
+            <select id="scanThreads" aria-label="补算并发数">
+              <option value="1">单 Worker</option>
+              <option value="2">双 Worker</option>
+            </select>
+            <button type="button" id="scanStop" hidden>停止</button>
+          </div>
+          <p class="note" id="scanNote"></p>
+          <div id="scanReport" hidden>
+            <progress id="scanProgress" aria-label="本地谱面补算进度"></progress>
+            <p id="scanStatus" role="status"></p>
+          </div>
+        </div>
         <p class="note">已内置 lazer 读取器。请等游戏写入完成后再选择文件。</p>
       </div>
       <div class="catalog-info">
         <strong>22,668 张原生 4K 谱面</strong>
         <p>离线匹配 Ranked 与 Loved 谱面。原速使用完整模型输出，其他倍速按 0.5–2.0× 的 7 档星数估算，沿用原速四轴与谱面斜率。</p>
-        <p>成绩只在本机处理。仅保存个人参数、统计摘要和可选的文件授权，刷新时才会再次读取。</p>
+        <p>成绩只在本机处理。可记住成绩库文件授权，谱面目录每次单独授权。补算缓存仅保存谱面 MD5、倍速与模型输出。</p>
       </div>
     </section>
     <section class="panel calibration">
@@ -211,8 +234,11 @@
       </div>
       <p id="awayHint" hidden></p>
       <div class="level-line">
-        <div><p>当前水平</p><strong id="calLevel">—</strong></div>
-        <p id="calStatus" role="status">完成一局或导入档案后即可校准。</p>
+        <div><p>当前 96% 水平</p><strong id="calLevel">—</strong></div>
+        <div class="level-info">
+          <p id="calPeak" hidden>历史巅峰 <strong id="peakLevel"></strong><span id="peakMonth"></span><span id="peakNow" hidden>当前即巅峰</span></p>
+          <p id="calStatus" role="status">完成一局或导入档案后即可校准。</p>
+        </div>
       </div>
       <div class="actions">
         <button id="calStart" class="primary-action" disabled>开启水平校准（1–3 局）</button>
@@ -235,7 +261,7 @@
   </main>
   <footer class="wrap">
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8.5 11.5 11 14l5-5"/></svg>
-    <span>所有计算均在本机完成，匿名档案不含玩家名、谱面或原始成绩。</span>
+    <span>所有计算均在本机完成。匿名档案可含巅峰星数与月份，不含玩家名、谱面或原始成绩。</span>
   </footer>
 </body>
 </html>

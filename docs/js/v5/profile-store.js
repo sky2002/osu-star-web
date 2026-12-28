@@ -177,6 +177,10 @@ function changeBus(name, persistent) {
 export async function openProfileStore(options = {}) {
   const name = nonempty(options.name ?? DB_NAME, '数据库名');
   const modelVersion = nonempty(options.modelVersion ?? 'v5', '模型版本');
+  // Only the frozen s17 release owns this namespace. Preview parameters
+  // and future weights retain their own model-bound compound keys.
+  const s17 = modelVersion === 's17-da70da5a/e86e7802cd6ab1f8ab5c9a27a84062ccbd4bca3e47a98add928f80cc581980f2';
+  const localKey = ([,md5,tick]) => 'v5-s17:' + md5 + ':' + tick / 100;
   let db;
   try {
     const factory = 'indexedDB' in options ? options.indexedDB : globalThis.indexedDB;
@@ -205,9 +209,20 @@ export async function openProfileStore(options = {}) {
   }
   async function putRatings(entries) {
     guard();
-    await backend.write(entries.map(({md5, rate, rating}) => [
-      'ratings', ratingKey(modelVersion, md5, rate), rating,
-    ]));
+    await backend.write(entries.map(({md5, rate, rating}) => {
+      const key = ratingKey(modelVersion, md5, rate);
+      const local = s17 && rating?.screened && rating.source === 'unranked';
+      return ['ratings', local ? localKey(key) : key, rating];
+    }));
+  }
+  async function getRatings(entries) {
+    guard();
+    const keys = entries.map(({md5,rate}) => ratingKey(modelVersion, md5, rate));
+    if (!s17) return backend.read('ratings', keys);
+    // A single transaction for both generations. An unscreened detail read
+    // from the main page cannot overwrite a verified local rating.
+    const rows = await backend.read('ratings', keys.concat(keys.map(localKey)));
+    return keys.map((_,i) => rows[i + keys.length] ?? rows[i]);
   }
   const getProfile = () => readOne('profiles', modelVersion);
   return {
@@ -219,11 +234,8 @@ export async function openProfileStore(options = {}) {
     async listPlays() { guard(); return backend.plays(modelVersion); },
     putPlays: plays => saveSnapshot({plays}),
     saveSnapshot,
-    async getRating(chartId, rate) { return readOne('ratings', ratingKey(modelVersion, chartId, rate)); },
-    async getRatings(entries) {
-      guard();
-      return backend.read('ratings', entries.map(({md5, rate}) => ratingKey(modelVersion, md5, rate)));
-    },
+    async getRating(md5, rate) { return (await getRatings([{md5, rate}]))[0]; },
+    getRatings,
     putRating: (md5, rate, rating) => putRatings([{md5, rate, rating}]),
     putRatings,
     async exportProfile() {

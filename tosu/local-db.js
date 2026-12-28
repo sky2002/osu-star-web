@@ -2,6 +2,7 @@
 // migrated replay trailers, follows the reader used by 四轨手记.
 import { scoreV1Acc } from './score.js';
 import { DEFAULT_PARAMS, exportAnonymousProfile, fitProfile } from './predictor.js';
+import { ratingKey } from './unranked-cache.js';
 
 const MD5 = /^[a-f0-9]{32}$/i;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
@@ -152,7 +153,7 @@ export async function loadRealmReader() {
 const LAZER_MODS = new Set(['NM', 'NF', 'HD', 'FI', 'SD', 'PF', 'DT', 'NC', 'HT', 'DC', 'MR', '4K', 'AC', 'CL']);
 const speedMods = new Set(['DT', 'NC', 'HT', 'DC']);
 const speedOptions = new Set(['speed_change', 'SpeedChange', 'speedChange', 'adjust_pitch', 'AdjustPitch', 'adjustPitch']);
-function eligibleMods(mods) {
+function eligibleMods(mods, rate) {
   if (!Array.isArray(mods)) return false;
   let speed = false;
   for (const mod of mods) {
@@ -164,6 +165,8 @@ function eligibleMods(mods) {
     const keys = Object.keys(cfg);
     if (speedMods.has(name)) {
       if (speed || keys.some(k => !speedOptions.has(k))) return false;
+      const clock = cfg.speed_change ?? cfg.SpeedChange ?? cfg.speedChange;
+      if (clock != null && Number(clock) !== rate) return false;
       speed = true;
     } else if (name === 'AC') {
       if (keys.some(k => !['minimum_accuracy', 'accuracy_judge_mode', 'restart'].includes(k))) return false;
@@ -186,10 +189,15 @@ export function parseRealmScores(data, { now = Date.now() } = {}) {
     const player = playerName(row.playerName);
     if (!player || typeof hash !== 'string' || !MD5.test(hash) || !validDate(at, now) ||
         !Number.isFinite(accuracyV1) || accuracyV1 < 0 || accuracyV1 > 1 ||
-        !Number.isFinite(rate) || rate < .5 || rate > 2 || !eligibleMods(row.mods)) continue;
+        !Number.isFinite(rate) || rate < .25 || rate > 4 || !eligibleMods(row.mods, rate)) continue;
     const md5 = hash.toLowerCase();
     if (unique(seen, player, [md5, at, rate, accuracyV1].join('/'))) {
-      scores.push({ player, md5, at, acc: accuracyV1 * 100, rate });
+      const score = { player, md5, at, acc: accuracyV1 * 100, rate };
+      if (typeof row.beatmapFileHash === 'string' && /^[0-9a-f]{64}$/i.test(row.beatmapFileHash)) {
+        score.beatmapFileHash = row.beatmapFileHash.toLowerCase();
+      }
+      if (row.hasExternalStoryboard === true) score.hasExternalStoryboard = true;
+      scores.push(score);
     }
   }
   return { kind: 'lazer', total, scores };
@@ -235,35 +243,89 @@ export function lookupRating(chart, rates, rate) {
 
 export function matchScores({ kind, total, scores }, lookup) {
   if (!DEFAULT_PARAMS) throw new LocalDbError('V5 个人预测参数不可用，请检查插件文件。');
-  const groups = new Map(), accounts = [];
+  const groups = new Map(), accounts = [], pending = new Map();
+  const excluded = new Set();
+  for (const row of scores) if (row.hasExternalStoryboard) excluded.add(row.md5);
   let lastMd5, chart;
-  for (const { player, md5, rate, at, acc } of scores) {
+  for (const { player, md5, rate, at, acc, beatmapFileHash } of scores) {
     if (md5 !== lastMd5) {
       lastMd5 = md5;
       chart = lookup.get({ md5 });
     }
     const rating = lookupRating(chart, lookup.rates, rate);
-    if (!rating) continue;
+    // Preserve all existing W8 matches. The extra screening applies only
+    // to local computations (including exact replacements for interpolation).
+    const local = !excluded.has(md5) && !(chart?.flags & 0x87);
+    if (!rating && !local) continue;
     const key = account(player);
     if (!groups.has(key)) {
       groups.set(key, []);
-      accounts.push({ name: player });
+      pending.set(key, []);
+      accounts.push({ name: player, count: 0, missing: 0, custom: 0, unranked: 0, refined: 0 });
     }
-    groups.get(key).push({ md5, rate, at, acc, ...rating });
+    const row = { md5, rate, at, acc, ...rating };
+    if (rating) groups.get(key).push(row);
+    // An interpolated clock is already usable. If authorized, replace its
+    // rating in place, so the exact clock never adds a second play.
+    if (local && (!rating || !lookup.rates.includes(rate))) {
+      pending.get(key).push({ row, hash: beatmapFileHash, key: ratingKey(md5, rate), replace: !!rating });
+    }
   }
-  for (const item of accounts) item.count = groups.get(account(item.name)).length;
-  accounts.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  return { kind, total, accounts, groups };
+  for (const item of accounts) {
+    const key = account(item.name);
+    item.count = groups.get(key).length;
+    for (const entry of pending.get(key)) item[entry.replace ? 'custom' : 'missing']++;
+  }
+  accounts.sort((a, b) => b.count - a.count || b.missing - a.missing || a.name.localeCompare(b.name));
+  return { kind, total, accounts, groups, pending, excluded };
+}
+
+// Only validated s17 vectors from the local scanner or its cache reach here.
+// Consume every play for the same checksum and clock, including repeat plays.
+export function applyRatings({ accounts, groups, pending }, ratings) {
+  if (!ratings.size) return;
+  for (const item of accounts) {
+    const key = account(item.name);
+    pending.set(key, pending.get(key).filter(({ row, key: id, replace }) => {
+      const out = ratings.get(id);
+      if (!out) return true;
+      Object.assign(row, { star_hm: out[1], v: out.slice(5, 9), s: out[9] });
+      if (replace) {
+        item.custom--;
+        item.refined++;
+      } else {
+        groups.get(key).push(row);
+        item.missing--;
+        item.unranked++;
+        item.count++;
+      }
+      return false;
+    }));
+  }
+}
+
+export function scanTargets({ pending }, name) {
+  const targets = new Map();
+  for (const { row, hash } of pending.get(account(name)) ?? []) {
+    let target = targets.get(row.md5);
+    if (!target) targets.set(row.md5, target = { rates: new Set() });
+    target.hash ??= hash;
+    target.rates.add(row.rate);
+  }
+  return targets;
 }
 
 export function fitAccount({ kind, total, accounts, groups }, selected) {
   const key = account(selected), rows = groups.get(key);
   if (!rows?.length) throw new LocalDbError('此账号没有可用于拟合的 4K 成绩。');
-  const name = accounts.find(item => account(item.name) === key).name;
+  const { name, unranked, refined } = accounts.find(item => account(item.name) === key);
   const plays = rows.map(row => ({ ...row, acc: row.acc / 100 }));
   const fit = fitProfile(plays, DEFAULT_PARAMS, { history: true });
   const lastPlayUtcMs = rows.reduce((latest, row) => Math.max(latest, row.at), 0);
-  const peakTheta = fit.history.reduce((peak, point) => Math.max(peak, point.level), fit.level);
-  return { name, profile: exportAnonymousProfile(fit),
-    summary: { kind, total, matched: rows.length, lastPlayUtcMs, peakTheta } };
+  const { peakIndex, peakDate } = fit;
+  const summary = { kind, total, matched: rows.length, lastPlayUtcMs,
+    peakTheta: fit.history[peakIndex].level, peakIndex, peakDate };
+  if (unranked) summary.unranked = unranked;
+  if (refined) summary.refined = refined;
+  return { name, profile: exportAnonymousProfile(fit), summary };
 }

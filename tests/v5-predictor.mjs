@@ -62,9 +62,19 @@ test('optional local trend uses the fitted time nodes and stays out of profile.j
   const levels = [4.1488048084066245, 4.1559560732028125, 4.153429509959419, 4.163259228658779]
   p.history.forEach((row, i) => near(row.level, levels[i]))
   assert.equal(p.history.at(-1).level, p.level)
-  const json = JSON.stringify(exportAnonymousProfile(p))
-  assert.doesNotMatch(json, /"history"|"day"/)
-  assert.deepEqual(importAnonymousProfile(json), fitProfile(sample))
+  const file = exportAnonymousProfile(p)
+  const json = JSON.stringify(file)
+  assert.doesNotMatch(json, /"history"|"day"|peakIndex|peakDate|\d{4}-\d{2}-\d{2}/)
+  const peakLevelPub = publicLevel(p.level)
+  assert.equal(p.peakDate, '1970-02-26')
+  assert.equal(p.peakIndex, 3)
+  const restored = importAnonymousProfile(json)
+  assert.deepEqual(restored, {...fitProfile(sample), peakLevelPub, peakMonth:'1970-02'})
+  assert.deepEqual(exportAnonymousProfile(restored), file)
+  assert.deepEqual(exportAnonymousProfile({...fitProfile(sample), history:p.history}), file)
+  for (const patch of [{peakStarPub:null}, {peakStarPub:-1}, {peakMonth:'2026-13'}, {peakMonth:'2026-03-13'}]) {
+    assert.throws(() => importAnonymousProfile({...file, ...patch}), /peak/)
+  }
 })
 
 test('P1 gap to 96%, zero plays, low confidence at 1–2, selection bias only below 88%', () => {

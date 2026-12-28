@@ -1,14 +1,16 @@
 r"""Windows, Python Playwright: python -B tests/v5-e2e-browser.py
 
 Real installed browsers, clean temporary profiles and loopback HTTP/1.0 at
-both the local root and a GitHub Pages project path. Chrome saves three pack
-screenshots under tests/out/v5-ui-preview/web. For the Golden20 reference
-fixtures, set V5_REFERENCE_ROOT to override the sibling osu-diff checkout.
+both the local root and a GitHub Pages project path. Chrome saves screenshots
+under tests/out/v5-ui-preview/web. Set V5_UNRANKED_SCREENSHOT_ONLY=1 to keep
+existing pack images, or V5_REFERENCE_ROOT to override the sibling osu-diff
+checkout containing the Golden20 reference fixtures.
 """
 import asyncio
 import base64
 import csv
 import gzip
+import hashlib
 import io
 import json
 import math
@@ -408,6 +410,8 @@ def pack_archives():
 
 
 def pack_preview(page, name):
+    if os.environ.get("V5_UNRANKED_SCREENSHOT_ONLY") == "1":
+        return
     folder = Path(__file__).resolve().parent / "out/v5-ui-preview/web"
     folder.mkdir(parents=True, exist_ok=True)
     page.mouse.move(2, 2)
@@ -674,7 +678,9 @@ def check_export(download, count):
     assert download.suggested_filename == "profile.json"
     raw = download.path().read_text(encoding="utf-8")
     payload = json.loads(raw)
-    assert set(payload) == {"schema", "version", "paramsVersion", "player"}
+    assert set(payload) == {"schema", "version", "paramsVersion", "player", "peakStarPub", "peakMonth"}
+    assert math.isfinite(payload["peakStarPub"]) and payload["peakStarPub"] >= 0
+    assert re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", payload["peakMonth"])
     assert (payload["schema"], payload["version"]) == ("osu-star-v5-profile", 1)
     assert payload["paramsVersion"] == json.loads((MODEL / "frozen_v5_plugin_params.json").read_bytes())["version"]
     params = payload["player"]
@@ -756,12 +762,163 @@ def realm_import(page, base, log):
         page.locator("#players button").filter(has_text="V5 fixture").click()
         wait(page, "document.querySelector('#summary').textContent.includes('已匹配 3 局')")
         assert page.inner_text("#name") == "V5 fixture"
-        assert page.inner_text("#sources") == "lazer 换算 3 局"
+        assert page.inner_text("#sources .lazer-counts") == "lazer 换算 3 局"
         assert "久未游玩" in page.inner_text("#cal-title")
         assert page.inner_text("#level") == "3.35"
         assert page.is_enabled("#tosu")
         result["matched"] = 3
     return result
+
+
+def unranked(page, base, log, screenshot):
+    # Headless Chrome cannot click the native OS dialog. Substitute only its
+    # response, a real structured-clonable FileSystemDirectoryHandle in OPFS.
+    refs = json.loads((DATA / "v5-release-r1/manifest.json").read_bytes())["golden20_references"]
+    charts = {i: (GOLDEN / refs[i]["file"]).read_bytes() for i in (0, 5, 11, 13)}
+    md5 = {i: hashlib.md5(data).hexdigest() for i, data in charts.items()}
+    sha = hashlib.sha256(charts[0]).hexdigest()
+    requests = []
+    page.context.on("request", lambda req: requests.append((req.method, req.url)))
+    page.emulate_media(color_scheme="dark")
+    page.add_init_script("""
+        window.folderPicks = [];
+        if (sessionStorage.useFallback) Object.defineProperty(window, 'showDirectoryPicker', {value:undefined});
+        else window.showDirectoryPicker = async options => {
+            window.folderPicks.push(options.mode);
+            return (await navigator.storage.getDirectory()).getDirectoryHandle("files");
+        };
+    """)
+    load(page, base + "/tizhi/")
+    page.evaluate("""async ([hash, data]) => {
+        const sub = (dir, name) => dir.getDirectoryHandle(name, {create:true});
+        const write = async (dir, name, bytes) => {
+            const file = await dir.getFileHandle(name, {create:true});
+            const out = await file.createWritable();
+            await out.write(bytes);
+            await out.close();
+        };
+        const root = await sub(await navigator.storage.getDirectory(), "files");
+        const folder = await sub(await sub(root, hash.slice(0,2)), hash[0]);
+        await write(folder, hash, Uint8Array.from(atob(data), ch => ch.charCodeAt(0)));
+        await write(folder, hash.slice(0,2) + "0".repeat(62), new Uint8Array(2048));
+    }""", [sha, base64.b64encode(charts[0]).decode()])
+
+    def completed():
+        page.locator("#unranked-progress[data-phase=done], #unranked-error:not([hidden])").wait_for(timeout=60000)
+        assert page.is_hidden("#unranked-error"), page.inner_text("#unranked-error")
+
+    for cached in (False, True):
+        assert page.is_hidden("#unranked-guide") and page.is_disabled("#tosu")
+        page.click("#unranked-summary")
+        page.locator("#unranked-progress").wait_for(state="attached")
+        assert page.is_checked("#unranked-pending")
+        page.check("#unranked-all")
+        assert page.evaluate("window.folderPicks") == []
+        n = len(log)
+        page.click("#unranked-choose")
+        completed()
+        assert page.evaluate("window.folderPicks") == ["read"]
+        assert page.inner_text("#unranked-found") == "1"
+        assert page.inner_text("#unranked-cached") == str(int(cached))
+        count = int(not cached)
+        assert page.inner_text("#unranked-computed") == f"{count} / {count}"
+        assert page.is_visible("#starter") and page.is_disabled("#tosu")
+        assert paths(log[n:]).count(S17) == count
+        if cached:
+            page.evaluate("sessionStorage.useFallback = 'yes'")
+        load(page, base + "/tizhi/")
+
+    # Mix an official chart, a cached one and four pending (MD5,rate) pairs.
+    # Split judgement counts are unnecessary for these imported legacy plays.
+    main = page.context.new_page()
+    load(main, base + "/")
+    scores = []
+    for i, rate in [(None, 1), (0, 1), (13, 1), (11, 1), (5, 1), (11, 1.17)]:
+        if i is None:
+            digest, total = catalog_records()[193127][1].hex(), 422
+        else:
+            digest = md5[i]
+            total = len(charts[i].split(b"[HitObjects]")[1].strip().splitlines())
+        good = total * (5 + 2 * len(scores)) // 100
+        scores.append(dict(mode=3, keys=4, username="V5-Tester", md5=digest, is_legacy=True,
+                           at=1735689600000 + len(scores) * 16 * 86400000, rate=rate,
+                           statistics=dict(perfect=total - good, good=good)))
+    page.set_input_files("#local-files", dict(name="scores.json", mimeType="application/json",
+                                              buffer=json.dumps(scores).encode()))
+    wait(page, "document.querySelector('#summary').textContent.includes('待匹配 4 局')")
+    assert "已匹配 2 局" in page.inner_text("#summary")
+    assert page.is_visible("#unranked-guide") and "还有 4 局" in page.inner_text("#unranked-guide")
+    wait(main, "document.querySelector('#owner').textContent.includes('已匹配 2 / 6 局')")
+    page.bring_to_front()
+    if not page.locator("#unranked").evaluate("el => el.open"):
+        page.click("#unranked-summary")
+    page.locator("#unranked-progress").wait_for(state="attached")
+    assert page.is_checked("#unranked-pending")
+    with page.expect_file_chooser() as picking:
+        page.click("#unranked-choose")
+    assert picking.value.element.get_attribute("id") == "unranked-files"
+    picking.value.set_files(str(GOLDEN / "charts"), timeout=15000)
+    completed()
+    wait(page, "document.querySelector('#summary').textContent.includes('已匹配 6 局')")
+    assert page.inner_text("#unranked-computed") == "4 / 4"
+    assert page.is_hidden("#unranked-guide") and page.is_hidden("#retry")
+    assert all(s in page.inner_text("#sources") for s in ("官方目录 1 局", "本地 Unranked 实算 5 局"))
+    assert page.locator("#rows .record").count() == 6 and "1.17×" in page.inner_text("#rows")
+    assert page.locator("#trend svg circle").count() >= 2 and float(page.inner_text("#level")) > 0
+    assert page.locator("#affinity-bars b").count() == 4 and "久未游玩" in page.inner_text("#cal-title")
+    wait(main, "document.querySelector('#owner').textContent.includes('已匹配 6 / 6 局')")
+    assert main.is_visible("#personal") and "%" in main.inner_text("#prediction")
+    ratings = main.evaluate("""async () => {
+        const read = req => new Promise((ok, fail) => {
+            req.onsuccess = () => ok(req.result); req.onerror = () => fail(req.error);
+        });
+        const db = await read(indexedDB.open("osu-star-v5-local"));
+        try {
+            const store = db.transaction("ratings").objectStore("ratings");
+            const [keys, values] = await Promise.all([read(store.getAllKeys()), read(store.getAll())]);
+            return Object.fromEntries(keys.map((key,i) => [String(key), values[i]]));
+        } finally { db.close(); }
+    }""")
+    for i, digest in md5.items():
+        row = ratings["v5-s17:" + digest + ":1"]
+        assert row["screened"] and row["n_obj"] > 0 and row["title"]
+        assert abs(row["star_pub"] - refs[i]["s17_star_pub"]) < 1e-5
+        out11 = [*row["v"], *(row[k] for k in ("star_pub", "star_hm", "star_nat", "z_dan", "z_dan_pub", "s", "g"))]
+        assert len(out11) == 11 and all(map(math.isfinite, out11))
+    assert ratings["v5-s17:" + md5[11] + ":1.17"]["star_pub"] > refs[11]["s17_star_pub"]
+    assert not re.search("V5-Tester|webkitRelativePath|replayFile|packPath", json.dumps(ratings))
+    assert all(method == "GET" and url.startswith(base + "/") and
+               not any(x in url for x in [sha, *md5.values(), "V5-Tester", "scores.json"])
+               for method, url in requests if url.startswith(("https:", "http:"))), requests
+    with page.expect_download() as pending:
+        page.click("#tosu")
+    exported = check_export(pending.value, 6)
+    main.click("#edit")
+    with main.expect_download() as pending:
+        main.click("#export")
+    assert check_export(pending.value, 6) == exported
+    main.click("#profile [data-close]")
+    mobile(page)
+    if screenshot:
+        folder = Path(__file__).resolve().parent / "out/v5-ui-preview/web"
+        folder.mkdir(parents=True, exist_ok=True)
+        page.bring_to_front()
+        page.mouse.move(2, 2)
+        page.evaluate("document.activeElement.blur(); window.scrollTo(0,0)")
+        page.evaluate("() => document.fonts.ready.then(() => new Promise(ok => requestAnimationFrame(() => ok())))")
+        page.screenshot(path=folder / "tizhi-unranked-dark.png", full_page=True, animations="disabled")
+    before = main.inner_text("#prediction")
+    page.click("#cal-toggle")
+    page.click("#cal-slider")
+    page.fill("#cal-offset", "-0.35")
+    page.click("#cal-apply")
+    page.locator("#cal-reset").wait_for()
+    wait(main, "old => document.querySelector('#prediction').textContent !== old", before)
+    with page.expect_download() as pending:
+        page.click("#tosu")
+    adjusted = check_export(pending.value, 6)["player"]
+    assert adjusted["theta"] < exported["player"]["theta"] and adjusted["u"] == exported["player"]["u"]
+    return dict(precomputed=1, cache_hits=1, new_ratings=4, matched=6, export_n=exported["player"]["n"])
 
 
 def bookmarks(page, base):
@@ -779,6 +936,7 @@ def bookmarks(page, base):
         assert links == [
             ["谱面评星", "../" if journal else "./", base + "/"],
             ["四轨手记", "./" if journal else "./tizhi/", base + "/tizhi/"],
+            ["PP 推荐", "../pp/" if journal else "./pp/", base + "/pp/"],
         ], links
         assert not page.locator('a[href*="v5.html"], a[href^="/"]').count()
         container = "footer" if journal else ".advanced"
@@ -1013,7 +1171,8 @@ def run_browser(browser, server, screenshots=False):
         metrics["v5"] = traffic(log[start_log:], ms)
         no_models(log[start_log:], cold=True)
         assert not any(p.endswith(("worker-total.js", "worker-pool.js")) for p in paths(log[start_log:]))
-        assert not any("catalog" in p for p in paths(log[start_log:]))
+        assert not any("catalog" in p or "/pp/" in p or "pp-index" in p or "pp-math" in p
+                       for p in paths(log[start_log:]))
         metrics["mobile_empty"] = [mobile(page)]
         local_charts(page, log, metrics)
         cold.close()
@@ -1053,7 +1212,10 @@ def run_browser(browser, server, screenshots=False):
         metrics["g11_ms"] = g11_benchmark(server, context)
         with context() as packs:
             page = packs.new_page()
-            metrics["pack"] = pack_switcher(page, base, screenshots)
+            metrics["pack"] = pack_switcher(page, base, screenshots and not server.mount)
+        with context() as local:
+            page = local.new_page()
+            metrics["unranked"] = unranked(page, base, log, screenshots and server.mount == "/osu-star-web")
         with context() as realm:
             page = realm.new_page()
             metrics["realm"] = realm_import(page, base, log)
@@ -1063,7 +1225,7 @@ def run_browser(browser, server, screenshots=False):
         assert not errors, errors
         failed = [r for r in log[start_log:] if r["status"] >= 400]
         assert not failed, failed
-        metrics.update(errors=0, http_errors=0, checks=12)
+        metrics.update(errors=0, http_errors=0, checks=13)
         return metrics
     finally:
         if errors:
@@ -1088,9 +1250,9 @@ def main():
                     with installed(pw, exe) as browser:
                         agent = browser.contexts[0].pages[0].evaluate("navigator.userAgent")
                         assert ("Edg/" if name == "Edge" else "Chrome/") in agent, agent
-                        results[label] = run_browser(browser, server, screenshots=name == "Chrome" and not mount)
+                        results[label] = run_browser(browser, server, screenshots=name == "Chrome")
                     print(label, json.dumps(results[label], ensure_ascii=False), flush=True)
-    print(f"PASS {sum(x['checks'] for x in results.values())}/{12*len(BROWSERS)*len(MOUNTS)}", flush=True)
+    print(f"PASS {sum(x['checks'] for x in results.values())}/{13*len(BROWSERS)*len(MOUNTS)}", flush=True)
 
 
 if __name__ == "__main__":

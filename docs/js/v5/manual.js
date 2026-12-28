@@ -134,5 +134,4 @@ export function wireManual(context, getSelection) {
     finally { $('save').disabled = false; }
   };
   dialog.onclose = () => { resetSearch(); context.client.cancel('manual'); };
-  if (location.hash === '#manual') $('manual').click();
 }

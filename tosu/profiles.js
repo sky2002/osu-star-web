@@ -88,19 +88,36 @@ export function useProfile(store, owner, file, automatic = false) {
 
 // The database has a separate slot. Switching the feature off immediately
 // restores the previous source, including any calibration attached to it.
-export function useDatabase(store, owner, profile, summary) {
+export function useDatabase(store, owner, profile, summary, { refit = false } = {}) {
   if (!account(owner) || !settings(store).precisionMode) throw Error('请先登录并开启精准预测模式。');
   const clean = parseProfile(JSON.stringify(profile));
-  const { kind, total, matched, lastPlayUtcMs, peakTheta } = summary ?? {};
+  const { kind, total, matched, lastPlayUtcMs, peakTheta, peakIndex, peakDate, unranked = 0, refined = 0 } = summary ?? {};
   if (!['stable', 'lazer'].includes(kind) || !Number.isSafeInteger(total) || total < matched ||
+      !Number.isSafeInteger(unranked) || !Number.isSafeInteger(refined) ||
+      unranked < 0 || refined < 0 || unranked + refined > matched ||
       matched !== clean.player.n || !Number.isSafeInteger(lastPlayUtcMs) || lastPlayUtcMs <= 0 ||
-      lastPlayUtcMs > Date.now() || !Number.isFinite(peakTheta) || peakTheta < clean.player.theta) {
+      lastPlayUtcMs > Date.now() || !Number.isFinite(peakTheta) || publicLevel(peakTheta) < publicLevel(clean.player.theta) ||
+      (clean.peakStarPub != null && clean.peakStarPub !== publicLevel(peakTheta))) {
     throw Error('成绩库摘要无效，请重新读取。');
   }
+  const counts = { kind, total, matched, lastPlayUtcMs, peakTheta };
+  if (peakIndex != null || peakDate != null) {
+    if (!Number.isSafeInteger(peakIndex) || peakIndex < 0 || peakIndex >= clean.player.nodes ||
+        typeof peakDate !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(peakDate) ||
+        peakDate.slice(0, 7) !== clean.peakMonth || !(Date.parse(peakDate) <= lastPlayUtcMs)) {
+      throw Error('历史巅峰节点无效，请重新读取。');
+    }
+    Object.assign(counts, { peakIndex, peakDate });
+  }
   const key = calibrationKey(owner, true);
-  if (store.get(key)) store.set(key, null);
-  store.set(databaseKey(owner), { source: 'database', profile: clean,
-    summary: { kind, total, matched, lastPlayUtcMs, peakTheta } });
+  const cal = refit && readCalibration(store, key);
+  // A supplement to the open database keeps the player's calibration, but
+  // recalculates its level offset against the newly fitted axes and slope.
+  if (cal) writeCalibration(store, key, { ...cal, base: clean.player, peakTheta }, cal.calibratedAt);
+  else if (store.get(key)) store.set(key, null);
+  if (unranked) counts.unranked = unranked;
+  if (refined) counts.refined = refined;
+  store.set(databaseKey(owner), { source: 'database', profile: clean, summary: counts });
 }
 
 function database(store, owner, opts) {
@@ -216,6 +233,8 @@ export function setCalibration(store, owner, { mode, samples = [], offset = 0 },
   return writeCalibration(store, calibrationKey(owner, profile.source === 'database'), {
     paramsVersion: DEFAULT_PARAMS.version, mode, active: mode === 'auto', startedAt: now,
     base: profile.calibration?.base ?? profile.player, peakTheta: profile.peakTheta,
+    // Imported and database snapshots keep their own immutable peak metadata.
+    ...(profile.source === 'local' && { peakDate: profile.peakDate, peakIndex: profile.peakIndex }),
     samples: manual, offset: mode === 'offset' ? offset : 0,
   }, now);
 }
@@ -245,26 +264,55 @@ export function activeProfile(store, owner, params = DEFAULT_PARAMS) {
   const saved = db ?? store.get(importKey(owner));
   if (saved?.profile && saved.profile.paramsVersion === params?.version) {
     try {
-      const player = fromProfile(importAnonymousProfile(saved.profile));
-      if (player.n) Object.assign(view, { source: saved.source, player, summary: db?.summary });
+      const fit = importAnonymousProfile(saved.profile);
+      const player = fromProfile(fit);
+      if (player.n) {
+        Object.assign(view, { source: saved.source, player, summary: db?.summary });
+        if (fit.peakLevelPub != null) {
+          view.peakLevelPub = fit.peakLevelPub;
+          view.peakMonth = fit.peakMonth;
+          // The anonymous snapshot only carries the public scale. Convert it
+          // back for the existing calibration baseline, never for prediction.
+          view.peakTheta = params.star_field === 'star_pub' ? fit.peakLevelPub
+            : (fit.peakLevelPub - params.pub_scale_b) / params.pub_scale_a;
+        }
+      }
     } catch { /* An old or corrupted snapshot cannot override local results. */ }
   }
   const cal = readCalibration(store, calibrationKey(owner, view.source === 'database'), params);
+  let peak = view.summary;
+  // A 0.5.0 local calibration saved the peak level without its date.
+  // Recover that date only when the recorded plays still reproduce the fit.
+  if (!view.player && params && rows.length && (!cal || (!cal.peakDate && cal.base.n === rows.length))) {
+    const fit = fitProfile(rows.map(row => ({ ...row, acc: row.acc / 100 })), params, { history: true });
+    if (!cal || (fit.level === cal.base.theta && fit.peakLevelPub === publicLevel(cal.peakTheta, params))) {
+      peak = fit;
+      view.player = fromProfile(fit);
+      view.peakTheta = fit.history[fit.peakIndex].level;
+    }
+  }
   if (cal) {
     view.calibration = cal;
     view.player = { ...cal.base, theta: cal.theta_now };
     view.peakTheta = cal.peakTheta;
-  } else if (!view.player && params && rows.length) {
-    const fit = fitProfile(rows.map(row => ({ ...row, acc: row.acc / 100 })), params, { history: true });
-    view.player = fromProfile(fit);
-    view.peakTheta = Math.max(...fit.history.map(node => node.level));
-  } else view.peakTheta = view.summary?.peakTheta ?? view.player?.theta;
+    if (view.source === 'local') peak ??= cal;
+  } else view.peakTheta = view.summary?.peakTheta ?? view.peakTheta ?? view.player?.theta;
+  if (peak) {
+    view.peakLevelPub = publicLevel(view.peakTheta, params);
+    if (peak.peakDate) {
+      view.peakIndex = peak.peakIndex;
+      view.peakDate = peak.peakDate;
+      view.peakMonth = peak.peakDate.slice(0, 7);
+    }
+  }
   const latest = cal?.mode === 'manual' ? cal.calibratedAt : cal?.samples.at(-1)?.at;
   view.lastPlayUtcMs = Math.max(rows.at(-1)?.at ?? 0, view.summary?.lastPlayUtcMs ?? 0, latest ?? 0) || null;
   view.away = daysAway(Math.max(view.lastPlayUtcMs ?? 0, cal?.calibratedAt ?? 0), opts.awayDays);
   return view;
 }
 
-export function downloadText(player) {
-  return JSON.stringify(exportAnonymousProfile(toProfile(player)), null, 2);
+export function downloadText(player, { peakLevelPub, peakMonth } = {}) {
+  const fit = toProfile(player);
+  if (peakMonth) Object.assign(fit, { peakLevelPub, peakMonth });
+  return JSON.stringify(exportAnonymousProfile(fit), null, 2);
 }

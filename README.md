@@ -1,6 +1,6 @@
 # 四轨星图 · osu!mania 4K 星数 V5
 
-[谱面评星](https://sky2002.github.io/osu-star-web/) · [四轨手记](https://sky2002.github.io/osu-star-web/tizhi/) · [反馈问题](https://github.com/sky2002/osu-star-web/issues/new)
+[谱面评星](https://sky2002.github.io/osu-star-web/) · [四轨手记](https://sky2002.github.io/osu-star-web/tizhi/) · [PP 推荐](https://sky2002.github.io/osu-star-web/pp/) · [反馈问题](https://github.com/sky2002/osu-star-web/issues/new)
 
 ## 选谱和读星
 
@@ -25,13 +25,19 @@
 
 直接拖入 stable 的 `scores.db`，或退出 osu!lazer 后拖入 `client.realm`。同时选择 lazer 的 `files/` 目录可关联原谱与回放，按键重判 ScoreV1。只有判定数时按六档换算。也可在评星页手填 1–5 局最近成绩。
 
-两页通过同源 IndexedDB 共享档案。导入后可查看个人预计 ACC、距 96% 的差距和四轴偏科。超过 14 天没玩时，可用新打的 1–3 局校准水平，或按手感微调，保留历史与偏科，支持一键还原。成绩和谱面在本机处理，导出的 `profile.json` 只含版本及拟合参数。
+三个页面通过同源 IndexedDB 共享档案。手记将有成绩的 14 天节点换算为 V5 公共星数，在水平曲线上用星标标出历史巅峰。超过 14 天没玩时，可用新打的 1–3 局校准当前水平，或按手感微调。校准保留历史巅峰、偏科与个人斜率，支持一键还原。成绩和谱面在本机处理，导出的 `profile.json` 包含版本和拟合参数，可附巅峰星数及月份，不含账号、具体日期或对局。
 
-## tosu V5 离线插件
+## PP 推荐
+
+在顶栏打开「PP 推荐」，用当前档案给 4K Ranked 谱面按预计 PP 排序。未建档时可拖动目标 96% 星数滑块，用零偏科试看。默认最低预计准度为 95%，可切换 stable / lazer、NM / DT / 全部，按歌名或谱师搜索，排除同谱同倍速的已玩记录，或只看偏科提高准度的谱面。点「看曲线」直接打开对应谱面与倍速。
+
+个人预测采用 V5 P1，再通过现有准度换算和 osu!mania PP 公式估算收益。官方 SR 来自截至 2026-12-01 的离线索引。实际 PP 还取决于具体判定分布。偏科影响以准度增减表示，公共星始终固定为零偏科。推荐数据只在推荐页按需读取，首次选择 DT 或全部时再加载约 6.90 MB 的完整变速读数。
+
+## tosu V5 离线插件 · 0.5.1
 
 1. 从 [Releases](https://github.com/sky2002/osu-star-web/releases) 下载或自行构建 `osu-star-tosu.zip`。解压到 tosu 的 `static` 目录，确认有 `static/osu-star-tosu/index.html`。
 2. 启动 tosu，在[计数器列表](http://127.0.0.1:24050/)添加「osu!mania 4K 星数（V5）」，或将[卡片](http://127.0.0.1:24050/osu-star-tosu/)设为 OBS 浏览器源，建议尺寸 460 × 124。
-3. 登录 osu! 并选择原生 4K 谱面，卡片即显示公共星和实验段位。保持卡片打开，打完 1–2 局 stable V1，或在[插件设置](http://127.0.0.1:24050/osu-star-tosu/setup.html)导入手记的 `profile.json`，即可查看预计 ACC。详见[插件说明](tosu/README.md)。
+3. 登录 osu! 并选择原生 4K 谱面，卡片即显示公共星和实验段位。保持卡片打开，打完 1–2 局 stable V1，或在[插件设置](http://127.0.0.1:24050/osu-star-tosu/setup.html)导入手记的 `profile.json`，即可查看预计 ACC。设置页可对照当前 96% 水平与历史巅峰，校准手感后仍保留巅峰星数和达成月份。详见[插件说明](tosu/README.md)。
 
 ## 本地运行与验证
 
@@ -40,3 +46,5 @@
 `npm run build:tosu` 只用本仓库的发布资产，校验 SHA-256 后生成 `dist/osu-star-tosu/` 和 `dist/osu-star-tosu.zip`。原 P1h 插件保存在 `tosu-legacy/`，用 `node tools/build-tosu-legacy.mjs` 单独打包。
 
 运行 `npm run test:v5`、`npm run test:unit`、`npm run test:tizhi` 和 `npm run test:tosu`。Windows 浏览器验收另需 Python Playwright、Chrome、Edge 及 Golden20 参考样例。用 `V5_REFERENCE_ROOT` 指向参考仓库（默认同级 `osu-diff`），执行 `python -B tests/v5-e2e-browser.py`，覆盖本地根路径和 GitHub Pages 项目路径。
+
+单独验证巅峰与推荐可运行 `node --test tests/v5-pp-and-peak.mjs`。构建 tosu 后执行 `python -B tests/v5-pp-browser.py`，用临时 Chrome 配置、合成成绩与模拟的 tosu 登录消息验证跨页档案、筛选和曲线链接，将截图保存到 `tests/out/v5-ui-preview/`。

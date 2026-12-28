@@ -1,5 +1,5 @@
 import { $, el, paintBar, starTier } from '../../js/v5/ui.js';
-import { AXES, publicLevel } from '../../js/v5/personal-predictor.js';
+import { AXES, historicalPeak, publicLevel } from '../../js/v5/personal-predictor.js';
 import { createCalibrationPanel } from './v5-calibration-panel.js';
 
 const dayMs = 86400000, pageSize = 12;
@@ -16,13 +16,18 @@ function sourceKind(play) {
 }
 function showSources(plays) {
   const counts = new Map();
+  let official = 0, local = 0;
   for (const play of plays) {
     if (play.incomplete || !Number.isFinite(play.rating?.star_pub)) continue;
     const kind = sourceKind(play);
     counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    if (play.ratingSource === 'catalog') official++;
+    if (play.ratingSource === 'unranked') local++;
   }
   const badges = Object.entries(sourceNames).filter(([kind]) => counts.has(kind))
     .map(([kind,name]) => el('span', name + ' ' + counts.get(kind) + ' 局', 'badge ' + kind));
+  if (official) badges.push(el('span', '官方目录 ' + official + ' 局', 'badge'));
+  if (local) badges.push(el('span', '本地 Unranked 实算 ' + local + ' 局', 'badge lazer-rejudge'));
   $('sources').replaceChildren(...badges);
   $('sources').hidden = !badges.length;
 }
@@ -47,10 +52,25 @@ function affinities({profile,plays}) {
   }));
 }
 
-function trend({profile,params}) {
+function showPeak(peak, level) {
+  const box = $('level-peak');
+  box.hidden = !peak;
+  if (!peak) return;
+  const {peakLevelPub,peakDate} = peak;
+  const month = peakDate.slice(0,7);
+  box.title = `历史巅峰 ${peakLevelPub.toFixed(2)}★（${peakDate}，UTC 节点）`;
+  if (Math.abs(level - peakLevelPub) <= 1e-10) box.textContent = '当前即巅峰';
+  else {
+    const time = el('time', '（' + month + '）');
+    time.dateTime = month;
+    box.replaceChildren('历史巅峰 ' + peakLevelPub.toFixed(2) + '★', time);
+  }
+}
+
+function trend({profile,params,peakIndex}) {
   const history = (profile.history ?? []).map(({day,level}) => ({day,star:publicLevel(level,params)}));
   const box = $('trend');
-  if (history.length < 2) {
+  if (history.length < 2 || !history[peakIndex]) {
     box.replaceChildren(el('p','积累两个时间节点后，这里会显示变化曲线。','muted'));
     $('trend-note').textContent = '每 14 天为一个时间段，只统计有匹配成绩的时间段。';
     return;
@@ -59,7 +79,7 @@ function trend({profile,params}) {
   const width = Math.max(220,box.clientWidth);
   const min = Math.floor(Math.min(...history.map(h=>h.star))*2)/2;
   const max = Math.max(min+1,Math.ceil(Math.max(...history.map(h=>h.star))*2)/2);
-  const xy = ({day,star}) => [44+(width-54)*(day-start)/(end-start), 133-111*(star-min)/(max-min)];
+  const xy = ({day,star}) => [48+(width-62)*(day-start)/(end-start), 133-111*(star-min)/(max-min)];
   const line = history.map(h=>xy(h).join(',')).join(' ');
   const grid = [0,.5,1].map(i=>{
     const y = 133-111*i;
@@ -70,13 +90,21 @@ function trend({profile,params}) {
     const [x,y] = xy(h);
     return `<circle cx="${x}" cy="${y}" r="${history.length>50?2:4}" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"><title>${date(h.day*dayMs)} · ${h.star.toFixed(2)}★</title></circle>`;
   }).join('');
-  box.innerHTML = `<svg viewBox="0 0 ${width} 167" role="img" aria-label="14 天节点的个人水平估计" fill="var(--muted)" font-size="12">
+  const [x,y] = xy(history[peakIndex]);
+  const label = `历史巅峰 ${history[peakIndex].star.toFixed(2)}★ · ${date(history[peakIndex].day*dayMs)}`;
+  box.innerHTML = `<svg viewBox="0 0 ${width} 167" role="img" aria-label="14 天节点的个人水平估计，${label}" fill="var(--muted)" font-size="12">
     <defs><linearGradient id="shade" x2="0" y2="1"><stop stop-color="var(--accent)" stop-opacity=".25"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>
-    ${grid}<polygon points="44,133 ${line} ${width-10},133" fill="url(#shade)"/>
+    ${grid}<polygon points="48,133 ${line} ${width-14},133" fill="url(#shade)"/>
     <polyline points="${line}" stroke="var(--accent)" fill="none" stroke-width="2.5" stroke-linejoin="round"/>${dots}
+    <g id="trend-peak" fill="var(--mid)" transform="translate(${x} ${y})">
+      <title>${label}</title>
+      <circle r="13" opacity=".2"/>
+      <path d="M0 -10 3 -3 10 -3 5 2 6 9 0 6 -6 9 -5 2 -10 -3 -3 -3Z"
+        stroke="var(--surface)" stroke-width="1.7" stroke-linejoin="round"/>
+    </g>
     <text x="40" y="158">${date(start*dayMs)}</text><text x="${width-5}" y="158" text-anchor="end">${date(end*dayMs)}</text>
   </svg>`;
-  $('trend-note').textContent = '按 UTC 日期拟合，空缺时段没有观测值。折线连接相邻的有效节点。';
+  $('trend-note').textContent = '星标为历史巅峰。节点日期按 UTC 计算，水平校准不改变历史曲线。';
 }
 let recent = [];
 function more() {
@@ -86,7 +114,8 @@ function more() {
     const title = el('div','');
     const source = sourceNames[sourceKind(p)] ?? p.source;
     title.append(el('strong',p.title || '本地谱面'),
-      el('div',date(p.at) + ' · ' + p.rate.toFixed(2) + '× · ' + source,'muted small'));
+      el('div',date(p.at) + ' · ' + p.rate.toFixed(2) + '× · ' + source +
+        (p.rating && p.ratingSource === 'unranked' ? ' · 本地实算' : ''),'muted small'));
     const star = p.rating?.star_pub;
     row.dataset.tier = starTier(star);
     const status = p.excluded ? '特殊谱' : p.incomplete ? '未完局' : Number.isFinite(star) ? star.toFixed(2)+'★' : '待匹配';
@@ -98,13 +127,13 @@ function more() {
 }
 
 function render(state, calibration) {
-  current = state;
+  current = null;
   const {demo,profile,matched,pending,incomplete,total,player,plays,params} = state;
   $('tosu').disabled = !matched || !!demo;
   $('demo').textContent = demo ? '退出示例' : '示例体验 ↗';
   $('name').textContent = player || (total ? '本机手填' : '我的档案');
   $('summary').textContent = total ? `共 ${total} 局 · 已匹配 ${matched} 局 · 待匹配 ${pending} 局`
-    : '导入后可在两个页面查看同一份档案';
+    : '导入后可在谱面评星和 PP 推荐中使用这份档案';
   // The shared profile shell includes historically excluded charts in incomplete.
   const special = plays.filter(p => p.excluded).length;
   if (incomplete > special) $('summary').textContent += ` · 未完局 ${incomplete - special} 局`;
@@ -119,11 +148,14 @@ function render(state, calibration) {
     const level = publicLevel(profile.level,params);
     $('level').textContent = level.toFixed(2);
     $('level').parentElement.dataset.tier = starTier(level);
+    const peak = profile.peakIndex == null ? historicalPeak(profile.history, params) : profile;
+    showPeak(peak, level);
     $('level-notes').textContent = (matched < 3 ? '仅有 ' + matched + ' 局，置信度低。' : '') +
       (profile.calibration ? '按校准后的水平估计，' : '按最近节点估计，') +
       '在偏科影响中性的谱面上，达到约 96% 准度对应的 V5 公共星数。';
     affinities(state);
-    trend(state);
+    current = {profile, params, peakIndex:peak?.peakIndex};
+    trend(current);
   } else if (incomplete && !pending) {
     $('starter-title').textContent = '还需要完整的 4K 成绩';
     $('starter-copy').textContent = special
@@ -148,7 +180,7 @@ export function createJournal(context) {
   if (globalThis.ResizeObserver) {
     let width;
     new ResizeObserver(([entry])=>{
-      if (entry.contentRect.width !== width && current?.matched) {
+      if (entry.contentRect.width !== width && current) {
         width = entry.contentRect.width;
         trend(current);
       }

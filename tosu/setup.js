@@ -15,7 +15,7 @@ const preview = createPreview($('preview'), $('preview-mode'), store);
 const database = createDbPanel({ store, refresh });
 const calibration = createCalibrationPanel({ store, refresh, preview });
 const switches = ['showPrediction', 'autoRecord', 'showCurve', 'precisionMode'];
-let owner = '', player, file, close, playing = false;
+let owner = '', player, profile, file, close, playing = false;
 
 const themeKey = 'osu-star-tosu|v5|appearance';
 const root = document.documentElement;
@@ -101,12 +101,11 @@ function refresh() {
     $('export').disabled = $('local').hidden = true;
     $('source').textContent = '打歌中，返回选歌后更新档案';
     $('advice').textContent = '';
-    player = null;
+    profile = player = null;
     $('axes').replaceChildren(...AXES.map(axis));
     preview.update(opts, player);
     return;
   }
-  let profile;
   try { profile = activeProfile(store, owner); }
   catch { profile = { source: 'local', plays: 0 }; message('无法读取本机记录，请检查档案。', true); }
   player = profile.player;
@@ -211,7 +210,7 @@ $('export').onclick = () => {
   if (!player) return;
   const a = document.createElement('a');
   a.download = 'profile.json';
-  a.href = URL.createObjectURL(new Blob([downloadText(player)], { type: 'application/json' }));
+  a.href = URL.createObjectURL(new Blob([downloadText(player, profile)], { type: 'application/json' }));
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };

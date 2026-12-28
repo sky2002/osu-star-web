@@ -547,7 +547,7 @@ pre { background: var(--bg); padding: 16px; white-space: pre-wrap; overflow-wrap
   header .row { min-height: 59px; flex-wrap: nowrap; padding: 0; gap: 7px; }
   .brand { font-size: 16px; }
   .version, #account { display: none; }
-  nav { order: 0; width: auto; height: auto; gap: 16px; margin-inline: auto; }
+  nav { order: 0; width: auto; height: auto; gap: clamp(9px, 3vw, 16px); margin-inline: auto; }
   nav a { width: auto; }
   .account { margin-left: 0; position: relative; width: 40px; padding: 0; }
   .account.connected::after { position: absolute; right: 1px; top: 1px; border: 2px solid var(--surface); }
@@ -583,9 +583,11 @@ pre { background: var(--bg); padding: 16px; white-space: pre-wrap; overflow-wrap
   .journal .cover p span { display: block; }
   #demo { padding-inline: 10px; }
 }
+@media (max-width: 430px) {
+  .brand { font-size: 0; gap: 0; }
+}
 @media (max-width: 380px) {
   .wrap { width: calc(100% - 20px); }
-  .brand { font-size: 0; gap: 0; }
   .catalog-count { display: none; }
   #search:placeholder-shown { padding-right: 10px; }
   #gap { font-size: 12px; gap: 5px; }

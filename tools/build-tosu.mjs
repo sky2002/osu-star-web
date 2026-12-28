@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { unzipSync, zipSync } from 'fflate';
+import { gunzipSync, unzipSync, zipSync } from 'fflate';
 import { buildDanScale } from '../tosu/card.js';
 import { S17_BYTES, S17_SHA256 } from '../tosu/v5-adapter.js';
 import { validateParams } from '../tosu/predictor.js';
@@ -12,8 +12,7 @@ import { LOOKUP_MANIFEST, openLookup } from '../tosu/lookup.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const src = path.join(root, 'tosu');
-const webModel = path.join(root, 'docs', 'js', 'v5', 'model');
-const webReader = path.join(root, 'docs', 'tizhi', 'js', 'realm-reader.mjs');
+const modelDir = path.join(src, 'model');
 const name = 'osu-star-tosu';
 const params = 'frozen_v5_plugin_params.json';
 const dan = 'dan-references-v5.json';
@@ -40,12 +39,13 @@ const { values: args } = parseArgs({ options: {
   weights: { type: 'string' }, params: { type: 'string' }, dan: { type: 'string' }, lookup: { type: 'string' },
 } });
 const dry = args['dry-run'];
-const wasmDir = args['wasm-dir'] ?? webModel;
+const wasmDir = args['wasm-dir'] ?? modelDir;
 const files = new Map();
 const referenced = new Set();
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 function addAsset(dest, source, label) {
+  if (!fs.lstatSync(source).isFile()) throw Error(label + ' 必须为普通文件 ' + dest);
   const bytes = fs.readFileSync(source);
   if (sha256(bytes) !== digests[path.basename(dest)]) throw Error(label + ' SHA-256 与验收版不符 ' + dest);
   files.set(dest, bytes);
@@ -97,10 +97,11 @@ function checkWasm(stem, glue, wasm) {
 }
 
 async function loadAssets() {
-  const model = addAsset('model/' + weights, args.weights ?? path.join(webModel, weights), 's17 权重');
+  if (!fs.lstatSync(modelDir).isDirectory()) throw Error('model 必须为普通目录');
+  const model = addAsset('model/' + weights, args.weights ?? path.join(modelDir, weights), 's17 权重');
   if (model.length !== S17_BYTES) throw Error('s17 权重大小与 V5 发布版不符');
 
-  const config = addAsset(params, args.params ?? path.join(webModel, params), '预测参数');
+  const config = addAsset(params, args.params ?? path.join(src, params), '预测参数');
   const text = config.toString('utf8').trimEnd();
   const raw = JSON.parse(text);
   validateParams(raw);
@@ -110,15 +111,12 @@ async function loadAssets() {
     throw Error('冻结预测参数校验失败，请核对 s17 权重版本与参数 SHA-256');
   }
 
-  // The overlay needs the audited tier fits from the full catalog. The
-  // smaller web copy identifies that catalog and contains the same anchors.
+  // Pin the web release's 95 ordered [id, z_dan_pub] pairs independently of
+  // the full audited tier fits. A web build or checkout is never needed.
   const catalog = JSON.parse(addAsset(dan, args.dan ?? path.join(src, dan), '段位参照'));
-  const web = JSON.parse(fs.readFileSync(path.join(webModel, dan), 'utf8'));
-  const entries = c => [...c.groups.flatMap(group => group.entries), ...c.reformSingles.entries];
-  const anchors = entries(catalog);
-  const webScores = new Map(entries(web).map(a => [a.id, a.z_dan_pub]));
-  if (web.source.sha256 !== digests[dan] || web.source.weights_sha256 !== S17_SHA256 ||
-      webScores.size !== 95 || anchors.some(a => a.z_dan_pub !== webScores.get(a.id))) {
+  const anchors = [...catalog.groups.flatMap(group => group.entries), ...catalog.reformSingles.entries];
+  const pairs = anchors.map(a => [a.id, a.z_dan_pub]);
+  if (sha256(JSON.stringify(pairs)) !== '542a76d9342159aa08e2f8a0d5f061b83be1894e7b0d5a6bb0aa5619cdd5946d') {
     throw Error('段位参照与网页 s17 锚谱不一致');
   }
   const { audit } = catalog;
@@ -134,7 +132,11 @@ async function loadAssets() {
     const read = ext => addAsset('model/' + stem + ext, path.join(wasmDir, stem + ext), 'V5 WASM');
     checkWasm(stem, read('.mjs'), read('.wasm'));
   }
-  const compressed = addAsset(lookup, args.lookup ?? path.join(webModel, 'catalog', lookup), 'V5 查表包');
+  const compressed = addAsset(lookup, args.lookup ?? path.join(src, lookup), 'V5 查表包');
+  const rawLookup = gunzipSync(compressed), meta = LOOKUP_MANIFEST.files[lookup];
+  if (rawLookup.length !== meta.raw_bytes || sha256(rawLookup) !== meta.raw_sha256) {
+    throw Error('V5 查表包解压后 SHA-256 或大小不符');
+  }
   const table = await openLookup(LOOKUP_MANIFEST, compressed);
   if (table.count !== 22668 || table.rates.length !== 7 || LOOKUP_MANIFEST.config.weights_sha256 !== S17_SHA256) {
     throw Error('V5 查表包必须为 s17 全量 22,668 谱、7 档倍速版本');
@@ -164,16 +166,17 @@ function collect(file) {
   } else if (!/^(?:README\.md|metadata\.txt|[\w.-]+\.(?:html|css|js|svg))$/.test(file)) {
     throw Error('不支持的外部或非静态依赖 ' + file);
   }
-  const source = file === realmReader ? webReader : path.join(src, file);
-  if (!fs.lstatSync(source).isFile()) throw Error('静态依赖必须为普通文件 ' + file);
+  const source = path.join(src, file);
   if (file === realmReader) {
     const bytes = addAsset(file, source, 'W19');
     if (bytes.length !== 35284) throw Error('W19 读取器大小与发布版不符');
     checkRealmReader(bytes.toString('utf8'));
     return;
   }
-  const text = fs.readFileSync(source, 'utf8');
-  files.set(file, Buffer.from(text));
+  if (!fs.lstatSync(source).isFile()) throw Error('静态依赖必须为普通文件 ' + file);
+  const bytes = fs.readFileSync(source);
+  files.set(file, bytes);
+  const text = bytes.toString('utf8');
   let refs;
   if (file.endsWith('.html')) refs = /\b(?:src|href)\s*=\s*["']([^"']+)["']/gi;
   else if (file.endsWith('.css')) refs = /(?:url\(\s*|@import\s+)["']?([^"')\s]+)/gi;
@@ -194,6 +197,12 @@ function checkOffline() {
     const text = bytes.toString('utf8');
     if (/(?:https?|wss?):\/\/|["'`]\/\/[^\s"'`]/i.test(text)) throw Error('发现外部地址 ' + file);
     if (/\b(?:ort|onnx(?:runtime)?)\b/i.test(file + '\n' + text)) throw Error('发现旧版推理依赖 ' + file);
+  }
+}
+
+function verifyEntry(file, bytes, label) {
+  if (!bytes || bytes.length !== files.get(file).length || sha256(bytes) !== hashes.get(file)) {
+    throw Error(label + ' SHA-256 或大小校验失败 ' + file);
   }
 }
 
@@ -218,29 +227,32 @@ function writeRelease(zip) {
   fs.mkdirSync(path.join(out, 'vendor'), { recursive: true });
   for (const [file, data] of files) fs.writeFileSync(path.join(out, file), data);
   fs.writeFileSync(out + '.zip', zip);
-  for (const [file, data] of files) {
-    if (!data.equals(fs.readFileSync(path.join(out, file)))) throw Error('目录写入校验失败 ' + file);
+  for (const file of files.keys()) {
+    verifyEntry(file, fs.readFileSync(path.join(out, file)), '目录写入');
   }
-  if (!fs.readFileSync(out + '.zip').equals(zip)) throw Error('ZIP 写入校验失败');
+  if (sha256(fs.readFileSync(out + '.zip')) !== zipHash) throw Error('ZIP 写入 SHA-256 校验失败');
 }
 
 await loadAssets();
 for (const entry of ['index.html', 'setup.html', 'README.md', 'metadata.txt', 'vendor/README.md']) collect(entry);
 checkOffline();
-for (const module of ['worker.js', 'v5-adapter.js', 'predictor.js', 'mods.js', 'db-worker.js', 'local-db.js', 'lookup.js', realmReader]) {
+for (const module of ['worker.js', 'v5-adapter.js', 'predictor.js', 'mods.js', 'db-worker.js', 'local-db.js',
+  'lookup.js', 'unranked-panel.js', 'unranked-scan.js', 'unranked-cache.js', 'unranked-batch.js', realmReader]) {
   if (!files.has(module)) throw Error('入口未引用必需的模块 ' + module);
 }
 const entries = [...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+const hashes = new Map(entries.map(([file, data]) => [file, sha256(data)]));
 const total = entries.reduce((n, [, data]) => n + data.length, 0);
 const zip = zipSync(Object.fromEntries(entries.map(([file, data]) => [name + '/' + file, data])),
   { level: 9, mtime: new Date(2026, 11, 27) });
+const zipHash = sha256(zip);
 const restored = unzipSync(zip);
 if (Object.keys(restored).length !== entries.length) throw Error('ZIP 文件数不符');
-for (const [file, bytes] of entries) {
-  if (!bytes.equals(restored[name + '/' + file])) throw Error('ZIP 内容校验失败 ' + file);
+for (const [file] of entries) {
+  verifyEntry(file, restored[name + '/' + file], 'ZIP 内容');
 }
 if (!dry) writeRelease(zip);
 for (const [file, data] of entries) console.log(String(data.length).padStart(10), file);
 console.log(dry ? 'DRY RUN' : 'dist/' + name + '.zip',
   files.size + ' files, ' + total + ' bytes, ZIP ' + zip.length + ' bytes (complete)');
-console.log('ZIP SHA-256', sha256(zip));
+console.log('ZIP SHA-256', zipHash);

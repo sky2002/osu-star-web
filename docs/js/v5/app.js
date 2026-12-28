@@ -4,7 +4,6 @@ import { estimateDan } from './dan-scale.js';
 import { predictAccuracy } from './personal-predictor.js';
 import { createPlots } from './plots.js';
 import { missingRates, rateBounds, selectableRates, selectRate } from './rates.js';
-import { wireManual } from './manual.js';
 import { droppedRecords, fileRecords } from '../app-import.js';
 import { createPackNav } from './pack-nav.js';
 
@@ -276,7 +275,7 @@ async function stream() {
   $('stream').onclick = stream;
 }
 
-async function selectChart(chart) {
+async function selectChart(chart, initialRate = 1) {
   // A running series belongs to the outgoing chart. Keep its completed
   // points and resume action without starting the entire series on return.
   if (packItem?.loaded) {
@@ -309,7 +308,7 @@ async function selectChart(chart) {
   $('dual').disabled = $('compare').disabled = chart.source === 'catalog';
   notice(chart.source === 'catalog' && chart.notes === 0
     ? '目录中这张谱的物件数为 0。请核对所选难度，或导入原谱重新计算。' : '');
-  setRate(packItem?.rate ?? 1,true);
+  setRate(packItem?.rate ?? initialRate,true);
   if (saved) {
     if (saved.resume) startCurve(rev);
     return;
@@ -485,4 +484,31 @@ try {
   const chart = await client.registerChart('example',exampleBytes(),{transfer:true});
   if (!loading) selectChart({...chart,example:true});
 } catch (err) { notice(err.message,true); }
-wireManual(context, () => ({charts,selected,rate,rating}));
+
+// Keep the entry form and the directory off a cold, empty visit.
+async function openManual() {
+  try {
+    const {wireManual} = await import('./manual.js');
+    if ($('manual').onclick !== openManual) return;
+    wireManual(context, () => ({charts,selected,rate,rating}));
+    $('manual').click();
+  } catch (error) { notice(error.message,true); }
+}
+$('manual').onclick = $('shortcut').onclick = openManual;
+async function followLink() {
+  if (location.hash === '#manual') return $('manual').click();
+  const query = new URLSearchParams(location.hash.slice(1));
+  const bid = query.get('b'), rev = series;
+  if (!/^[1-9]\d{0,9}$/.test(bid)) return;
+  notice('正在读取目录谱面…');
+  try {
+    const [hit] = await client.search('#mania/' + bid, {
+      catalog:true, withCurve:true, scope:'linked', limit:1, throwOnFailure:true,
+    });
+    if (rev !== series) return;
+    if (hit?.beatmapId !== Number(bid)) throw Error('V5 目录中没有这张谱面。');
+    await selectChart(hit, query.get('mod') === 'DT' ? 1.5 : 1);
+  } catch (err) { if (err.name !== 'AbortError') notice(err.message,true); }
+}
+window.addEventListener('hashchange', followLink);
+followLink();

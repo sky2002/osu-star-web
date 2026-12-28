@@ -1,8 +1,8 @@
 Usecase: ingame, obs-overlay
 Name: osu!mania 4K 星数（V5）
-Version: 0.5.0
+Version: 0.5.1
 Author: sky2002
 CompatibleWith: tosu
 Resolution: 460 x 124
 authorLinks: https://github.com/sky2002/osu-star-web
-Notes: 选歌时计算公共星、实验段位和预计 ACC。只在本机记局，在同目录的 setup.html 管理档案并开启 10 秒难度条。
+Notes: 选歌时计算公共星、实验段位和预计 ACC。只在本机记局，在同目录的 setup.html 对照当前水平与历史巅峰、校准手感或开启 10 秒难度条。

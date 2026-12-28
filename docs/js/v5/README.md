@@ -1,6 +1,6 @@
 # V5 本地运行与联调
 
-从网页仓库根目录运行 `node tools/serve.mjs 8790`，打开 [谱面评星](http://127.0.0.1:8790/) 和 [四轨手记](http://127.0.0.1:8790/tizhi/)。请用同一主机名、端口和浏览器配置，两页依靠同源 IndexedDB 共享档案。静态站使用 HTTPS 或 localhost，无需跨源隔离响应头。各目录的 `index.html` 提供 V5，`legacy.html` 保留旧版，`v5.html` 兼容旧书签。
+从网页仓库根目录运行 `node tools/serve.mjs 8790`，打开 [谱面评星](http://127.0.0.1:8790/)、[四轨手记](http://127.0.0.1:8790/tizhi/) 和 [PP 推荐](http://127.0.0.1:8790/pp/)。请用同一主机名、端口和浏览器配置，三页依靠同源 IndexedDB 共享档案。静态站使用 HTTPS 或 localhost，无需跨源隔离响应头。评星和手记的 `legacy.html` 保留旧版，`v5.html` 兼容旧书签。
 
 ## 引擎与曲线
 
@@ -17,7 +17,7 @@
 - 初始示例使用自带 s17 实测值，局部图仅示意独立切片。导入原谱后由预解析 WASM 计算整谱上下文中的局部窗口，可按 0.01× 调速。
 - 目录资源只在验证成功后保留。网络异常、超时或校验失败后，下次搜索或匹配重新请求失败项。搜索界面可按回车重试。
 - `estimateDan(rating,references,group)` 只读取 `z_dan_pub`。参照文件 `model/dan-references-v5.json` 提供 reform、reformSingles、ln 三组。先按段平均，再做 PAV 和 0.05 近档合并。超出范围会设置 `extrapolated`。
-- 两页由 `ui.js` 读取 `model/frozen_v5_plugin_params.json` 并核对文件摘要、权重和轴顺序。更换校准时应同步更新所绑定的摘要并重跑金标。纯数学模块在未传 params 时使用 r1 参数，V5 业务显式传入 `normalizeParams(raw)`。输入优先采用 s17 的 `star_hm`。手填只有公共星时按发布刻度反算，并使用中性斜率与零偏科特征。
+- 三页由 `ui.js` 读取 `model/frozen_v5_plugin_params.json` 并核对文件摘要、权重和轴顺序。更换校准时应同步更新所绑定的摘要并重跑金标。纯数学模块在未传 params 时使用 r1 参数，V5 业务显式传入 `normalizeParams(raw)`。输入优先采用 s17 的 `star_hm`。手填只有公共星时按发布刻度反算，并使用中性斜率与零偏科特征。
 - 本地成绩对象的 `at` 为 UTC 毫秒，`acc` 为百分数。导入层将准度除以 100 后调用 `fitProfile(plays,params,{history:true})`。低层 `createPlugin(params).solve(history)` 则使用按 UTC 秒递增的 `{ts,acc,prior_cnt,out11}`，其中 acc 为 0 至 1 的小数。
 
 ## W6 与隐私
@@ -28,7 +28,13 @@
 
 `predictAccuracy(profile,rating,{params,method})` 支持 P1_prior、P2_prior_gh。输出 acc、gap96 与单轴 acc 增量均为小数，显示时乘以 100。正星差表示此轴有利。按长条、常规多押叠、四连振指、技巧排列。零局返回 `acc:null`。单轴影响逐一置零重算，不能直接相加。
 
-`exportAnonymousProfile(profile)` 返回对象，`importAnonymousProfile(textOrObject)` 读回。文件 schema 为 `osu-star-v5-profile`，版本 1。顶层只有 schema、version、paramsVersion 与 player。player 只带 theta、u、beta、行优先的 36 项 cov6、n、nodes。与 tosu 共享时请匹配 paramsVersion。姓名、日期、原始成绩、谱面标识和历史轨迹留在本机。预览匿名诊断包和下载文件均不会自动发送。
+`exportAnonymousProfile(profile)` 返回对象，`importAnonymousProfile(textOrObject)` 读回。文件 schema 为 `osu-star-v5-profile`，版本 1。顶层包括 schema、version、paramsVersion 与 player，可附 `peakStarPub`、`peakMonth`（UTC 年月）。player 只带 theta、u、beta、行优先的 36 项 cov6、n、nodes。与 tosu 共享时请匹配 paramsVersion。姓名、具体日期、原始成绩、谱面标识和历史轨迹留在本机。预览匿名诊断包和下载文件均不会自动发送。
+
+## 个人推荐
+
+`pp/worker.js` 按需调用 `loadPpIndex`，核对 W8 与官方 SR 索引的源目录摘要，再按 bid、MD5、物件数和长条数核对曲目信息。默认 NM 数值来自 1,709,443 字节的 W8 总表和 697,438 字节的 PP 索引。歌名与谱师搜索复用 1,299,501 字节的 V5 元数据。DT 按需读 16 个分片中的 1.50× 完整输出。仅保留可靠的 Ranked 项，NM 18,660 项、DT 18,664 项。
+
+批量预测用校准后的 level、u 和 beta 计算 P1。stable 按 ScoreV1 显示，lazer 按 305 显示并计入长条尾判，两者都经 `v1ToPpAcc` 估算 320 准度后调用 `maniaPp`。偏科加分比较四轴同时归零前后的准度。每页 30 项单独调用 `predictAccuracy` 计算各轴影响。链接 `#b=<bid>&mod=DT` 会在评星页选中 1.50×，省略 mod 时使用原速。
 
 ## 回归
 

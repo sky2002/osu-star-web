@@ -93,6 +93,24 @@ export function publicLevel(level, params = DEFAULT_PARAMS) {
   return p.star_field === 'star_pub' ? level : Math.max(0, p.pub_scale_a * level + p.pub_scale_b)
 }
 
+// Only observed 14-day nodes count. A later calibration changes profile.level
+// but never this series. Resolve ties in favour of the most recent node.
+export function historicalPeak(history, params = DEFAULT_PARAMS) {
+  let peakLevelPub = -Infinity, peakIndex = -1
+  for (let i = 0; i < (history?.length ?? 0); i++) {
+    const {level, day} = history[i] ?? {}
+    if (!Number.isFinite(level) || !Number.isFinite(day) || Math.abs(day) > 1e8) continue
+    const star = publicLevel(level, params)
+    if (Number.isFinite(star) && star >= peakLevelPub) {
+      peakLevelPub = star
+      peakIndex = i
+    }
+  }
+  if (peakIndex < 0) return null
+  const peakDate = new Date(history[peakIndex].day * 86400000).toISOString().slice(0, 10)
+  return {peakLevelPub, peakDate, peakIndex}
+}
+
 function chart(rating, p) {
   if (Array.isArray(rating) || ArrayBuffer.isView(rating)) {
     const out = vector(rating, 11, 'out11')
@@ -297,7 +315,10 @@ export function fitProfile(plays, params = DEFAULT_PARAMS, {history: includeHist
     paramsVersion: p.version, count: plays.length, nodeCount: n,
     level: theta[n - 1] ?? p.prior_mean, u: personal.slice(0, 4), beta: personal[4], cov6
   }
-  if (includeHistory) profile.history = data.days.map((day, i) => ({day, level: theta[i]}))
+  if (includeHistory) {
+    profile.history = data.days.map((day, i) => ({day, level: theta[i]}))
+    Object.assign(profile, historicalPeak(profile.history, p))
+  }
   return profile
 }
 
@@ -321,6 +342,22 @@ function posteriorAcc(z, scale, v, cov, p, method) {
   const eta = scale * z
   if (method === 'P1_prior') return evaluateM1(eta, p)
   return integratedM1(eta, posteriorSigma(eta, scale, v, cov, p), p)
+}
+
+// P1_prior for a batch of already validated, complete catalog readings.
+// Skip the four leave-one-axis-out explanations until a row is on screen.
+export function createPriorScorer(profile, params = DEFAULT_PARAMS) {
+  const p = normalizeParams(params)
+  const {level, beta, paramsVersion} = profile
+  check(paramsVersion === p.version && Number.isFinite(level) &&
+    Number.isFinite(beta) && Math.abs(beta) <= 1, 'player')
+  const u = vector(profile.u, 4, 'u'), slope = Math.exp(beta)
+  const pub = p.star_field === 'star_pub'
+  return (rating, neutral = false) => {
+    let z = level - (pub ? rating.star_pub : rating.star_hm)
+    if (!neutral) for (let i = 0; i < 4; i++) z += rating.v[i] * u[i]
+    return evaluateM1(rating.s * slope * z, p)
+  }
 }
 
 /** Low-level W4 causal replay contract. Like the Python reference, this
@@ -398,11 +435,25 @@ function checkedPlayer({theta, u, beta, cov6, n, nodes} = {}) {
   return {theta, u: vector(u, 4, 'u'), beta, cov6: cov, n, nodes}
 }
 
+function checkPeak(star, month) {
+  check(Number.isFinite(star) && star >= 0, 'peakStarPub')
+  check(typeof month === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(month), 'peakMonth')
+}
+
 export function exportAnonymousProfile(profile) {
   const {level, u, beta, cov6, count, nodeCount, paramsVersion} = profile
   check(validVersion(paramsVersion), 'paramsVersion')
   const player = checkedPlayer({theta: level, u, beta, cov6, n: count, nodes: nodeCount})
-  return {schema: 'osu-star-v5-profile', version: 1, paramsVersion, player}
+  const file = {schema: 'osu-star-v5-profile', version: 1, paramsVersion, player}
+  // Local profiles saved before the peak summary already contain the nodes.
+  const peak = profile.peakLevelPub === undefined ? historicalPeak(profile.history) : profile
+  if (peak && nodeCount) {
+    const month = peak.peakMonth ?? peak.peakDate?.slice(0, 7)
+    checkPeak(peak.peakLevelPub, month)
+    file.peakStarPub = peak.peakLevelPub
+    file.peakMonth = month
+  }
+  return file
 }
 
 export function importAnonymousProfile(json) {
@@ -411,5 +462,11 @@ export function importAnonymousProfile(json) {
   const {paramsVersion} = data
   check(validVersion(paramsVersion), 'paramsVersion')
   const {theta, u, beta, cov6, n, nodes} = checkedPlayer(data.player)
-  return {paramsVersion, count: n, nodeCount: nodes, level: theta, u, beta, cov6}
+  const profile = {paramsVersion, count: n, nodeCount: nodes, level: theta, u, beta, cov6}
+  if (Object.hasOwn(data, 'peakStarPub') || Object.hasOwn(data, 'peakMonth')) {
+    checkPeak(data.peakStarPub, data.peakMonth)
+    profile.peakLevelPub = data.peakStarPub
+    profile.peakMonth = data.peakMonth
+  }
+  return profile
 }

@@ -27,14 +27,14 @@ async function openStore(t) {
   return store;
 }
 
-// The export must remain readable by version 1 consumers, with no calibration
-// samples, timestamps, local identifiers, score history or extra metadata.
+// Only the public peak and its UTC month can accompany the v1 player fields.
 async function checkExport(store, profile) {
   const text = await store.exportProfile();
   const {level: theta, u, beta, cov6, count: n, nodeCount: nodes} = profile;
   assert.deepEqual(JSON.parse(text), {
     schema: 'osu-star-v5-profile', version: 1, paramsVersion: params.version,
     player: {theta, u, beta, cov6, n, nodes},
+    peakStarPub: profile.peakLevelPub, peakMonth: profile.peakDate.slice(0,7),
   });
   assert.equal(importAnonymousProfile(text).level, theta);
 }

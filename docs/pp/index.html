@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-kQToJI6qsk+Kt8IOnj5OGwi2OUPyTwE+Zgic782Kj5g='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('v5-theme')||''}catch{}</script>
+  <title>PP 推荐 · 四轨星图 V5</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../css/v5.css">
+  <link rel="stylesheet" href="./pp.css">
+</head>
+<body>
+  <header id="header"></header>
+  <main class="wrap">
+    <section class="cover" aria-labelledby="title">
+      <div class="sky" aria-hidden="true"></div>
+      <div class="intro">
+        <div class="row tags"><span>osu!mania 4K</span><span class="difficulty">Ranked</span></div>
+        <h1 id="title">PP 推荐</h1>
+        <p id="profile-note">按预计准度和官方 SR 估算 PP</p>
+      </div>
+      <div class="public">
+        <span id="level-label">96% 水平</span>
+        <strong id="pp-level">—</strong>
+        <a id="profile-link" href="../tizhi/">四轨手记 ↗</a>
+      </div>
+    </section>
+    <p id="status" role="status" class="notice" hidden></p>
+    <section id="preview" class="panel" hidden aria-label="首次使用">
+      <div><b>还没有可用档案</b>
+        <p>① <a href="../tizhi/">前往四轨手记</a>，导入 scores.db 或 client.realm。</p>
+        <p>② 回到这里查看个人推荐。现在也可以先按目标星数试看。</p>
+      </div>
+      <label for="target">目标 96% 水平 <output id="target-value" for="target"></output>
+        <input id="target" type="range" min="0.5" max="11" value="4.5" step="0.05">
+      </label>
+    </section>
+    <section class="panel filters" aria-label="推荐条件">
+      <div class="filter-controls">
+        <div class="control">
+          <span>客户端</span>
+          <div class="segments" role="group" aria-label="客户端">
+            <button data-client="stable" aria-pressed="true">stable</button>
+            <button data-client="lazer" aria-pressed="false">lazer</button>
+          </div>
+        </div>
+        <div class="control">
+          <span>Mod</span>
+          <div class="segments" role="group" aria-label="Mod">
+            <button data-mod="nm" aria-pressed="true">NM</button>
+            <button data-mod="dt" aria-pressed="false" title="首次加载完整 DT 数据约 6.90 MB">DT</button>
+            <button data-mod="all" aria-pressed="false" title="NM 和 DT，首次加载 DT 数据约 6.90 MB">全部</button>
+          </div>
+        </div>
+        <label class="control threshold"><span>最低预计 ACC</span>
+          <select id="min-acc">
+            <option value="90">90%</option>
+            <option value="91">91%</option>
+            <option value="92">92%</option>
+            <option value="93">93%</option>
+            <option value="94">94%</option>
+            <option value="95" selected>95%</option>
+            <option value="96">96%</option>
+            <option value="97">97%</option>
+            <option value="98">98%</option>
+            <option value="99">99%</option>
+          </select>
+        </label>
+        <label class="search">
+          <i data-icon="search"></i>
+          <input id="query" type="search" aria-label="搜索歌名、谱师、难度或 ID" maxlength="120" autocomplete="off" placeholder="搜索歌名、谱师、难度或 ID">
+        </label>
+      </div>
+      <div class="options">
+        <label><input type="checkbox" id="exclude-played">排除已打过的谱</label>
+        <label><input type="checkbox" id="boost">只看偏科加分谱</label>
+        <button class="text" id="help"><i data-icon="help"></i>计算说明</button>
+      </div>
+    </section>
+    <section class="row heading list-head" aria-label="推荐结果">
+      <h2><i data-icon="layers"></i>推荐谱面<span id="total" class="badge"></span></h2>
+      <span class="muted" id="progress" role="status">正在读取原速目录…</span>
+    </section>
+    <div id="results" aria-busy="true"></div>
+    <div class="panel" id="empty" hidden><p></p><button id="retry" class="soft">重置筛选</button></div>
+    <div class="row pagination" hidden>
+      <button id="prev">上一页</button>
+      <span id="page"></span>
+      <button id="next">下一页</button>
+    </div>
+  </main>
+  <footer class="wrap"></footer>
+  <dialog id="info">
+    <div class="row heading"><h2>推荐怎么算？</h2><button class="close" data-close aria-label="关闭">×</button></div>
+    <p>V5 按当前 96% 水平、四轴偏科和个人斜率预测 ScoreV1 准度。试看时偏科为零，个人斜率取默认值。校准只影响当前水平。</p>
+    <p>stable 显示 ScoreV1 准度，lazer 显示估算的 305 准度。两者都按已有判定差模型估算 320 准度，再用官方 SR 和物件数计算 PP。lazer 额外计入长条尾判。最低准度按所选客户端筛选，低于 88% 的 ScoreV1 预测始终排除。</p>
+    <p>偏科主因表示单独去掉该轴时，预计准度会相差多少个百分点。「只看偏科加分谱」比较四轴共同作用和零偏科的准度。星差为官方 SR 减去 V5 公共星数，公共星数固定使用零偏科。</p>
+    <p>只收录可靠的 4K Ranked 谱面，排除 SV、故事板和支持范围外的读数。已打记录按谱面 MD5 和倍速匹配。官方 SR 版本 <span id="sr-version"></span>，目录截至 <span id="cutoff"></span>。实际 PP 可能随判定分布和版本变化。</p>
+  </dialog>
+  <template id="card">
+    <article class="pp-card">
+      <span class="rank"></span>
+      <div class="map">
+        <div class="row"><span class="mod"></span><h3></h3></div>
+        <div class="difficulty"></div>
+        <div class="credits"></div>
+      </div>
+      <div class="comparison">
+        <div>V5 <strong></strong></div>
+        <div>官方 SR <b></b> <span></span></div>
+      </div>
+      <div class="influence"><span>偏科主因</span><b></b></div>
+      <div class="expected">
+        <div><strong></strong> <span>pp</span></div>
+        <div><span>ACC</span> <b></b></div>
+      </div>
+      <div class="links">
+        <a class="button official" target="_blank" rel="noopener noreferrer">osu! 官网 ↗</a>
+        <a class="button curve">看曲线</a>
+      </div>
+    </article>
+  </template>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

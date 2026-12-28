@@ -1,4 +1,5 @@
 import { useDatabase } from './profiles.js';
+import { createUnrankedPanel } from './unranked-panel.js';
 
 // One revocable handle per signed-in player. Never persist a File, the
 // parsed rows or the list of other players found in the same database.
@@ -27,7 +28,16 @@ export function createDbPanel({ store, refresh }) {
   const pick = $('dbPick'), input = $('dbFile'), reload = $('dbReload'), drop = $('dbDrop');
   const choose = $('dbChoose'), account = $('dbAccount'), apply = $('dbApply');
   let owner = '', worker, previous, fitting, nativeTicket, ticket = 0;
+  let library, selected, applied, scanning = false;
   let picker = typeof globalThis.showOpenFilePicker === 'function';
+  const scan = createUnrankedPanel({
+    send: data => worker.postMessage(data), message,
+    busy(active) {
+      scanning = active;
+      pick.disabled = reload.disabled = account.disabled = active;
+      apply.disabled = active || !selected?.count;
+    },
+  });
 
   function message(text, error = false) {
     $('dbStatus').textContent = text;
@@ -38,6 +48,10 @@ export function createDbPanel({ store, refresh }) {
     ticket++;
     worker?.terminate();
     worker = fitting = null;
+    library = selected = applied = null;
+    scanning = false;
+    scan.reset();
+    pick.disabled = reload.disabled = !owner;
     drop.classList.remove('over');
     input.value = '';
     choose.hidden = true;
@@ -51,9 +65,28 @@ export function createDbPanel({ store, refresh }) {
   }
 
   function selectPlayer() {
-    apply.disabled = !account.value;
+    scan.reset();
+    selected = library.accounts.find(item => item.name === account.value);
+    scan.show(selected, library.kind, library.cacheFailed);
+    apply.disabled = !selected?.count;
     message(account.value ? '将「' + account.value + '」的成绩用于当前账号「' + owner + '」。'
       : '请选择自己的库内玩家名，再应用到「' + owner + '」。');
+  }
+
+  function save(fit) {
+    try { useDatabase(store, owner, fit.profile, fit.summary, { refit: applied === fit.name }); }
+    catch (error) { return fail(error.message); }
+    applied = fit.name;
+    fitting = null;
+    choose.hidden = true;
+    account.replaceChildren();
+    library.accounts = [selected];
+    scan.show(selected, library.kind, library.cacheFailed);
+    // Keep only an actionable import open for directory retries. Closing the
+    // panel, changing player or starting a song terminates the entire tree.
+    if ($('unranked').hidden) cancel();
+    message('已更新「' + owner + '」的个人预测，档案不含原始成绩。');
+    refresh();
   }
 
   function read(file, id, handle) {
@@ -75,6 +108,7 @@ export function createDbPanel({ store, refresh }) {
         if (data.type === 'error') return fail(data.message);
         if (data.type === 'accounts') {
           if (!data.accounts.length) return fail('未匹配到可用的 4K 成绩，请核对成绩库与模组。');
+          library = data;
           if (handle?.kind === 'file' && picker) {
             previous = handle;
             reload.hidden = false;
@@ -85,17 +119,26 @@ export function createDbPanel({ store, refresh }) {
           const selected = match ?? (data.accounts.length === 1 ? data.accounts[0] : null);
           const options = document.createDocumentFragment();
           if (!selected) options.append(new Option('选择库内玩家', ''));
-          for (const { name, count } of data.accounts) options.append(new Option(name + ' · ' + count + ' 局', name));
+          for (const { name, count, missing } of data.accounts) {
+            const extra = missing ? ' · 待补算 ' + missing + ' 局' : '';
+            options.append(new Option(name + ' · ' + count + ' 局' + extra, name));
+          }
           account.replaceChildren(options);
           account.value = selected?.name ?? '';
           account.disabled = choose.hidden = false;
           selectPlayer();
         } else if (data.type === 'fit' && fitting && data.name === fitting) {
-          try { useDatabase(store, owner, data.profile, data.summary); }
-          catch (error) { return fail(error.message); }
-          cancel();
-          message('已更新「' + owner + '」的个人预测，档案不含原始成绩。');
-          refresh();
+          save(data);
+        } else if (data.type === 'progress') {
+          scan.progress(data.stats);
+        } else if (data.type === 'done' && scanning && data.name === selected.name) {
+          Object.assign(selected, data.item);
+          scan.progress(data.stats, true);
+          if (data.fit) save(data.fit);
+          else message('未找到可采用的 4K 成绩，原档案已保留。请核对目录与谱面版本。', true);
+          if (data.fit && !data.stats.resolved && (selected.missing || selected.custom)) {
+            message('没有新增可用成绩，已按现有样本拟合。' + (data.stats.stopped ? '' : '请核对目录与谱面版本。'));
+          }
         }
       };
     } catch { fail('无法启动本地成绩解析，请检查浏览器权限。'); }
@@ -103,15 +146,16 @@ export function createDbPanel({ store, refresh }) {
 
   account.onchange = selectPlayer;
   apply.onclick = () => {
-    if (!worker || fitting || !account.value) return;
+    if (!worker || fitting || scanning || !selected?.count) return;
     fitting = account.value;
+    $('scanPick').disabled = $('scanOptions').disabled = true;
     apply.disabled = account.disabled = true;
     message('正在拟合个人水平与四轴偏科…');
     worker.postMessage({ type: 'fit', name: fitting });
   };
 
   async function chooseFile(reuse) {
-    if (!owner) return;
+    if (!owner || scanning) return;
     cancel();
     const id = ticket;
     if (picker) {
@@ -156,7 +200,7 @@ export function createDbPanel({ store, refresh }) {
   drop.ondragleave = () => drop.classList.remove('over');
   drop.ondrop = async event => {
     event.preventDefault();
-    if (!owner) return;
+    if (!owner || scanning) return;
     cancel();
     const id = ticket, files = event.dataTransfer.files;
     if (files.length !== 1) return fail('请一次拖入一个成绩库。');
@@ -188,11 +232,14 @@ export function createDbPanel({ store, refresh }) {
         reload.hidden = false;
       }).catch(() => {});
     }
-    pick.disabled = reload.disabled = !owner;
+    pick.disabled = reload.disabled = !owner || scanning;
     reload.hidden = !previous || !picker;
     if (!owner) message(!enabled ? '' : playing ? '打歌中，返回选歌后即可导入。' : '请先连接 tosu 并登录 osu!。');
     $('dbSummary').textContent = owner && summary ? (summary.kind === 'lazer' ? 'lazer' : 'stable') +
-      ' · 已采用 ' + summary.matched + ' 局 / 全库 ' + summary.total + ' 条 · 最近 ' +
+      ' · 已采用 ' + summary.matched + ' 局' +
+      (summary.unranked ? '（含本地 Unranked ' + summary.unranked + ' 局）' : '') +
+      (summary.refined ? ' · 自定义倍速实算 ' + summary.refined + ' 局' : '') +
+      ' / 全库 ' + summary.total + ' 条 · 最近 ' +
       new Date(summary.lastPlayUtcMs).toLocaleDateString('zh-CN') : '';
   }
   return { update, close };
