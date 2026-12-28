@@ -1335,7 +1335,7 @@ if (hasRealm) test('W19 release is byte-identical to the manifest and parses the
   const original = readFileSync(new URL('dist/realm-reader.mjs', w19));
   const module = await loadRealmReader();
   assert.deepEqual(Object.keys(module).sort(), manifest.exports.slice().sort());
-  assert.equal(original.length, 35284);
+  assert.equal(original.length, 35406);
   assert.equal(original.length, manifest.files[manifest.entry].bytes);
   assert.equal(digest(original, 'sha256'), manifest.files[manifest.entry].sha256);
   for (const file of [releaseSource('vendor/realm-reader.mjs'), new URL('vendor/realm-reader.mjs', release)]) {

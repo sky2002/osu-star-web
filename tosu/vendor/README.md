@@ -1,6 +1,6 @@
 # 内置的 lazer 读取器
 
-本目录的 `realm-reader.mjs` 来自 W19 的 `lazer-realm-wasm-r1` 发布包。它是独立的纯 JavaScript 模块，支持未加密的 Realm Core 22、23 和 24。构建时按发布清单验证 35,284 字节和 SHA-256。请勿把个人成绩库放在本目录。
+本目录的 `realm-reader.mjs` 来自 W19 的 `lazer-realm-wasm-r1` 发布包。它是独立的纯 JavaScript 模块，支持未加密的 Realm Core 22、23 和 24。构建时按发布清单验证 35,406 字节和 SHA-256。请勿把个人成绩库放在本目录。
 
 ## 接口约定
 

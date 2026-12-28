@@ -390,7 +390,9 @@ async function schema(db,t) {
   for (let i=0;i<names.length;i++) {
     const name=names[i], key=Number(BigInt(keys.get(i))&0xffffffffn);
     const idx=key&65535, type=(key>>>16)&63, attr=(key>>>22)&255;
-    requireValid(name && !seen.has(idx) && !t.columns.has(name) && (types.get(i)&65535)===type &&
+    const specType = types.get(i);
+    requireValid(name && !seen.has(idx) && !t.columns.has(name) &&
+      ((specType & 65535) === type || (db.format === 24 && specType === 13 && type === 12 && (attr & 240) === 32)) &&
       (attrs.get(i)&240)===(attr&240),'列定义');
     seen.add(idx);
     t.columns.set(name,{name,idx,type,attr,enumRef:enums?.get(i),target:(type===12 || type===13) ? targets?.get(idx) : null});

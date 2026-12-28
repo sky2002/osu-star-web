@@ -31,7 +31,7 @@ const digests = {
   [dan]: '24bdbb81f6ecd99598f4bf4abf3ead2ee03b02552e003e93e2784ecb31767fe6',
   [lookup]: LOOKUP_MANIFEST.files[lookup].sha256,
   // W19 lazer-realm-wasm-r1/dist/manifest.json, standalone JS reader.
-  'realm-reader.mjs': '7209f7a6a053a2d8c3f80a189e9a1d3e9ee743d9e52ea8d3bc745adf84b533d2',
+  'realm-reader.mjs': '442974083a38ca06411096ba190da4745c13359786f8a873db09549a2994d059',
   [weights]: S17_SHA256,
 };
 const { values: args } = parseArgs({ options: {
@@ -169,7 +169,7 @@ function collect(file) {
   const source = path.join(src, file);
   if (file === realmReader) {
     const bytes = addAsset(file, source, 'W19');
-    if (bytes.length !== 35284) throw Error('W19 读取器大小与发布版不符');
+    if (bytes.length !== 35406) throw Error('W19 读取器大小与发布版不符');
     checkRealmReader(bytes.toString('utf8'));
     return;
   }

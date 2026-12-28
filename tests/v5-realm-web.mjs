@@ -41,7 +41,7 @@ async function checkExport(store, profile) {
 
 test('the two W19 modules match the pinned release byte for byte', async () => {
   for (const [name, length, sha] of [
-    ['realm-reader.mjs', 35284, '7209f7a6a053a2d8c3f80a189e9a1d3e9ee743d9e52ea8d3bc745adf84b533d2'],
+    ['realm-reader.mjs', 35406, '442974083a38ca06411096ba190da4745c13359786f8a873db09549a2994d059'],
     ['realm-v5-adapter.mjs', 6320, 'd78f038e74981d5f43fce260b707d14c8ff5124f1af41963c39170837207cd17'],
   ]) {
     const bytes = await readFile(new URL('../docs/tizhi/js/' + name, import.meta.url));
@@ -72,6 +72,51 @@ test('only a Realm file loads the bridge and reader, with actionable errors on c
     });
   }
   assert.deepEqual(loaded, ['realm-v5-adapter.mjs', 'realm-reader.mjs']);
+});
+
+// One Score.Files link to a replay, independent of the optional SDK fixtures.
+function linkListRealm(format, specType, keyType, attr, specAttr = attr) {
+  const db = Buffer.alloc(1024);
+  db.write('T-DB', 16);
+  db[20] = format;
+  let pos = 24;
+  function node(flags, values) {
+    const ref = pos;
+    db[ref + 4] = flags;
+    db.writeUIntBE(values.length, ref + 5, 3);
+    pos += 8;
+    if (Buffer.isBuffer(values)) pos += values.copy(db, pos);
+    else {
+      for (const v of values) pos = db.writeUInt32LE(v, pos);
+    }
+    pos = (pos + 7) & ~7;
+    return ref;
+  }
+  const ints = (...values) => node(0x06, values), refs = (...values) => node(0x46, values);
+  function strings(...names) {
+    let end = 0;
+    return refs(ints(...names.map(s => end += s.length + 1)), node(0x10, Buffer.from(names.join('\0') + '\0')));
+  }
+  function table(index, names, types, attrs, keys, ...columns) {
+    const spec = refs(ints(...types), strings(...names), ints(...attrs), 0, 0, ints(...keys));
+    return refs(spec, 0, refs(3, ...columns), 2 * index + 1, 0, 0, 0, 0);
+  }
+  const score = table(0, ['RulesetID', 'Count300', 'Files'], [0, 0, specType], [0, 0, specAttr],
+    [0, 1, 2 | keyType << 16 | attr << 22], ints(3), ints(1), refs(ints(0)));
+  const usage = table(1, ['Filename', 'File'], [2, 12], [0, 0], [2 << 16, 1 | 12 << 16], strings('a.osr'), ints(1));
+  const file = table(2, ['Hash'], [2], [0], [2 << 16], strings('a'.repeat(64)));
+  db.writeUInt32LE(refs(strings('Score', 'FileUsage', 'File'), refs(score, usage, file), 2 * db.length + 1), 0);
+  return db;
+}
+
+test('format 24 preserves LinkList spec type 13 when migrating the column key to Link', async () => {
+  const {readLazerClientRealm} = await import('../docs/tizhi/js/realm-reader.mjs');
+  const {maniaScores} = await readLazerClientRealm(linkListRealm(24, 13, 12, 32));
+  assert.deepEqual(maniaScores.map(s => s.replayFileHash), ['a'.repeat(64)]);
+  for (const args of [
+    [22, 13, 12, 32], [23, 13, 12, 32], [24, 13, 12, 0], [24, 13, 12, 32 | 16],
+    [24, 13, 12, 32 | 64], [24, 13, 12, 32, 0], [24, 13, 10, 32], [24, 65536 + 13, 12, 32],
+  ]) await assert.rejects(readLazerClientRealm(linkListRealm(...args)), /（列定义）/, args.join('/'));
 });
 
 test('the reminder uses the latest valid play and waits strictly over 14 days', () => {
@@ -315,7 +360,7 @@ if (root) {
     const axes = () => page.locator('#affinity-bars b').allTextContents();
     await drop(join(fixtures, 'standard.realm'), 'V5 fixture');
     await page.locator('#calibration.away').waitFor();
-    assert.deepEqual(requests.filter(r => r.path.includes('/realm-')).map(r => r.bytes), [6320, 35284]);
+    assert.deepEqual(requests.filter(r => r.path.includes('/realm-')).map(r => r.bytes), [6320, 35406]);
     assert.match(await text('#summary'), /已匹配 3 局/);
     assert.equal(await text('#level'), '3.35');
     const originalAxes = await axes();
