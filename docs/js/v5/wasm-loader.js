@@ -34,7 +34,7 @@ async function digest(bytes) {
 // Cache reads are verified too, and quota/private-mode errors do not block use.
 export async function fetchCachedBytes(url, {
   version = 'v5-release-r1', sha256, bytes: size, fetch: fetchFile = globalThis.fetch,
-  cacheStorage, signal,
+  cacheStorage, signal, onUncached,
 } = {}) {
   const source = new URL(url, globalThis.location?.href ?? import.meta.url);
   const expected = sha256?.toLowerCase();
@@ -63,7 +63,7 @@ export async function fetchCachedBytes(url, {
   if (!response.ok) throw new Error(`${file} 下载失败 (HTTP ${response.status})`);
   const data = new Uint8Array(await response.arrayBuffer());
   if (!data.length || (size && size !== data.length)) throw new Error(`${file} 文件大小不符`);
-  if (!cache && !expected) return data;
+  if (!cache && !expected && !onUncached) return data;
   const hash = await digest(data);
   if (expected && hash !== expected) throw new Error(`${file} SHA-256 校验失败`);
   if (cache) {
@@ -71,8 +71,10 @@ export async function fetchCachedBytes(url, {
       key.searchParams.set('__v5_sha256', hash);
       await cache.put(key.href, new Response(data));
       if (!expected) await cache.put(pointer, new Response(hash));
+      return data;
     } catch { /* Quota exceeded. The verified in-memory copy is usable. */ }
   }
+  onUncached?.(source.href, data);
   return data;
 }
 
@@ -257,13 +259,22 @@ async function loadBackend(options) {
   if (abi?.prepareChart || abi?.infer) return abi;
   const base = new URL(wasmBaseUrl, globalThis.location?.href ?? import.meta.url);
   if (!base.pathname.endsWith('/')) base.pathname += '/';
-  // Helpers must not race the resident worker to download assets. A miss or
-  // corrupt entry becomes V5_ASSET, so the client can fall back to the resident.
-  const fetchFile = options.cacheOnly ? async () => { throw new Error('V5 模型缓存不可用'); } : options.fetch;
-  const load = (file, entry) => fetchCachedBytes(new URL(file, base), {
-    version: manifest.version, sha256: entry?.sha256, bytes: entry?.bytes,
-    fetch: fetchFile, cacheStorage: options.cacheStorage,
-  });
+  // Never refetch assets from a helper. If a private session or quota blocked
+  // Cache Storage, consume the resident's copy through the same digest checks.
+  function load(file, entry, share = true) {
+    const url = new URL(file, base);
+    const copy = options.cacheOnly && options.helperAssets?.get(url.href);
+    if (copy) options.helperAssets.delete(url.href);
+    return fetchCachedBytes(url, {
+      version: manifest.version, sha256: entry?.sha256, bytes: entry?.bytes,
+      cacheStorage: copy ? null : options.cacheStorage,
+      onUncached: share ? options.onUncached : undefined,
+      fetch: options.cacheOnly ? async () => {
+        if (!copy) throw new Error('V5 模型缓存不可用');
+        return new Response(copy);
+      } : options.fetch,
+    });
+  }
   let module = abi;
   if (!module) {
     const variant = (options.simd ?? supportsSIMD()) ? 'simd' : 'scalar';
@@ -294,7 +305,7 @@ async function loadBackend(options) {
     const explicit = options[model + 'Url'];
     const entry = manifest.models?.[model + '_g1_4ax'] ?? manifest.models?.[model] ??
       manifest[model] ?? (explicit ? undefined : RELEASE[model]);
-    return load(explicit ?? entry?.file ?? RELEASE[model].file, entry);
+    return load(explicit ?? entry?.file ?? RELEASE[model].file, entry, model === 's17');
   });
   await backend.ready();
   return backend;

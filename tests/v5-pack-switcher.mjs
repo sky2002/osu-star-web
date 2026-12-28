@@ -87,6 +87,7 @@ test('stable numeric star and ACC ordering keeps missing readings last and origi
 // Real client, resident scheduler and helper pool. Hold the helper replies to
 // test priority deterministically even on a fast machine with a warm cache.
 function worker(t) {
+  t.mock.getter(globalThis, 'navigator', () => ({ hardwareConcurrency: 8, deviceMemory: 8 }));
   const requests = [], held = [], started = Promise.withResolvers();
   let hold = true;
   const port = {

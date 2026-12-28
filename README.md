@@ -10,7 +10,7 @@
 
 ## 双读数体系：V5 公共星数 vs 伴生段位模型（致玩家与 CAB 评测）
 
-星数 V5 使用 120k SSM + `G1_4ax`，默认以 s17 在本机运行单线程 FP32 WASM。一次推理给出两项独立读数。
+星数 V5 使用 120k SSM + `G1_4ax`，网页默认在本机用 FP32 WASM 运行 s17，一次推理给出两项独立读数。单张谱面在单个倍率下仍用单线程计算。批量评星和倍率曲线共用最多 8 个辅助 Worker，网页会根据设备的处理器核数和内存自动减少并发数。
 
 | 读数 | 原始输出 | 衡量什么 |
 | --- | --- | --- |
@@ -20,6 +20,41 @@
 **CAB / 社区外部评测**　单次调用 `_ssm_infer` 或 `_ssm_infer_detail` 即可同时取得 `out11[0] = star_pub` 和 `out11[4] = z_dan_pub`，请按「公共星」和「段位模型」分别评分。网页端可在「进阶对比与诊断」点击「复制读数信息」核对 s17 原始值。
 
 「进阶对比与诊断」可按需加载 s29 双底模校验，或单独对比 v4、v3、P1h、CNN36。旧页面仍可使用 [旧版评星](https://sky2002.github.io/osu-star-web/legacy.html) 和 [旧版手记](https://sky2002.github.io/osu-star-web/tizhi/legacy.html)。
+
+### 用 V5 s17 原生版跑 CAB
+
+从 [V5 s17 原生版发布页](https://github.com/sky2002/osu-star-web/releases/tag/v5-s17-native-1.0.0) 下载对应的 x86-64 FP32 压缩包，解压到独立目录。请把程序、权重 `weights_s17_g1_4ax_pub_fp32.bin` 和说明 `CAB.md` 放在一起。
+
+处理器需支持 AVX2、FMA 和 F16C。Linux 还需 glibc 2.35 或更新版本。安装好 CAB-VA 后，在 CAB-VA 根目录运行对应命令。把示例目录改成实际解压目录的绝对路径，避开空格和 shell 特殊字符，保留 `{input}` 供 CAB 填入谱面路径。
+
+**Windows · PowerShell**　`osu-star-v5-s17-windows-x64.zip`
+
+```powershell
+$dir = 'C:/osu-v5'
+foreach ($mode in 'public', 'dan') {
+    $cmd = "$dir/osu-star-v5.exe --weights $dir/weights_s17_g1_4ax_pub_fp32.bin --threads 8 --output-mode $mode"
+    python -m cab.cli run --cmd "$cmd --osu {input}" --server-cmd "$cmd --server" --algo-name "v5-s17-$mode" --scale non-nd --workers 1 --mode standard --tier multi --no-plots --output-dir "results-v5-s17-$mode"
+}
+```
+
+**Linux · Bash**　`osu-star-v5-s17-linux-x64.zip`
+
+```bash
+dir="$HOME/osu-v5"
+chmod +x "$dir/osu-star-v5"
+for mode in public dan; do
+    cmd="$dir/osu-star-v5 --weights $dir/weights_s17_g1_4ax_pub_fp32.bin --threads 8 --output-mode $mode"
+    python3 -m cab.cli run --cmd "$cmd --osu {input}" --server-cmd "$cmd --server" --algo-name "v5-s17-$mode" --scale non-nd --workers 1 --mode standard --tier multi --no-plots --output-dir "results-v5-s17-$mode"
+done
+```
+
+两轮报告分目录保存。`public` 评公共星数 `star_pub`，`dan` 评实验段位读数 `z_dan_pub`。两者都用 `non-nd`，由 CAB 校准。原生版测速用单个常驻进程、8 个推理线程，网页速度请另测。比较完整六维分数时，需在同一台机器上配置 CAB 的 MinaCalc 0.72.3 测速基准，并注明处理器型号和线程数。
+
+只查一张谱时，在解压目录运行下列命令，把 `.osu` 路径换成实际绝对路径。Linux 下把开头的 `./osu-star-v5.exe` 改成 `./osu-star-v5`。
+
+```sh
+./osu-star-v5.exe --weights weights_s17_g1_4ax_pub_fp32.bin --threads 8 --output-mode public --osu "C:/maps/chart.osu"
+```
 
 ## 四轨手记
 

@@ -199,6 +199,31 @@ test('cache-only workers verify warm assets and never download on misses or corr
   }
 });
 
+test('uncacheable assets bootstrap independent helpers without redownloading or sharing s29', async () => {
+  const { options, urls } = nativeFixture();
+  const assets = new Map();
+  const resident = await createV5Runtime({
+    ...options, onUncached: (url, bytes) => assets.set(url, bytes),
+    cacheStorage: { open: async () => ({ match() {}, put() { throw Error('quota'); } }) },
+  });
+  try {
+    await resident.infer(chartBytes, 1, { dual: true });
+    assert.deepEqual([...assets.keys()], [base + 'ssm_v5_fp32_simd.wasm', base + 'model-17.bin']);
+    for (let i = 0; i < 2; i++) {
+      const helperAssets = structuredClone(assets);
+      const worker = await createV5Runtime({ ...options, cacheOnly: true, cacheStorage: null, helperAssets });
+      try {
+        assert.equal(helperAssets.size, 0);
+        assert.equal((await worker.infer(chartBytes)).star_pub, models.s17[0]);
+      } finally { worker.dispose(); }
+    }
+    assets.get(base + 'model-17.bin')[0]++;
+    await assert.rejects(createV5Runtime({ ...options, cacheOnly: true, helperAssets: assets }),
+      { code: 'V5_ASSET', message: /SHA-256/ });
+    assert.equal(urls.length, 3);
+  } finally { resident.dispose(); }
+});
+
 test('scalar ABI parses once and exposes optional detail without leaking buffers', async () => {
   const { options, module, live, urls } = nativeFixture();
   let preparations = 0, releases = 0;

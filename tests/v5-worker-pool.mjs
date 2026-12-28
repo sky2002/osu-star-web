@@ -10,7 +10,7 @@ const chart = name => new TextEncoder().encode([
   '[Difficulty]', 'CircleSize:4', 'OverallDifficulty:8', '[HitObjects]',
   '64,192,1000,1,0,0:0:0:0:', '192,192,1500,1,0,0:0:0:0:',
 ].join('\r\n'));
-const rates = [1, .75, 1.25, .5, 1.5, 1.75, 2];
+const rates = [1, .75, 1.25, .5, 1.5, 1.75, 2, 2.25, 2.5];
 const rating = (md5, rate) => ({ md5, star_pub: rate + 4, mode: 'single' });
 
 async function until(condition) {
@@ -73,7 +73,7 @@ function harness(t, { cores = 16, memory, idle = 150, hold = false, fail = false
   return { client, workers, jobs, resident, starts };
 }
 
-test('catalog hits, single speeds and packs below four never create helpers', async t => {
+test('catalog hits, single speeds and packs with only one real miss never create helpers', async t => {
   const { client, workers, starts, resident } = harness(t, { catalog: {
     curve: async () => rates.map(rate => ({ rate, star_pub: 6 })),
     lookupMany: async rows => rows.map(({rate}) => rate === 1 ? { star_pub: 7 } : null),
@@ -84,12 +84,42 @@ test('catalog hits, single speeds and packs below four never create helpers', as
   assert.ok((await client.batch(ids)).every(p => p.rating.star_pub === 7));
   assert.equal(starts.length, 0);
   await client.curve('A', [1.02]);
-  await client.batch(ids.slice(0, 3), 1.03);
-  assert.equal(resident.length, 4);
+  await client.batch([ids[0]], 1.03);
+  await client.batch([ids[0], ids[1], ids[1]], 1.03);
+  assert.equal(resident.length, 3);
   assert.equal(workers.length, 0);
 });
 
-for (const [cores, memory, expected] of [[16, 8, 4], [16, 4, 2], [4, undefined, 3], [0, 2, 1]]) {
+for (const [cores, memory] of [[16, 2], [2, 8], [1, 4], [0, undefined]]) {
+  test(`use only the resident on constrained devices (${cores} cores, ${memory} GiB)`, async t => {
+    const { client, workers, resident } = harness(t, { cores, memory });
+    const ids = ['A', 'B', 'C'];
+    await Promise.all(ids.map(id => client.registerChart(id, chart(id))));
+    assert.deepEqual((await client.curve('A', rates)).map(p => p.rate), rates);
+    assert.deepEqual((await client.batch(ids)).map(p => p.chartId), ids);
+    assert.equal(workers.length, 0);
+    assert.equal(resident.length, rates.length + 2);
+  });
+}
+
+test('two misses start two helpers, then larger packs grow the same pool up to eight', async t => {
+  const { client, workers, jobs, resident } = harness(t, { memory: 8, hold: true });
+  const ids = Array.from({ length: 13 }, (_, i) => String(i));
+  await Promise.all(ids.map(id => client.registerChart(id, chart(id))));
+  for (const [start, count] of [[0, 2], [2, 3], [5, 8]]) {
+    const slice = ids.slice(start, start + count);
+    const sent = [];
+    const result = client.batch(slice, 1, { onPoint: p => sent.push(p.chartId) });
+    await until(() => jobs.length >= start + count);
+    assert.equal(workers.length, count);
+    for (const job of jobs.slice(start).reverse()) job.finish();
+    assert.deepEqual((await result).map(p => p.rating.md5), slice.map(id => md5Hex(chart(id))));
+    assert.deepEqual(sent, slice);
+  }
+  assert.equal(resident.length, 0);
+});
+
+for (const [cores, memory, expected] of [[16, 8, 8], [8, 8, 7], [16, 4, 2], [4, undefined, 3], [16, undefined, 4]]) {
   test(`curve respects CPU and memory limits (${cores} cores, ${memory} GiB)`, async t => {
     const { client, workers, jobs, resident } = harness(t, { cores, memory, hold: true });
     const bytes = chart('A');
@@ -197,6 +227,24 @@ test('a curve and a pack share one cap and cancelling either leaves the other sc
   }
   const results = await pack;
   assert.deepEqual(results.map(p => p.rating.md5), ids.map(id => md5Hex(chart(id))));
+});
+
+test('a batch and curve share the same original-speed calculation across cancellation', async t => {
+  const { client, jobs, workers } = harness(t, { memory: 8, hold: true });
+  const ids = ['A', 'B', 'C'];
+  await Promise.all(ids.map(id => client.registerChart(id, chart(id))));
+  const curve = client.curve('A', [1, 1.5]);
+  await until(() => jobs.length === 2);
+  const batch = client.batch(ids);
+  await until(() => jobs.some(j => j.md5 === md5Hex(chart('C'))));
+  assert.equal(jobs.length, 4);
+  client.cancel('curve');
+  await assert.rejects(curve, { name: 'AbortError' });
+  await until(() => workers.some(w => w.stopped));
+  const live = jobs.filter(j => !j.worker.stopped);
+  assert.deepEqual(live.map(j => j.rate), [1, 1, 1]);
+  for (const j of live) j.finish();
+  assert.deepEqual((await batch).map(p => p.rating.md5), ids.map(id => md5Hex(chart(id))));
 });
 
 test('duplicate points share a pass, late totals preserve foreground details and replacing bytes aborts work', async t => {

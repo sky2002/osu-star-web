@@ -1140,7 +1140,9 @@ def g11_benchmark(server, context, repeats=5):
             result[key] = [round(ms, 2) for ms in result[key]]
             result[key + "_median"] = statistics.median(result[key])
         result["helpers"] = sum(url.endswith("/worker-total.js") for url in created)
-        expected = min(4, max(1, (result["cores"] or 2) - 1), 2 if (result["ram"] or 8) <= 4 else 4)
+        cores, ram = result["cores"] or 0, result.get("ram") or 6
+        cap = 2 if ram <= 4 else 8 if ram >= 8 else 4
+        expected = min(len(result["stars"]), cores - 1, cap) if cores >= 3 and ram > 2 else 0
         assert result["helpers"] == expected, (created, result)
         assert abs(result["stars"][0] - pack[0]["s17_star_pub"]) < 1e-5
         for star, ref in zip(result["batch"], pack, strict=True):

@@ -108,6 +108,7 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
 }) {
   const charts = new Map(), scopes = new Map(), schedule = inferenceQueue();
   const pool = preparedPool(preparedBudgetBytes);
+  const helperAssets = new Map();
   let runtimeOptions, catalogOptions, runtime, directory, helpers, retryAt = 0, assetFailure;
   let attempt = 0;
   const catalog = () => directory ??= Promise.resolve().then(() => catalogFactory(catalogOptions, attempt)).catch(error => {
@@ -146,7 +147,10 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
   async function engine() {
     if (performance.now() < retryAt) throw assetFailure;
     // Share the in-flight download with foreground infer and every producer.
-    return runtime ??= Promise.resolve().then(() => runtimeFactory(runtimeOptions)).catch(error => {
+    return runtime ??= Promise.resolve().then(() => runtimeFactory({
+      ...runtimeOptions,
+      onUncached: helperFactory ? (url, bytes) => helperAssets.set(url, bytes) : undefined,
+    })).catch(error => {
       runtime = null;
       // Do not refetch an unavailable module for every difficulty or rate.
       retryAt = performance.now() + 5000;
@@ -189,9 +193,11 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
     const backend = await engine();
     job.check();
     const compute = await (helpers ??= import('./worker-pool.js').then(({ createTotalPool }) =>
-      createTotalPool({ limit, runtimeOptions, helperFactory, helperIdleMs })
+      createTotalPool({ limit, runtimeOptions: { ...runtimeOptions, helperAssets }, helperFactory, helperIdleMs })
     ).catch(() => null));
     job.check();
+    const current = record.cache.get(String(rate));
+    if (current) return current.rating;
     const rating = await compute?.(record, rate, job.signal);
     job.check();
     if (!rating) return infer(record, rate, {}, job, BACKGROUND);
@@ -201,6 +207,34 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
       record.cache.set(String(rate), { rating, detail: backend.supportsDetail === false });
     }
     return rating;
+  }
+
+  // The selected curve and a pack can request this chart's 1× total at
+  // the same time. Only the last reader leaving may terminate the helper.
+  async function sharedTotal(record, rate, job, limit) {
+    job.check();
+    const pending = record.totals ??= new Map();
+    let entry = pending.get(rate);
+    if (!entry) {
+      const controller = new AbortController(), { signal } = controller;
+      const task = { signal, check: () => signal.throwIfAborted() };
+      entry = { controller, readers: 0, result: parallelTotal(record, rate, task, limit) };
+      pending.set(rate, entry);
+    }
+    entry.readers++;
+    function release() {
+      if (--entry.readers) return;
+      pending.delete(rate);
+      if (job.signal.aborted) entry.controller.abort();
+    }
+    job.signal.addEventListener('abort', release, { once: true });
+    try { return await entry.result; }
+    finally {
+      if (!job.signal.aborted) {
+        job.signal.removeEventListener('abort', release);
+        release();
+      }
+    }
   }
 
   async function series(m, job) {
@@ -226,7 +260,8 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
       items.forEach((item, i) => { item.hit = rows[i]; });
     }
     job.check();
-    const limit = helperFactory ? Math.min(4, m.parallelism || 0) : 0;
+    const limit = helperFactory && Number.isInteger(m.parallelism) && m.parallelism >= 2
+      ? Math.min(8, m.parallelism) : 0;
     const misses = new Set(), records = new Set();
     for (const { record, rate, hit } of items) {
       if (!record) continue;
@@ -234,12 +269,11 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
       // entire snapshot before launching any of its producer lanes.
       if (charts.get(record.chart.chartId) !== record) throw cancelled();
       records.add(record);
-      if (limit && misses.size < Math.max(2, limit) && !hit && !record.cache.has(String(rate))) {
+      if (misses.size < limit && !hit && !record.cache.has(String(rate))) {
         misses.add(isCurve ? rate : record);
       }
     }
-    const width = misses.size >= 2 ? Math.min(limit, misses.size) : 0;
-    const pending = new Map();
+    const width = misses.size >= 2 ? misses.size : 0;
     const result = m.stream ? undefined : [];
     let failure, next = 0, sent = 0;
 
@@ -251,13 +285,8 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
         else if (hit) point.rating = { mode: 'single', ...hit, source: 'catalog' };
         else if (!record) throw needChart();
         else if (failure) throw failure;
-        else if (!width) point.rating = await infer(record, rate, {}, job, BACKGROUND);
-        else {
-          const key = isCurve ? rate : record;
-          if (!pending.has(key)) pending.set(key, parallelTotal(record, rate, job, limit));
-          try { point.rating = await pending.get(key); }
-          finally { pending.delete(key); }
-        }
+        else if (width || record.totals?.has(rate)) point.rating = await sharedTotal(record, rate, job, limit);
+        else point.rating = await infer(record, rate, {}, job, BACKGROUND);
         // Avoid streaming large detail arrays back from cached single-chart requests.
         if (point.rating.segments) {
           const { segments, ...total } = point.rating;

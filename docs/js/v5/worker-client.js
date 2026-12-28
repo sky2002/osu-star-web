@@ -5,7 +5,11 @@ const cancelled = () => new DOMException('计算已取消', 'AbortError');
 // here: it can decide how many actual misses need a private s17 worker.
 function seriesLimit() {
   const { hardwareConcurrency, deviceMemory } = globalThis.navigator ?? {};
-  return Math.min(4, Math.max(1, (hardwareConcurrency || 2) - 1), deviceMemory <= 4 ? 2 : 4);
+  // Each helper starts with a private 32 MiB WASM heap. Leave a core for
+  // interaction and skip a second heap entirely if it can't buy parallelism.
+  if (!(hardwareConcurrency >= 3) || deviceMemory <= 2) return 0;
+  const cap = deviceMemory <= 4 ? 2 : deviceMemory >= 8 ? 8 : 4;
+  return Math.min(hardwareConcurrency - 1, cap);
 }
 
 export class V5WorkerClient {
@@ -78,7 +82,7 @@ export class V5WorkerClient {
   }
 
   batch(chartIds, rate = 1, { onPoint, scope = 'batch' } = {}) {
-    const parallelism = chartIds?.length >= 4 ? seriesLimit() : 0;
+    const parallelism = chartIds?.length >= 2 ? seriesLimit() : 0;
     return this.#request('batch', { chartIds, rate, parallelism, stream: !!onPoint }, scope, onPoint);
   }
 

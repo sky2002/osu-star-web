@@ -35,7 +35,7 @@ export function createTotalPool({ limit, runtimeOptions, helperFactory, helperId
         const fail = event => {
           event?.preventDefault?.();
           if (slot.task !== task) return;
-          // Cache Storage denied, CSP, startup failure or lost worker. The
+          // Asset failure, CSP, startup failure or lost worker. The
           // resident runtime already has the verified assets. Retry there.
           retryAt = performance.now() + 30000;
           task.finish(null, true);
@@ -55,10 +55,11 @@ export function createTotalPool({ limit, runtimeOptions, helperFactory, helperId
         };
         const { md5 } = task.record.chart;
         const message = { md5, rate: task.rate };
-        if (!slot.md5) message.runtimeOptions = { ...runtimeOptions, cacheOnly: true };
+        if (!slot.started) message.runtimeOptions = { ...runtimeOptions, cacheOnly: true };
         if (slot.md5 !== md5) message.bytes = task.record.bytes;
         slot.md5 = md5;
         worker.postMessage(message); // Never detach the resident registration.
+        slot.started = true;
       } catch {
         retryAt = performance.now() + 30000;
         task.finish(null, true);
