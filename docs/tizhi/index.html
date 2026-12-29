@@ -65,10 +65,11 @@
         </label>
       </div>
       <div class="row heading">
-        <p class="small">选 stable 的 <strong>Songs/</strong> 或 lazer 的 <strong>files/</strong> 文件夹。只在本地只读扫描，不上传。<br>
+        <p class="small">选 stable 的 <strong>Songs/</strong> 或 lazer 的 <strong>files/</strong> 文件夹。<br>
+          <span id="unranked-privacy">Chrome 若弹出「上传 X 个文件到此网站」，这只是浏览器的固定提示；本站只在你电脑本地读取计算，<strong>绝不上传</strong>。</span><br>
           <span class="muted" id="unranked-hint"></span>
         </p>
-        <button id="unranked-choose" class="primary" aria-describedby="unranked-hint" disabled><i data-icon="folder"></i>选文件夹开始算</button>
+        <button id="unranked-choose" class="primary" aria-describedby="unranked-privacy unranked-hint" disabled><i data-icon="folder"></i>选文件夹开始算</button>
         <input type="file" id="unranked-files" webkitdirectory multiple hidden>
       </div>
       <p class="warn small" id="unranked-error" role="alert" hidden></p>
@@ -85,6 +86,13 @@
         <button id="tosu" class="primary" data-export disabled><i data-icon="download"></i>导出给 tosu 插件<span>匿名 profile.json</span></button>
       </div>
     </section>
+    <aside id="unranked-banner" class="panel row heading" aria-labelledby="unranked-title" hidden>
+      <div>
+        <strong id="unranked-title">还有 <span id="unranked-count"></span> 局 Unranked 或改速成绩未计入档案</strong>
+        <p class="small">很多高星谱不在官方目录里，补算后水平和偏科会更准。只算你打过的缺星谱，一般只需几十秒。</p>
+      </div>
+      <button id="unranked-start" class="primary" aria-controls="unranked"><i data-icon="folder"></i>立即补算未收录谱</button>
+    </aside>
     <section class="panel starter" id="starter">
       <div class="lanes" aria-hidden="true"><b></b><b></b><b></b><b></b><i data-icon="user"></i></div>
       <h2 id="starter-title">从一局成绩开始</h2>
@@ -102,9 +110,9 @@
       </article>
       <article class="panel affinities">
         <div class="row heading"><h2><i data-icon="axes"></i>个人四轴偏科<button id="affinity-help" class="help-btn" aria-expanded="false" aria-controls="affinity-info" aria-label="四轴偏科怎么算？"><i data-icon="help"></i></button></h2></div>
-        <div id="affinity-bars"></div>
+        <div id="affinity-bars" role="group" aria-label="各类键型的典型星差" aria-describedby="affinity-note"></div>
         <p id="affinity-note" class="muted small"></p>
-        <p id="affinity-info" class="help-info muted" hidden>这里展示的是你的四轴偏科系数（u），中线为 0。预测单谱 ACC 时，每项系数会和谱面对应的四轴特征（v[0..3]）相乘，算出考虑了你偏科之后的个人星差；只用来预测你本人的 ACC，谱面星数不变。</p>
+        <p id="affinity-info" class="help-info muted" hidden>中线 0 代表和同水平普通人差不多。数值表示遇到主打这类键型的常见谱时，你的偏科大概相当于加减了多少星（已把四类键型拉齐到同一把星数尺子，方便直接比长短；悬停可看原始系数）。绿条擅长，红条偏弱；单谱预测会按每张谱的实际键型调整你的预计 ACC，不改谱面星数。<br><span id="affinity-jack"></span></p>
       </article>
       <article class="panel trend-panel">
         <div class="row heading"><h2><i data-icon="pulse"></i>水平变化<button id="trend-help" class="help-btn" aria-expanded="false" aria-controls="trend-info" aria-label="水平曲线怎么画的？"><i data-icon="help"></i></button></h2><span class="badge">每两周一点</span></div>

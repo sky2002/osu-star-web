@@ -69,6 +69,30 @@ function indexedBackend(db) {
         tx.objectStore('plays').index('byModel').getAll(version));
       return req.result.map(row => row.play);
     },
+    // Without Web Locks, serialize competing tabs with an IndexedDB write
+    // transaction. The fit must finish inside the live request callback.
+    async refit(version, needsFit, fit) {
+      let written = false, reload = false;
+      await execute(['profiles', 'plays'], 'readwrite', (tx, fail) => {
+        const profiles = tx.objectStore('profiles');
+        const saved = profiles.get(version);
+        saved.onsuccess = () => {
+          try {
+            if (!needsFit(saved.result)) { reload = true; return; }
+            const rows = tx.objectStore('plays').index('byModel').getAll(version);
+            rows.onsuccess = () => {
+              try {
+                const profile = fit(saved.result, rows.result.map(row => row.play), {sync:true});
+                if (!profile) return;
+                profiles.put(profile, version);
+                written = reload = true;
+              } catch (error) { fail(error); }
+            };
+          } catch (error) { fail(error); }
+        };
+      });
+      return {written, reload};
+    },
     write(changes, player) {
       const tables = new Set(changes.map(change => change[0]));
       if (player) tables.add('players');
@@ -130,7 +154,7 @@ function memoryBackend(name) {
 function changeBus(name, persistent) {
   const key = JSON.stringify([name, persistent]);
   if (buses.has(key)) return buses.get(key);
-  let channel;
+  let channel, pendingFit = Promise.resolve();
   const listeners = new Set();
   function publish(event) {
     for (const listener of listeners) queueMicrotask(() => listener(event));
@@ -152,6 +176,15 @@ function changeBus(name, persistent) {
   if (legacy) globalThis.addEventListener('storage', onStorage);
   const bus = {
     listeners,
+    // Share the fit queue between handles, even without IndexedDB or Web Locks.
+    // On supported browsers the same lock also covers other tabs and clear().
+    withProfileLock(update) {
+      const locks = persistent && globalThis.navigator?.locks;
+      if (locks) return locks.request(name + ':fit', () => update());
+      const result = pendingFit.then(update);
+      pendingFit = result.then(() => {}, () => {});
+      return result;
+    },
     emit(event) {
       publish(event);
       try {
@@ -227,10 +260,27 @@ export async function openProfileStore(options = {}) {
   const getProfile = () => readOne('profiles', modelVersion);
   return {
     persistent: Boolean(db), modelVersion,
+    withProfileLock: bus.withProfileLock,
     getPlayer: () => readOne('players', 'current'),
     setPlayer: player => saveSnapshot({player}),
     getProfile,
     saveProfile: profile => saveSnapshot({profile}),
+    async refitIfNeeded(needsFit, fit) {
+      guard();
+      return bus.withProfileLock(async () => {
+        if (db && !globalThis.navigator?.locks) {
+          const {written, reload} = await backend.refit(modelVersion, needsFit, fit);
+          if (written) bus.emit({type:'save', modelVersion});
+          return reload;
+        }
+        const saved = await getProfile();
+        if (!needsFit(saved)) return true; // Another tab committed the upgrade.
+        const profile = await fit(saved, await backend.plays(modelVersion), {sync:false});
+        if (!profile) return false;
+        await saveSnapshot({profile});
+        return true;
+      });
+    },
     async listPlays() { guard(); return backend.plays(modelVersion); },
     putPlays: plays => saveSnapshot({plays}),
     saveSnapshot,
@@ -248,9 +298,7 @@ export async function openProfileStore(options = {}) {
       guard();
       // Serialize with the multi-step read/fit/write in v5-import.js. A fit
       // already in progress must finish before its source history is erased.
-      const locks = db && globalThis.navigator?.locks;
-      if (locks) await locks.request(name + ':fit', () => backend.clear());
-      else await backend.clear();
+      await bus.withProfileLock(() => backend.clear());
       bus.emit({type: 'clear', modelVersion});
     },
     subscribe(fn) {

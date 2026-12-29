@@ -1,6 +1,6 @@
 Usecase: ingame, obs-overlay
 Name: osu!mania 4K 星数（V5）
-Version: 0.5.1
+Version: 0.5.2
 Author: sky2002
 CompatibleWith: tosu
 Resolution: 460 x 124

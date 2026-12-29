@@ -1,12 +1,14 @@
-import {$, icon, setup, signed, starTier} from '../js/v5/ui.js';
-import {publicLevel} from '../js/v5/personal-predictor.js';
+import {$, el, icon, setup, signed, starTier} from '../js/v5/ui.js';
+import {AXES, historicalPeak, impactLabel, JACK_DESCRIPTION, profileAtPeak, publicLevel} from '../js/v5/personal-predictor.js';
+import {pendingUnranked, shouldRemindUnranked} from '../js/v5/unranked-reminder.js';
 
 let worker, state, pendingState, generation = 0, frame, dtReady = false;
-let mod = 'nm', client = 'stable', page = 1;
+let mod = 'nm', client = 'stable', page = 1, basis = 'current', peak;
 const results = $('results'), empty = $('empty'), pager = document.querySelector('.pagination');
 const count = n => n.toLocaleString('en-US');
 const template = $('card').content.firstElementChild;
 template.querySelector('.curve').insertAdjacentHTML('afterbegin', icon('pulse'));
+$('pp-jack').textContent = JACK_DESCRIPTION;
 
 function card(row) {
   const node = template.cloneNode(true);
@@ -36,9 +38,11 @@ function card(row) {
   if (impact) {
     const pct = impact.delta * 100;
     const change = Math.abs(pct) < .005 ? (pct > 0 ? '+微量' : '−微量') : signed(pct) + '%';
-    const label = write('.influence b', impact.label + ' ' + change);
+    const label = write('.influence b', impactLabel(impact) + ' ');
+    label.append(el('span', change));
     label.className = pct > 0 ? 'pos' : 'neg';
-    label.title = '这一项键型把你在这张谱的预计 ACC 拉高或拉低了多少（百分点）';
+    label.title = '这一项键型单独把预计 ACC 拉高或拉低了多少（百分点）' +
+      (impact.label === AXES[2] ? '\n' + JACK_DESCRIPTION : '');
   } else write('.influence b', '影响不大');
   write('.expected strong', row.pp.toFixed(1));
   write('.expected b', (row.acc * 100).toFixed(2) + '%');
@@ -87,7 +91,7 @@ function render(data) {
     };
   }
   results.replaceChildren(...data.results.map(card));
-  Object.assign(results.dataset, {client, mod, page, total:data.total, ms:data.ms, scanned:data.scanned});
+  Object.assign(results.dataset, {client, mod, basis, page, total:data.total, ms:data.ms, scanned:data.scanned});
   results.setAttribute('aria-busy','false');
 }
 
@@ -112,6 +116,7 @@ function request(number = 1) {
     }
     const options = {client, mod, page:number, minAcc:Number($('min-acc').value),
       boost:$('boost').checked, excludePlayed:$('exclude-played').checked,
+      peakLevel:basis === 'peak' ? peak.level : null,
       target:$('target').valueAsNumber, query:$('query').value};
     worker.postMessage({id, options, state:pendingState});
     pendingState = null;
@@ -122,20 +127,53 @@ function showTarget() {
   const text = $('target').valueAsNumber.toFixed(2) + '★';
   $('target-value').textContent = $('pp-level').textContent = text;
 }
-function onState({profile, params, plays, matched}) {
+
+function showBasis() {
+  const {profile, params} = state;
+  const usePeak = basis === 'peak';
+  for (const button of $('pp-basis').querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', button.dataset.basis === basis);
+  }
+  if (!profile) {
+    $('level-label').textContent = '目标 96% 水平';
+    return showTarget();
+  }
+  $('level-label').textContent = usePeak ? '历史巅峰 96% 水平' : '当前 96% 水平';
+  if (usePeak && peak.month) {
+    const month = el('time', '（' + peak.month + '）');
+    month.dateTime = peak.month;
+    $('level-label').append(month);
+  }
+  $('pp-level').textContent = publicLevel(usePeak ? peak.level : profile.level, params).toFixed(2) + '★';
+}
+
+function onState({profile, params, plays, matched, demo}) {
+  const pending = pendingUnranked(plays);
+  $('unranked-reminder').hidden = !shouldRemindUnranked({demo, matched}, pending);
+  $('unranked-count').textContent = count(pending);
+  const highest = matched && profileAtPeak(profile, params);
+  peak = highest && highest !== profile ? {
+    level:highest.level,
+    month:profile.peakMonth ?? (profile.peakDate ?? historicalPeak(profile.history, params)?.peakDate)?.slice(0,7),
+  } : null;
+  if (!peak) basis = 'current';
+  $('pp-basis').hidden = !matched;
+  $('pp-basis').querySelector('[data-basis=peak]').disabled = !peak;
+  $('pp-basis-note').textContent = peak ? '' : '当前即巅峰';
   // Never forward raw scores or identities, even to the local ranking worker.
   const player = matched ? {paramsVersion:profile.paramsVersion, count:matched,
     level:profile.level, u:profile.u, beta:profile.beta} : null;
   const seen = plays.filter(row => /^[a-f0-9]{32}$/i.test(row.md5)).map(({md5,rate}) => ({md5,rate}));
   state = pendingState = {params, profile:player, plays:seen};
   $('preview').hidden = !!player;
-  $('level-label').textContent = !player ? '目标 96% 水平' : profile.calibration ? '校准后 96% 水平' : '当前 96% 水平';
+  $('preview-import').hidden = !!pending;
+  $('preview-pending').hidden = !pending;
+  showBasis();
   if (player) {
-    $('pp-level').textContent = publicLevel(player.level, params).toFixed(2) + '★';
     $('profile-note').textContent = '基于 ' + count(matched) + ' 局成绩 · ' +
-      (matched < 3 ? '局数较少，仅供参考' : player.u.some(Boolean) ? '已计入你的四轴偏科' : '暂未估出偏科');
+      (matched < 3 ? '局数较少，仅供参考' : player.u.some(Boolean) ? '已计入你的四轴偏科' : '暂未估出偏科') +
+      (profile.calibration ? ' · 当前水平已校准' : '');
   } else {
-    showTarget();
     $('profile-note').textContent = '试看模式 · 暂未计入个人偏科';
   }
   $('exclude-played').disabled = !seen.length;
@@ -150,10 +188,15 @@ function onState({profile, params, plays, matched}) {
 for (const group of document.querySelectorAll('.segments')) {
   group.onclick = e => {
     const choice = e.target.closest('button');
-    if (!choice || choice.getAttribute('aria-pressed') === 'true') return;
-    for (const b of group.children) b.setAttribute('aria-pressed', b === choice);
-    if (choice.dataset.mod) mod = choice.dataset.mod;
-    else client = choice.dataset.client;
+    if (!choice || choice.disabled || choice.getAttribute('aria-pressed') === 'true') return;
+    if (choice.dataset.basis) {
+      basis = choice.dataset.basis;
+      showBasis();
+    } else {
+      for (const b of group.children) b.setAttribute('aria-pressed', b === choice);
+      if (choice.dataset.mod) mod = choice.dataset.mod;
+      else client = choice.dataset.client;
+    }
     request();
   };
 }

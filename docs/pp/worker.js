@@ -15,7 +15,9 @@ self.onmessage = async ({data}) => {
     }
     const maps = await library(options.mod);
     if (id !== latest) return;
-    const player = profile ?? neutralProfile(options.target, params);
+    // Keep the cached current profile intact across repeated switches.
+    let player = profile ?? neutralProfile(options.target, params);
+    if (profile && Number.isFinite(options.peakLevel)) player = {...profile, level:options.peakLevel};
     const result = rankPp(maps, player, params, {
       ...options, played:options.excludePlayed ? played : null,
     });

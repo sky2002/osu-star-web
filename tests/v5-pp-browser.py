@@ -24,7 +24,7 @@ spec = importlib.util.spec_from_file_location("e2e", HERE / "v5-e2e-browser.py")
 e2e = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(e2e)
 wait = e2e.wait
-OUT = HERE / "out/v5-ui-preview"
+OUT = e2e.PREVIEW
 TOSU = HERE.parent / "dist/osu-star-tosu"
 DESKTOP = {"width": 1360, "height": 960}
 MOBILE = {"width": 390, "height": 844}
@@ -170,6 +170,10 @@ def journal(page, base, screenshots):
     assert payload["player"]["nodes"] == 14 and min(map(abs, payload["player"]["u"])) > .01
     assert payload["peakMonth"] == "2026-07" and f"{payload['peakStarPub']:.2f}" in historical
     assert payload["peakStarPub"] > original > float(current)
+    assert page.is_hidden("#unranked-banner")
+    assert "相邻间隔 ≤ 95 ms" in page.text_content("#affinity-info")
+    assert "原始系数 u" in page.locator("#affinity-bars .impact").first.get_attribute("title")
+    assert "相邻间隔 ≤ 95 ms" in page.locator("#affinity-bars .impact span").nth(2).get_attribute("title")
     e2e.mobile(page)
     if screenshots:
         capture(page, "web/tizhi-peak-dark.png", through=page.locator("#overview"))
@@ -204,6 +208,49 @@ def filters(page):
     wait(page, "n => +document.querySelector('#results').dataset.total === n", initial)
 
 
+def stored_profiles(page):
+    return page.evaluate("""async () => {
+        const read = req => new Promise((ok, fail) => {
+            req.onsuccess = () => ok(req.result); req.onerror = () => fail(req.error);
+        });
+        const db = await read(indexedDB.open("osu-star-v5-local"));
+        try {
+            return await read(db.transaction("profiles").objectStore("profiles").getAll());
+        } finally { db.close(); }
+    }""")
+
+
+def migration_snapshot(page, *, seed=False):
+    """Simulate the previous release in this test's private IndexedDB before navigating to PP."""
+    return page.evaluate("""async seed => {
+        const read = req => new Promise((ok, fail) => {
+            req.onsuccess = () => ok(req.result); req.onerror = () => fail(req.error);
+        });
+        const db = await read(indexedDB.open("osu-star-v5-local"));
+        try {
+            const tx = db.transaction(["profiles", "plays", "ratings"], seed ? "readwrite" : "readonly");
+            const done = new Promise((ok, fail) => {
+                tx.oncomplete = ok; tx.onabort = () => fail(tx.error);
+            });
+            const profiles = tx.objectStore("profiles"), ratings = tx.objectStore("ratings");
+            const key = "v5-s17:" + "f".repeat(32) + ":1.17";
+            if (seed) ratings.put({source:"unranked", screened:true, star_pub:5.75}, key);
+            const [[profile], [version], plays, cached] = await Promise.all([
+                read(profiles.getAll()), read(profiles.getAllKeys()),
+                read(tx.objectStore("plays").getAll()), read(ratings.get(key))
+            ]);
+            if (seed) {
+                // No application notification. PP must detect this on its first refresh.
+                const {solverVersion, ...old} = profile;
+                profiles.put({...old, level:old.level + 1, u:[0,0,0,0],
+                    calibration:{...old.calibration, baseLevel:old.calibration.baseLevel + 1}}, version);
+            }
+            await done;
+            return {profile, plays, cached};
+        } finally { db.close(); }
+    }""", seed)
+
+
 def verify_curve(page, rate):
     card = page.locator(CARDS).first
     text, bid = card.inner_text(), card.get_attribute("data-bid")
@@ -212,6 +259,66 @@ def verify_curve(page, rate):
     e2e.ready(page, rate, "离线目录")
     assert f"b={bid}" in page.url
     assert page.inner_text("#star") in text and page.inner_text("#prediction") in text, text
+    assert "相邻间隔 ≤ 95 ms" in page.text_content("#acc-info")
+    assert "相邻间隔 ≤ 95 ms" in page.locator("#impacts .impact span").nth(2).get_attribute("title")
+    before = stored_profiles(page)
+    assert len(before) == 1 and before[0]["calibration"]
+    readings = lambda: [page.inner_text(s) for s in ("#prediction", "#gap", "#impacts", "#net-acc", "#star", "#dan")]
+    current = readings()
+    page.click("#acc-peak")
+    peak = readings()
+    assert "历史巅峰" in page.inner_text("#acc-basis-note")
+    assert float(peak[0][:-1]) > float(current[0][:-1])
+    assert all(peak[i] != current[i] for i in (1, 2, 3)), (current, peak)
+    assert peak[4:] == current[4:]
+    assert stored_profiles(page) == before
+    page.click("#acc-current")
+    assert readings() == current and stored_profiles(page) == before
+
+
+def verify_pp_basis(page, payload, current):
+    assert page.is_hidden("#unranked-reminder")
+    assert "当前 96% 水平" in page.inner_text("#level-label")
+    before = stored_profiles(page)
+    assert len(before) == 1 and before[0]["calibration"]
+    cards = page.locator(CARDS)
+    initial = cards.all_inner_texts()
+    page.click("button[data-basis=peak]")
+    assert results(page)["basis"] == "peak"
+    assert "历史巅峰 96% 水平" in page.inner_text("#level-label")
+    assert payload["peakMonth"] in page.inner_text("#level-label")
+    assert f"{payload['peakStarPub']:.2f}★" == page.inner_text("#pp-level")
+    assert cards.all_inner_texts() != initial
+    assert stored_profiles(page) == before
+    page.click("[data-profile]")
+    with page.expect_download() as download:
+        page.click("#export")
+    assert e2e.check_export(download.value, payload["player"]["n"]) == payload
+    page.click("#profile [data-close]")
+    e2e.mobile(page)
+    page.click("button[data-basis=current]")
+    assert results(page)["basis"] == "current"
+    assert current in page.inner_text("#pp-level")
+    assert cards.all_inner_texts() == initial and stored_profiles(page) == before
+
+
+def pending_only(ctx, base):
+    page = ctx.new_page()
+    e2e.load(page, base + "/tizhi/")
+    missing = dict(mode=3, keys=4, username="Fixture", md5="b" * 32, is_legacy=True,
+                   at=1735689600000, rate=1.17, statistics=dict(perfect=888, good=10))
+    page.set_input_files("#local-files", dict(name="scores.json", mimeType="application/json",
+                                             buffer=json.dumps([missing]).encode()))
+    page.locator("#unranked-banner").wait_for()
+    assert page.is_disabled("#tosu")
+    pp_link(page)
+    assert page.is_visible("#preview-pending") and page.is_hidden("#preview-import")
+    assert page.inner_text("#unranked-count") == "1"
+    page.click("#unranked-reminder a")
+    assert page.url == base + "/tizhi/#unranked"
+    page.locator("#unranked[open] #unranked-choose:enabled").wait_for()
+    assert page.is_checked("#unranked-pending")
+    e2e.mobile(page)
 
 
 def recommendations(ctx, server):
@@ -222,6 +329,7 @@ def recommendations(ctx, server):
     assert not any("/pp" in p or "catalog" in p for p in e2e.paths(log)), e2e.paths(log)
     e2e.mobile(page)
     neutral = pp_link(page)
+    assert page.is_hidden("#pp-basis") and page.is_hidden("#unranked-reminder")
     assert page.is_visible("#target") and page.input_value("#min-acc") == "95"
     assert PP_INDEX in e2e.paths(log) and not any(SHARD in p for p in e2e.paths(log))
     page.fill("#target", "3.1")
@@ -230,17 +338,28 @@ def recommendations(ctx, server):
     assert page.evaluate("document.documentElement.dataset.theme") == "light"
     page.click("#help")
     assert "20241007" in page.inner_text("#info") and "2026-12-01" in page.inner_text("#info")
+    assert "相邻间隔 ≤ 95 ms" in page.inner_text("#info") and "历史巅峰" in page.inner_text("#info")
     e2e.mobile(page)
     page.click("#info [data-close]")
     page.click("#theme")
     screenshots = bool(server.mount)
     payload, current = journal(page, base, screenshots)
+    snapshot = migration_snapshot(page, seed=True)
+    assert len(snapshot["plays"]) == 224 and snapshot["cached"]["star_pub"] == 5.75
+    assert snapshot["profile"]["solverVersion"] == "ou730-n30-13"
+    assert snapshot["profile"]["calibration"]["delta"] == -.3
+    if not server.mount:
+        # Exercise the IndexedDB-only fallback here and Web Locks on Pages.
+        page.add_init_script("Object.defineProperty(navigator, 'locks', {value:undefined})")
     first = pp_link(page)
+    assert migration_snapshot(page) == snapshot
     assert current in page.inner_text("#pp-level")
     top = page.locator(CARDS).first
     assert top.get_attribute("data-bid") == "5510352"
     sample = top.inner_text()
-    assert all(value in sample for value in ("长条", "+1.53", "95.80", "5.51", "7.27")), sample
+    # OU730 prototype on the 224-play fixture, including the -0.30 star calibration.
+    assert all(value in sample for value in ("长条（强项）", "+1.72%", "95.88%", "5.51", "7.27")), sample
+    verify_pp_basis(page, payload, current)
     assert not any(SHARD in p for p in e2e.paths(log))
     if screenshots:
         capture(page, "web/pp-desktop-dark.png", through=page.locator(CARDS).nth(4))
@@ -281,7 +400,7 @@ def setup(ctx, base, payload, current):
     page = ctx.new_page()
     response = page.goto(base + "/setup.html")
     assert response.ok and page.evaluate("!crossOriginIsolated")
-    assert "0.5.1" in page.inner_text("body")
+    assert "0.5.2" in page.inner_text("body")
     wait(page, "document.querySelector('#state').textContent.includes('Luna')")
     page.set_input_files("#file", dict(name="profile.json", mimeType="application/json",
                                        buffer=json.dumps(payload).encode()))
@@ -307,6 +426,8 @@ def main():
             for mount in e2e.MOUNTS:
                 with e2e.site(mount) as server, context(browser, server) as ctx:
                     payload, current = recommendations(ctx, server)
+                    with context(browser, server) as pending:
+                        pending_only(pending, server.base)
             with patch.object(e2e, "DOCS", TOSU), e2e.site("/osu-star-web/osu-star-tosu") as server:
                 with context(browser, server) as ctx:
                     setup(ctx, server.base, payload, current)

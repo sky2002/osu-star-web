@@ -5,7 +5,7 @@ export function createUnrankedPanel({ send, busy, message }) {
   const panel = $('unranked'), pick = $('scanPick'), stop = $('scanStop'), files = $('scanFiles');
   const scope = $('scanOptions'), all = $('scanAll'), threads = $('scanThreads');
   const report = $('scanReport'), bar = $('scanProgress'), status = $('scanStatus');
-  let session = 0, fallback, selected, kind, running = false, preparing = false, native = true;
+  let session = 0, pending, selected, kind, running = false, preparing = false;
 
   function controls() {
     const complete = selected && !selected.missing && !selected.custom;
@@ -16,7 +16,7 @@ export function createUnrankedPanel({ send, busy, message }) {
     const path = kind === 'lazer' ? 'files/' : 'Songs/';
     $('scanNote').textContent = complete && !all.checked
       ? '已匹配全部候选成绩。选择第二项可继续缓存未打过的谱面。'
-      : '请选择 ' + path + ' 目录。仅读取本次授权的文件，' +
+      : '请选择 ' + path + ' 目录。弹窗里的「上传」只会让插件在本机读取文件，文件多时请稍等。' +
         (all.checked ? '额外缓存未收录谱的原速星数。' : '随时可停止并保留已算结果。') +
         '完成或停止后自动应用至当前账号。';
   }
@@ -24,7 +24,7 @@ export function createUnrankedPanel({ send, busy, message }) {
 
   function reset() {
     session++;
-    selected = fallback = null;
+    selected = pending = null;
     preparing = running = false;
     files.value = '';
     panel.hidden = report.hidden = true;
@@ -68,32 +68,25 @@ export function createUnrankedPanel({ send, busy, message }) {
       busy(false);
       controls();
       report.hidden = true;
-      native = false;
-      message('此浏览器无法传递目录授权，请再次点击使用兼容选择器。', true);
+      message('没能读取这批文件，请重新选择谱面目录。', true);
     }
   }
-  pick.onclick = async () => {
+  // Chromium blocks the handle picker for osu! folders under AppData.
+  // Open the directory input directly while the click is still active.
+  pick.onclick = () => {
     if (running || !selected) return;
-    const request = { id: ++session, all: all.checked, threads: Number(threads.value) };
-    if (native && typeof globalThis.showDirectoryPicker === 'function') {
-      try {
-        const dir = await globalThis.showDirectoryPicker({ mode: 'read' });
-        if (begin(request)) start(dir, request);
-        return;
-      } catch (error) {
-        if (request.id !== session || error?.name === 'AbortError') return;
-        native = false;
-        message('目录授权不可用，请用兼容选择器选择同一目录。');
-      }
-    }
-    fallback = request;
+    pending = { id: ++session, all: all.checked, threads: Number(threads.value) };
+    files.value = '';
     files.click();
   };
+  files.oncancel = () => { pending = null; };
   files.onchange = async () => {
-    const request = fallback;
-    fallback = null;
+    const request = pending;
+    pending = null;
     const list = files.files;
-    if (!request || !list.length || !begin(request)) return;
+    if (!request) return;
+    if (!list.length) return message('所选目录为空，请重新选择。', true);
+    if (!begin(request)) return;
     preparing = true;
     // Chromium versions differ in whether structured cloning retains
     // webkitRelativePath. Carry it explicitly for sibling .osb checks.

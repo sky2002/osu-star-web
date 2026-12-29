@@ -162,7 +162,8 @@ body {
   clip-path: polygon(0 79%, 34% 32%, 55% 57%, 83% 19%, 60% 19%, 60% 0, 100% 0, 100% 55%, 86% 55%, 86% 36%, 55% 84%, 34% 59%, 9% 96%);
 }
 #cause.weak::before { background: #ffb8a7; transform: scaleY(-1); }
-#cause.neutral::before { display: none; }
+#cause.absent { font-size: .92em; white-space: pre; text-align: center; line-height: 1.12; }
+#cause.neutral::before, #cause.absent::before { display: none; }
 #caution { color: #ffda92; font-size: 12px; }
 #prediction:has(#caution:not(:empty)) { gap: 5px; font-size: 12px; }
 #card:has(#caution:not(:empty)) #acc { font-size: 18px; }

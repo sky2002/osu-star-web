@@ -474,7 +474,9 @@ if (root) {
     assert.match(await text('#summary'), /已匹配 3 局/);
     assert.equal(await text('#level'), '3.35');
     const originalAxes = await axes();
-    assert.deepEqual(originalAxes, ['+0.002', '+0.002', '+0.055', '+0.020']);
+    assert.deepEqual(originalAxes, ['0.00★', '0.00★', '+0.03★', '+0.01★']);
+    assert.deepEqual(await page.locator('#affinity-bars .impact').evaluateAll(rows => rows.map(row => row.title)),
+      ['+0.002', '+0.002', '+0.055', '+0.020'].map(value => '原始系数 u = ' + value));
 
     const main = await ctx.newPage();
     await main.goto(origin + '/', {waitUntil:'networkidle'});
@@ -496,7 +498,8 @@ if (root) {
       assert.ok(await page.isEnabled('#cal-apply'));
     }
     assert.equal(await text('#cal-delta'), '-0.52★');
-    const png = fileURLToPath(new URL('./out/v5-ui-preview/web/tizhi-realm-dark.png', import.meta.url));
+    const preview = process.env.V5_PREVIEW_DIR || fileURLToPath(new URL('./out/v5-ui-preview/', import.meta.url));
+    const png = join(preview, 'web/tizhi-realm-dark.png');
     await mkdir(dirname(png), {recursive:true});
     await page.locator('#cal-title').click();
     await page.screenshot({path:png, fullPage:true, animations:'disabled'});

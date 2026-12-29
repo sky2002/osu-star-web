@@ -2,7 +2,31 @@
 // fractions. A positive gap or contribution means an advantage to the player.
 import r1 from './predictor-r1.js'
 
+export const SOLVER_VERSION = 'ou730-n30-13'
+const OU_MIN_PLAYS = 30
+export const needsSolverUpgrade = profile => profile?.count >= OU_MIN_PLAYS && profile.solverVersion !== SOLVER_VERSION
+
 export const AXES = Object.freeze(['长条', '常规多押叠', '四连振指', '技巧'])
+export const JACK_DESCRIPTION = '四连振指：单轨连续 4 个以上的极速纵连（相邻间隔 ≤ 95 ms，约等于 158 BPM 以上的 1/4 纵连，即单指每秒 ≥ 10.5 下；常见于高速四连锚和振指段）。'
+
+// The sign of the product alone cannot tell a strength from an avoided weakness.
+function impactKind(u, v) {
+  if (u > 0 && v > 0) return 'strength_hit'
+  if (u < 0 && v < 0) return 'weakness_avoid'
+  if (u > 0 && v < 0) return 'strength_absent'
+  if (u < 0 && v > 0) return 'weakness_hit'
+  return 'neutral'
+}
+
+const reasons = {strength_hit:'强项', weakness_avoid:'避短板', strength_absent:'没吃到强项', weakness_hit:'踩短板'}
+export const impactReason = kind => reasons[kind] ?? ''
+export function impactLabel({label, kind}) {
+  const reason = impactReason(kind)
+  if (!reason) return label
+  const prefix = kind === 'weakness_avoid' || kind === 'strength_absent' ? '少' : ''
+  return prefix + label + '（' + reason + '）'
+}
+
 const GH_Z = [-2.8569700138728056, -1.355626179974266, 0, 1.355626179974266, 2.8569700138728056]
 const GH_W = [0.011257411327720693, 0.2220759220056126, 0.5333333333333333, 0.2220759220056126, 0.011257411327720693]
 const EPS = 1e-15
@@ -111,6 +135,20 @@ export function historicalPeak(history, params = DEFAULT_PARAMS) {
   return {peakLevelPub, peakDate, peakIndex}
 }
 
+// This view is for inference only. Identity signals that the peak option is
+// unavailable, including when a calibration already puts us above the peak.
+export function profileAtPeak(profile, params = DEFAULT_PARAMS) {
+  if (!profile?.count) return profile
+  const p = normalizeParams(params)
+  const index = profile.peakIndex ?? historicalPeak(profile.history, p)?.peakIndex
+  const observed = profile.history?.[index]?.level
+  const peak = Number.isFinite(observed) ? publicLevel(observed, p) : profile.peakLevelPub
+  if (!Number.isFinite(peak) || peak < publicLevel(profile.level, p) + 0.005) return profile
+  const level = Number.isFinite(observed) ? observed
+    : p.star_field === 'star_pub' ? peak : (peak - p.pub_scale_b) / p.pub_scale_a
+  return {...profile, level}
+}
+
 function chart(rating, p) {
   if (Array.isArray(rating) || ArrayBuffer.isView(rating)) {
     const out = vector(rating, 11, 'out11')
@@ -152,18 +190,38 @@ export function evaluateM1(eta, params = DEFAULT_PARAMS) {
 }
 
 function history(plays, params) {
-  const rows = plays.map(play => {
+  const rows = new Array(plays.length)
+  let ordered = true
+  for (let i = 0; i < plays.length; i++) {
+    const play = plays[i]
     const {acc, day, chartId, md5, rate = 1} = play
     const at = play.timestamp ?? play.at ?? (play.ts ?? 0) * 1000
     const time = day == null ? at / 86400000 : day
     check(Number.isFinite(acc) && acc >= 0 && acc <= 100 && Number.isFinite(time), 'acc, day')
     const key = md5 ?? chartId
-    return {
-      ...chart(play.rating ?? play.out11 ?? play, params),
+    const rating = play.rating ?? play.out11 ?? play
+    let h,s,v
+    if (Array.isArray(rating) || ArrayBuffer.isView(rating)) {
+      check(rating.length === 11, 'out11')
+      for (let j = 0; j < 11; j++) check(Number.isFinite(rating[j]), 'out11')
+      h = rating[params.star_field === 'star_pub' ? 0 : 1]
+      s = rating[9]
+      check(s > 0, 's')
+      v = [rating[5],rating[6],rating[7],rating[8]]
+    } else {
+      const parsed = chart(rating,params)
+      h = parsed.h
+      s = parsed.s
+      v = parsed.v
+    }
+    if (i && time < rows[i - 1].time) ordered = false
+    rows[i] = {
+      h,s,v,node:0,fam:0,
       time, key: key == null ? null : `${key}@${rate}`,
       prior: play.prior_cnt, y: Math.fround(acc > 1 ? acc / 100 : acc)
     }
-  }).sort((a, b) => a.time - b.time)
+  }
+  if (!ordered) rows.sort((a, b) => a.time - b.time)
   const counts = new Map(), days = [], sizes = []
   let previousBin, familiarity = 0
   for (const row of rows) {
@@ -291,6 +349,352 @@ function iterate({rows, days}, p, theta, personal, k, step) {
   personal[4] = clamp(personal[4], 1)
 }
 
+// OU730_n30_13. The static path above is also used for all histories below
+// 30 scores and all histories in a single calendar bin. Neither the profile
+// schema nor the link function changes. Only occupied bins carry a state.
+function packOU(rows, days, p) {
+  const n = days.length, packed = zeros(rows.length * 10)
+  const lo = new Int32Array(n).fill(0x7fffffff), hi = new Int32Array(n)
+  const sums = [], counts = []
+  let prev, a = -4
+  for (let r = 0; r < rows.length; r++) {
+    const {node, time, h, s, y, fam, v} = rows[r]
+    const day = Math.floor(time), bin = Math.floor(day / 90)
+    if (bin !== prev) {
+      a += 4
+      sums.push(0)
+      counts.push(0)
+      prev = bin
+    }
+    sums[sums.length - 1] += day
+    counts[counts.length - 1]++
+    const pos = 10 * r
+    packed[pos] = node
+    packed[pos + 1] = a
+    packed[pos + 2] = h
+    packed[pos + 3] = s
+    packed[pos + 4] = y
+    packed[pos + 5] = fam
+    for (let i = 0; i < 4; i++) packed[pos + 6 + i] = v[i]
+    // A 14-day node may touch more than one 90-day bucket.
+    lo[node] = Math.min(lo[node], a)
+    hi[node] = Math.max(hi[node], a + 4)
+  }
+  return allocateOU(packed,days,lo,hi,sums,counts,p)
+}
+
+// Chronological W4 profiles already include their familiarity counts.
+// Validate and pack them in one traversal. Other inputs use history().
+function orderedProfile(plays, p) {
+  if (plays.length < OU_MIN_PLAYS) return null
+  const packed = zeros(plays.length*10)
+  const days = [], sizes = [], sums = [], counts = [], lo = [], hi = []
+  let previous = -Infinity, fine, coarse, fam = 0
+  const h = p.star_field === 'star_pub' ? 0 : 1
+  for (let i = 0; i < plays.length; i++) {
+    const play = plays[i], v = play.out11, ts = play.ts, prior = play.prior_cnt
+    if (play.rating != null || play.day != null || play.at != null || play.timestamp != null ||
+        !Array.isArray(v) || !Number.isSafeInteger(ts) || ts < previous || prior == null) return null
+    previous = ts
+    check(v.length === 11 && v[9] > 0, 'out11')
+    for (let j = 0; j < 11; j++) check(Number.isFinite(v[j]), 'out11')
+    check(Number.isSafeInteger(prior) && prior >= 0,'prior_cnt')
+    const y = play.acc, day = Math.floor(ts/86400)
+    check(Number.isFinite(y) && y >= 0 && y <= 100, 'acc')
+    if (Math.floor(day/90) !== coarse) {
+      coarse = Math.floor(day/90)
+      sums.push(0)
+      counts.push(0)
+    }
+    const m = sums.length-1, a = m*4
+    if (Math.floor(day/14) !== fine) {
+      fine = Math.floor(day/14)
+      days.push(0)
+      sizes.push(0)
+      lo.push(a)
+      hi.push(a+4)
+    }
+    const j = days.length-1
+    days[j] += day
+    sizes[j]++
+    sums[m] += day
+    counts[m]++
+    hi[j] = a+4
+    const pos = i*10
+    packed[pos] = j
+    packed[pos+1] = a
+    packed[pos+2] = v[h]
+    packed[pos+3] = v[9]
+    packed[pos+4] = Math.fround(y > 1 ? y/100 : y)
+    packed[pos+5] = Math.log1p(prior)
+    fam += packed[pos+5]
+    for (let u = 0; u < 4; u++) packed[pos+6+u] = v[5+u]
+  }
+  if (sums.length < 2) return null
+  fam /= plays.length
+  for (let i = 5; i < packed.length; i += 10) packed[i] = Math.fround(packed[i]-fam)
+  for (let j = 0; j < days.length; j++) days[j] /= sizes[j]
+  return {days, work:allocateOU(packed,days,new Int32Array(lo),new Int32Array(hi),sums,counts,p)}
+}
+
+function allocateOU(packed,days,lo,hi,sums,counts,p) {
+  const n = days.length, edge = zeros(n)
+  const rho = zeros(sums.length)
+  for (let m = 1; m < sums.length; m++) {
+    const gap = sums[m] / counts[m] - sums[m - 1] / counts[m - 1]
+    rho[m] = 2 ** (-Math.max(1, gap) / 730)
+  }
+  for (let j = 1; j < n; j++) edge[j - 1] = p.rw_scale / Math.max(1, days[j] - days[j - 1])
+  const k = 4 * sums.length + 1
+  // Typed scratch buffers are local to a fit, reused on every Fisher step.
+  return {
+    packed, lo, hi, rho, edge, k, d: zeros(n), g: zeros(n), t: zeros(n * k), scratch: zeros(packed.length),
+    raw: zeros(n * k), B: zeros(k * k), b: zeros(k), row: zeros(k)
+  }
+}
+
+// In-place elimination on a symmetric lower triangle. The trailing matrix
+// is the exact Schur complement of the first 'count' unknowns.
+function condense(A, size, count, rhs) {
+  for (let i = 0; i < size; i++) {
+    const off = i * size
+    for (let j = 0; j < Math.min(i, count); j++) {
+      const w = A[off + j] / A[j * size + j]
+      if (rhs) rhs[i] -= w * rhs[j]
+      for (let q = j + 1; q <= i; q++) A[off + q] -= w * A[q * size + j]
+    }
+    check(A[off + i] > 0 && Number.isFinite(A[off + i]), 'OU precision')
+  }
+}
+
+// The latest theta was kept during the tridiagonal sweep. Insert it just
+// before the last u and beta. Eliminate every earlier u before inversion.
+function lastCovariance({k, d, t, B}, phi) {
+  const old = k - 5, size = k + 1, A = zeros(size * size)
+  A[old * size + old] = d[d.length - 1]
+  for (let i = 0; i < k; i++) {
+    const r = i < old ? i : i + 1
+    for (let q = 0; q <= i; q++) A[r * size + (q < old ? q : q + 1)] = B[i * k + q]
+    A[Math.max(old, r) * size + Math.min(old, r)] = t[t.length - k + i]
+  }
+  condense(A, size, old, null)
+  const last = matrix(6, 6)
+  for (let i = 0; i < 6; i++) {
+    for (let j = 0; j <= i; j++) last[i][j] = A[(old + i) * size + old + j]
+  }
+  const solve = factor(last), cov = Array(36)
+  for (let i = 0; i < 6; i++) {
+    const unit = zeros(6)
+    unit[i] = phi
+    const col = solve(unit)
+    for (let j = i; j < 6; j++) cov[i * 6 + j] = cov[j * 6 + i] = col[j]
+  }
+  return cov
+}
+
+// A uniform lookup only seeds an interval index. Always correct it to the
+// actual knots before evaluating the original cubic and its derivative.
+function prepareCurve(m) {
+  const x = new Float64Array(m.x), end = x.length-1
+  const bins = new Int32Array(1025), scale = 1024 / (x[end]-x[0])
+  for (let i=0,j=0; i<bins.length; i++) {
+    const z = x[0]+i/scale
+    while (j<end-1 && x[j+1]<=z) j++
+    bins[i] = j
+  }
+  const coef = zeros(4*end)
+  for (let i=0; i<end; i++) {
+    for (let k=0; k<4; k++) coef[4*i+k] = m.coef[k][i]
+  }
+  return {x,end,bins,scale,coef,y0:m.y[0],y1:m.y[end],left:m.tail[0],right:m.tail[1]}
+}
+
+// Keep the observation pass independent of the state-space factorization.
+// There are four style coordinates and one beta at any given observation.
+function accumulate(work, theta, u, gamma, curve, joint) {
+  const {packed, k, d, g, scratch} = work
+  const {x,end,bins,scale,coef,y0,y1,left,right} = curve
+  const beta = k - 1, eb = Math.exp(u[beta])
+  for (let pos = 0; pos < packed.length; pos += 10) {
+    const j = packed[pos] | 0, a = packed[pos+1] | 0
+    const v0 = packed[pos+6], v1 = packed[pos+7], v2 = packed[pos+8], v3 = packed[pos+9]
+    const z = theta[j]-packed[pos+2]+v0*u[a]+v1*u[a+1]+v2*u[a+2]+v3*u[a+3]
+    const sc = packed[pos+3]*eb
+    const eta = sc*z+gamma*packed[pos+5]
+    let mu, deriv
+    if (eta < x[0]) {
+      mu = y0*Math.exp(left*(eta-x[0]))
+      deriv = left*mu
+    } else if (eta > x[end]) {
+      const q = (1-y1)*Math.exp(right*(x[end]-eta))
+      mu = 1-q
+      deriv = right*q
+    } else {
+      let seg = bins[((eta-x[0])*scale)|0]
+      while (seg && eta<x[seg]) seg--
+      while (seg<end-1 && eta>=x[seg+1]) seg++
+      const t = eta-x[seg], i = seg*4
+      const a0 = coef[i], a1 = coef[i+1], a2 = coef[i+2]
+      mu = ((a0*t+a1)*t+a2)*t+coef[i+3]
+      deriv = (3*a0*t+2*a1)*t+a2
+    }
+    const h = deriv / Math.max(EPS, mu * (1 - mu))
+    const grad = sc * ((packed[pos+4] - mu) * h), w = deriv * h * sc * sc
+    d[j] += w
+    g[j] += grad
+    scratch[pos] = z
+    scratch[pos+1] = grad
+    scratch[pos+2] = w
+  }
+  if (joint) addJoint(work)
+}
+
+function addJoint({packed, k, scratch, b, t, B}) {
+  const beta = k-1, bottom = beta*k
+  for (let pos = 0; pos < packed.length; pos += 10) {
+    const j = packed[pos] | 0, a = packed[pos+1] | 0
+    const v0 = packed[pos+6], v1 = packed[pos+7], v2 = packed[pos+8], v3 = packed[pos+9]
+    const z = scratch[pos], grad = scratch[pos+1], w = scratch[pos+2]
+    const w0 = v0*w, w1 = v1*w, w2 = v2*w, w3 = v3*w, wz = z*w
+    const off = j*k+a
+    b[a] += v0*grad
+    b[a+1] += v1*grad
+    b[a+2] += v2*grad
+    b[a+3] += v3*grad
+    b[beta] += z*grad
+    t[off] += w0
+    t[off+1] += w1
+    t[off+2] += w2
+    t[off+3] += w3
+    t[j*k+beta] += wz
+    let r = a*k+a
+    B[r] += v0*w0
+    r += k
+    B[r] += v0*w1
+    B[r+1] += v1*w1
+    r += k
+    B[r] += v0*w2
+    B[r+1] += v1*w2
+    B[r+2] += v2*w2
+    r += k
+    B[r] += v0*w3
+    B[r+1] += v1*w3
+    B[r+2] += v2*w3
+    B[r+3] += v3*w3
+    B[bottom+a] += v0*wz
+    B[bottom+a+1] += v1*wz
+    B[bottom+a+2] += v2*wz
+    B[bottom+a+3] += v3*wz
+    B[bottom+beta] += z*wz
+  }
+}
+
+function removeTheta({k, d, t, raw, row, edge, lo, hi, B},end) {
+  const beta = k-1
+  // C^T A^-1 C. Each original cross-block row has only one or two
+  // adjacent groups of four loadings, plus the common slope.
+  row.fill(0)
+  for (let j = end - 1; j >= 0; j--) {
+    const inv = 1 / d[j], off = j * k
+    for (let q = 0; q < k; q++) row[q] = (t[off + q] + edge[j] * row[q]) * inv
+    for (let i = lo[j]; i < hi[j]; i++) {
+      const w = raw[off + i]
+      for (let q = 0; q <= i; q++) B[i * k + q] -= w * row[q]
+    }
+    for (let q = 0; q < k; q++) B[beta * k + q] -= raw[off + beta] * row[q]
+  }
+}
+
+function forward({k,d,g,edge,t,b},end,joint) {
+  const n = d.length
+  for (let j = 0; j < end; j++) {
+    check(d[j] > 0 && Number.isFinite(d[j]), 'OU theta')
+    const inv = 1 / d[j], off = j * k
+    if (j + 1 < n) {
+      const w = edge[j] * inv
+      d[j + 1] -= w * edge[j]
+      g[j + 1] += w * g[j]
+      if (joint) for (let i = 0; i < k; i++) t[off + k + i] += w * t[off + i]
+    }
+    if (joint) for (let i = 0; i < k; i++) b[i] -= t[off + i] * inv * g[j]
+  }
+}
+
+function backward({k,d,g,edge,t,b},theta,joint) {
+  const n = d.length
+  for (let j = n - 1; j >= 0; j--) {
+    if (j + 1 < n) g[j] += edge[j] * g[j + 1]
+    if (joint) for (let i = 0; i < k; i++) g[j] -= t[j * k + i] * b[i]
+    g[j] /= d[j]
+    theta[j] += (joint ? 0.55 : 0.70) * clamp(g[j], 2)
+  }
+}
+
+function fitOU(data, p, theta, personal) {
+  const work = data.work ?? packOU(data.rows, data.days, p)
+  const {rho, edge, k, d, g, t, raw, B, b} = work
+  const n = theta.length, beta = k - 1, u = zeros(k)
+  const curve = prepareCurve(p.m1)
+  // Four level-only steps, thirteen joint updates, then covariance at the fitted point.
+  for (let it = -4; it <= 13; it++) {
+    const joint = it >= 0, final = it === 13
+    d.fill(0)
+    g.fill(0)
+    d[0] = p.d0
+    g[0] = -p.d0 * (theta[0] - p.prior_mean)
+    for (let j = 1; j < n; j++) {
+      const w = edge[j - 1], drift = w * (theta[j] - theta[j - 1])
+      d[j] += w
+      d[j - 1] += w
+      g[j] -= drift
+      g[j - 1] += drift
+    }
+    if (joint) {
+      t.fill(0)
+      B.fill(0)
+      b.fill(0)
+    }
+    accumulate(work,theta,u,p.gamma,curve,joint)
+    if (joint) raw.set(t)
+    const end = final ? n - 1 : n
+    forward(work,end,joint)
+    if (joint) {
+      removeTheta(work,end)
+      for (let m = 0; m < 5; m++) {
+        const i = m < 4 ? m : beta, w = p.phi * p.lam[m]
+        B[i * k + i] += w
+        b[i] -= w * u[i]
+      }
+      for (let m = 1; m < rho.length; m++) {
+        const a = rho[m]
+        for (let l = 0; l < 4; l++) {
+          const i = m * 4 + l, w = p.phi * p.lam[l] / (1 - a * a)
+          B[i * k + i] += w
+          B[i * k + i - 4] -= w * a
+          B[(i - 4) * k + i - 4] += w * a * a
+          const grad = w * (u[i] - a * u[i - 4])
+          b[i] -= grad
+          b[i - 4] += a * grad
+        }
+      }
+      if (final) {
+        for (let i = 0; i < 5; i++) personal[i] = u[k - 5 + i]
+        return lastCovariance(work, p.phi)
+      }
+      condense(B, k, k, b)
+      for (let i = beta; i >= 0; i--) {
+        for (let j = i + 1; j < k; j++) b[i] -= B[j * k + i] * b[j]
+        b[i] /= B[i * k + i]
+      }
+    }
+    backward(work,theta,joint)
+    if (joint) {
+      for (let i = 0; i < beta; i++) u[i] += 0.55 * clamp(b[i], 0.4)
+      u[beta] = clamp(u[beta] + 0.55 * clamp(b[beta], 0.3), 1)
+    }
+  }
+}
+
 /** plays: {acc, day? (UTC days) or timestamp? (ms), chartId?, rate?,
  *          rating: {star_hm, s, v}}. Flat rows also accepted.
  * Acc is a fraction, or a percentage when > 1. cov6 is row-major.
@@ -298,11 +702,14 @@ function iterate({rows, days}, p, theta, personal, k, step) {
  */
 export function fitProfile(plays, params = DEFAULT_PARAMS, {history: includeHistory = false} = {}) {
   const p = normalizeParams(params)
-  const data = history(plays, p)
+  const data = orderedProfile(plays, p) ?? history(plays, p)
   const n = data.days.length
   const theta = zeros(n).fill(p.prior_mean), personal = [0, 0, 0, 0, 0]
   let cov6
-  if (n) {
+  const bucket = row => Math.floor(Math.floor(row.time) / 90)
+  if (data.work || (data.rows.length >= OU_MIN_PLAYS && bucket(data.rows[0]) !== bucket(data.rows[data.rows.length - 1]))) {
+    cov6 = fitOU(data, p, theta, personal)
+  } else if (n) {
     for (let i = 0; i < 4; i++) iterate(data, p, theta, personal, 0, 0.70)
     // Round 14 evaluates the Hessian at the final point with a zero step.
     for (let i = 0; i < 14; i++) cov6 = iterate(data, p, theta, personal, 5, i === 13 ? 0 : 0.55)
@@ -312,7 +719,7 @@ export function fitProfile(plays, params = DEFAULT_PARAMS, {history: includeHist
     p.lam.forEach((lambda, i) => { cov6[7 * (i + 1)] = 1 / lambda })
   }
   const profile = {
-    paramsVersion: p.version, count: plays.length, nodeCount: n,
+    solverVersion: SOLVER_VERSION, paramsVersion: p.version, count: plays.length, nodeCount: n,
     level: theta[n - 1] ?? p.prior_mean, u: personal.slice(0, 4), beta: personal[4], cov6
   }
   if (includeHistory) {
@@ -400,7 +807,7 @@ export function createPlugin(params = DEFAULT_PARAMS) {
 export function predictAccuracy(profile, rating, {params = DEFAULT_PARAMS, method = 'P1_prior'} = {}) {
   check(method === 'P1_prior' || method === 'P2_prior_gh', 'method')
   if (!profile?.count) return {
-    acc: null, gap96: null, gapStars: null, impacts: [], confidence: 'none', selectionBias: false,
+    acc: null, gap96: null, gapStars: null, impacts: [], netImpact: null, confidence: 'none', selectionBias: false,
     warnings: ['还没有可用成绩。录入一局后即可查看个人预计准度。']
   }
   const p = normalizeParams(params)
@@ -414,14 +821,17 @@ export function predictAccuracy(profile, rating, {params = DEFAULT_PARAMS, metho
   const acc = estimate(0)
   check(Number.isFinite(acc), 'acc')
   const impacts = shift.map((delta, i) => ({
-    label: AXES[i], stars: delta * toStar, acc: acc - estimate(delta)
+    label: AXES[i], stars: delta * toStar, acc: acc - estimate(delta),
+    u: profile.u[i], v: v[i], kind: impactKind(profile.u[i], v[i])
   }))
+  const totalShift = shift.reduce((sum, delta) => sum + delta, 0)
+  const netImpact = {stars: totalShift * toStar, acc: acc - estimate(totalShift)}
   const confidence = profile.count < 3 ? 'low' : 'normal'
   const selectionBias = acc < 0.88
   const warnings = []
   if (confidence === 'low') warnings.push(`目前只有 ${profile.count} 局成绩，估得还不稳，多录几张不同键型的谱会准很多。`)
   if (selectionBias) warnings.push('预计低于 88% 时参考性会变差（实际可能掉得更狠）。')
-  return {acc, gap96: acc - 0.96, gapStars: z * toStar, impacts, confidence, selectionBias, warnings}
+  return {acc, gap96: acc - 0.96, gapStars: z * toStar, impacts, netImpact, confidence, selectionBias, warnings}
 }
 
 // Explicit allowlist. Never spread an object from the account or play store.

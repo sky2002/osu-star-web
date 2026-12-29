@@ -1,4 +1,4 @@
-import { AXES, DEFAULT_PARAMS } from './predictor.js';
+import { AXES, DEFAULT_PARAMS, JACK_DESCRIPTION } from './predictor.js';
 import { playerName } from './score.js';
 import { localStore } from './storage.js';
 import { listen } from './connection.js';
@@ -63,7 +63,16 @@ function message(text, error = false) {
   $('message').classList.toggle('error', error);
 }
 
-function axis(label, i) {
+// Same 1.00× catalogue standard deviations as the journal. Display only.
+const V_DISPLAY_SD = [0.5061, 0.1912, 0.3886, 0.1879];
+function showAxes() {
+  const toStar = DEFAULT_PARAMS?.star_field === 'star_pub' ? 1 : DEFAULT_PARAMS?.pub_scale_a;
+  const stars = player && DEFAULT_PARAMS ? V_DISPLAY_SD.map((sd, i) => player.u[i] * sd * toStar) : [];
+  const max = Math.max(.03, ...stars.map(Math.abs));
+  $('axes').replaceChildren(...AXES.map((label, i) => axis(label, i, stars[i], max)));
+}
+
+function axis(label, i, v, max) {
   const row = document.createElement('div');
   row.className = 'axis';
   const name = document.createElement('span');
@@ -71,13 +80,13 @@ function axis(label, i) {
   const track = document.createElement('i');
   const fill = document.createElement('span');
   const value = document.createElement('b');
-  const v = player?.u[i];
-  value.textContent = !player ? '—' : Math.abs(v) < .0005 ? '≈ 0' : (v > 0 ? '+' : '') + v.toFixed(3);
-  if (player) {
+  value.textContent = v == null ? '—' : Math.abs(v) < .005 ? '0.00★' : (v > 0 ? '+' : '') + v.toFixed(2) + '★';
+  if (v != null) {
+    const u = player.u[i];
+    row.title = '原始系数 u = ' + (u > 0 ? '+' : '') + u.toFixed(3);
+    if (label === '四连振指') name.title = JACK_DESCRIPTION + '\n' + row.title;
     row.classList.add(v >= 0 ? 'positive' : 'negative');
-    // Shared symmetric scale within the profile. Values are signed bias
-    // coefficients, never shares of notes or independent star ratings.
-    fill.style.width = 50 * Math.abs(v) / Math.max(.01, ...player.u.map(Math.abs)) + '%';
+    fill.style.width = 50 * Math.abs(v) / max + '%';
     fill.style[v >= 0 ? 'left' : 'right'] = '50%';
   }
   track.append(fill);
@@ -102,7 +111,7 @@ function refresh() {
     $('source').textContent = '打歌中，返回选歌后更新档案';
     $('advice').textContent = '';
     profile = player = null;
-    $('axes').replaceChildren(...AXES.map(axis));
+    showAxes();
     preview.update(opts, player);
     return;
   }
@@ -119,9 +128,9 @@ function refresh() {
     : imported ? '匿名档案 · ' + player.n + ' 局样本　/　本机记录 · ' + profile.plays + ' 局'
     : '使用本机记录 · ' + profile.plays + ' 局';
   $('advice').textContent = player
-    ? '中线向右擅长，向左偏弱；只用来预测你本人的 ACC，谱面星数不变。' + (player.n < 3 ? '局数还少，目前只是初估，多打几局会更稳。' : '')
+    ? '遇到主打这类键型的常见谱，偏科大约相当于加减多少星。向右擅长，向左偏弱。只影响预计 ACC，谱面星数不变。' + (player.n < 3 ? '局数还少，目前只是初估，多打几局会更稳。' : '')
     : opts.autoRecord ? '保持卡片开启，打完 1–2 局即可查看个人偏科。' : '导入匿名档案或开启自动记局，查看个人偏科。';
-  $('axes').replaceChildren(...AXES.map(axis));
+  showAxes();
   preview.update({ ...opts, reminder: profile.calibration?.active ? '校准 ' + profile.calibration.samples.length + '/3'
     : profile.away ? '可校准' : '' }, player);
 }

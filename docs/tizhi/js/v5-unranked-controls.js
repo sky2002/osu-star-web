@@ -41,7 +41,7 @@ export function controls(context) {
   const pending = get('pending'), all = get('all'), progress = get('progress');
   const pause = get('pause'), stop = get('stop'), meter = get('meter');
   const running = get('running');
-  let count, active, fallback = false;
+  let count, active;
 
   function update(n = count) {
     count = n;
@@ -158,19 +158,11 @@ export function controls(context) {
     }
   }
 
-  choose.onclick = async () => {
+  // Chromium blocks osu! directories under AppData in its handle picker.
+  // Open the same directory input as the importer, within the user gesture.
+  choose.onclick = () => {
     error.hidden = true;
-    if (fallback || typeof window.showDirectoryPicker !== 'function') return input.click();
-    let directory;
-    try {
-      directory = await window.showDirectoryPicker({mode:'read'});
-    } catch (err) {
-      if (err.name === 'AbortError') return;
-      fallback = true;
-      if (err.name !== 'NotAllowedError' && navigator.userActivation?.isActive) return input.click();
-      return fail('当前浏览器不支持直接授权目录，请再点一次「选文件夹开始算」，会切到普通文件夹选择器。');
-    }
-    return run(directory);
+    input.click();
   };
   input.onchange = () => {
     const files = Array.from(input.files);

@@ -35,6 +35,7 @@ from playwright.sync_api import Error, sync_playwright
 
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
+PREVIEW = Path(os.environ.get("V5_PREVIEW_DIR", Path(__file__).resolve().parent / "out/v5-ui-preview"))
 MODEL = DOCS / "js/v5/model"
 DATA = Path(os.environ.get("V5_REFERENCE_ROOT", DOCS.parents[1] / "osu-diff")) / "data"
 GOLDEN = DATA / "cache/ssm-cpu-simd-r1/golden20"
@@ -118,6 +119,13 @@ def site(mount):
 
 @contextmanager
 def installed(playwright, exe):
+    # Use Playwright's pipe transport on hosts where the standalone CDP
+    # process fails at startup. Keep the same installed browser and headless UI.
+    if os.environ.get("V5_PLAYWRIGHT_LAUNCH") == "1":
+        with playwright.chromium.launch(executable_path=exe, headless=True) as browser:
+            browser.new_page()
+            yield browser
+        return
     # Explicit creation flags apply to both the Playwright driver and the browser.
     # A fresh profile prevents connecting to a user's active browsing session.
     with tempfile.TemporaryDirectory(prefix="v5-e2e-") as folder:
@@ -412,7 +420,7 @@ def pack_archives():
 def pack_preview(page, name):
     if os.environ.get("V5_UNRANKED_SCREENSHOT_ONLY") == "1":
         return
-    folder = Path(__file__).resolve().parent / "out/v5-ui-preview/web"
+    folder = PREVIEW / "web"
     folder.mkdir(parents=True, exist_ok=True)
     page.mouse.move(2, 2)
     page.evaluate("document.activeElement.blur(); window.scrollTo(0,0)")
@@ -527,9 +535,38 @@ def pack_switcher(page, base, screenshots=False):
     page.locator("#manual-dialog").wait_for(state="hidden")
     page.locator("#personal").wait_for()
     page.select_option("#pack-sort", "acc")
-    accs = rows.locator(".pack-acc").all_text_contents()
-    values = [float(re.search(r"([\d.]+)%", s)[1]) for s in accs]
+    def pack_acc():
+        accs = rows.locator(".pack-acc").all_text_contents()
+        return [float(re.search(r"([\d.]+)%", s)[1]) for s in accs]
+
+    values = pack_acc()
     assert len(values) == 30 and len(set(values)) > 1 and values == sorted(values, reverse=True)
+    assert page.is_disabled("#acc-peak") and "当前即巅峰" in page.inner_text("#acc-basis-note")
+    pp = page.context.new_page()
+    pp.goto(base + "/pp/")
+    pp.locator("#pp-basis").wait_for()
+    assert pp.is_disabled("button[data-basis=peak]") and "当前即巅峰" in pp.inner_text("#pp-basis-note")
+    journal = page.context.new_page()
+    load(journal, base + "/tizhi/")
+    journal.click("#cal-toggle")
+    journal.click("#cal-slider")
+    journal.fill("#cal-offset", "-0.6")
+    journal.click("#cal-apply")
+    page.locator("#acc-peak:enabled").wait_for()
+    pp.locator("button[data-basis=peak]:enabled").wait_for()
+    lower = pack_acc()
+    assert lower != values and lower == sorted(lower, reverse=True)
+    page.click("#acc-peak")
+    assert pack_acc() == values and active.get_attribute("data-index") == "2"
+    page.click("#acc-current")
+    assert pack_acc() == lower
+    journal.click("#cal-reset")
+    page.locator("#acc-peak:disabled").wait_for()
+    assert pack_acc() == values
+    pp.locator("button[data-basis=peak]:disabled").wait_for()
+    journal.close()
+    pp.close()
+    page.bring_to_front()
     page.select_option("#pack-sort", "original")
     assert active.get_attribute("data-index") == "2"
     page.click("#pack-toggle")
@@ -771,8 +808,8 @@ def realm_import(page, base, log):
 
 
 def unranked(page, base, log, screenshot):
-    # Headless Chrome cannot click the native OS dialog. Substitute only its
-    # response, a real structured-clonable FileSystemDirectoryHandle in OPFS.
+    # Exercise the real webkitdirectory input even on browsers with the
+    # File System Access API. The latter must never see an AppData selection.
     refs = json.loads((DATA / "v5-release-r1/manifest.json").read_bytes())["golden20_references"]
     charts = {i: (GOLDEN / refs[i]["file"]).read_bytes() for i in (0, 5, 11, 13)}
     md5 = {i: hashlib.md5(data).hexdigest() for i, data in charts.items()}
@@ -782,28 +819,21 @@ def unranked(page, base, log, screenshot):
     page.emulate_media(color_scheme="dark")
     page.add_init_script("""
         window.folderPicks = [];
-        if (sessionStorage.useFallback) Object.defineProperty(window, 'showDirectoryPicker', {value:undefined});
-        else window.showDirectoryPicker = async options => {
+        window.showDirectoryPicker = async options => {
             window.folderPicks.push(options.mode);
-            return (await navigator.storage.getDirectory()).getDirectoryHandle("files");
+            throw new DOMException("Blocked directory", "AbortError");
         };
     """)
     load(page, base + "/tizhi/")
-    page.evaluate("""async ([hash, data]) => {
-        const sub = (dir, name) => dir.getDirectoryHandle(name, {create:true});
-        const write = async (dir, name, bytes) => {
-            const file = await dir.getFileHandle(name, {create:true});
-            const out = await file.createWritable();
-            await out.write(bytes);
-            await out.close();
-        };
-        const root = await sub(await navigator.storage.getDirectory(), "files");
-        const folder = await sub(await sub(root, hash.slice(0,2)), hash[0]);
-        await write(folder, hash, Uint8Array.from(atob(data), ch => ch.charCodeAt(0)));
-        await write(folder, hash.slice(0,2) + "0".repeat(62), new Uint8Array(2048));
-    }""", [sha, base64.b64encode(charts[0]).decode()])
 
-    def completed():
+    def choose(directory):
+        assert "绝不上传" in page.inner_text("#unranked-privacy")
+        with page.expect_file_chooser() as picking:
+            page.click("#unranked-choose")
+        assert picking.value.element.get_attribute("id") == "unranked-files"
+        assert picking.value.element.get_attribute("webkitdirectory") is not None
+        assert page.evaluate("window.folderPicks") == []
+        picking.value.set_files(str(directory), timeout=15000)
         page.locator("#unranked-progress[data-phase=done], #unranked-error:not([hidden])").wait_for(timeout=60000)
         assert page.is_hidden("#unranked-error"), page.inner_text("#unranked-error")
 
@@ -815,17 +845,19 @@ def unranked(page, base, log, screenshot):
         page.check("#unranked-all")
         assert page.evaluate("window.folderPicks") == []
         n = len(log)
-        page.click("#unranked-choose")
-        completed()
-        assert page.evaluate("window.folderPicks") == ["read"]
+        with tempfile.TemporaryDirectory(prefix="v5-folder-") as tmp:
+            root = Path(tmp) / "files"
+            folder = root / sha[:2] / sha[0]
+            folder.mkdir(parents=True)
+            (folder / sha).write_bytes(charts[0])
+            (folder / (sha[:2] + "0" * 62)).write_bytes(bytes(2048))
+            choose(root)
         assert page.inner_text("#unranked-found") == "1"
         assert page.inner_text("#unranked-cached") == str(int(cached))
         count = int(not cached)
         assert page.inner_text("#unranked-computed") == f"{count} / {count}"
         assert page.is_visible("#starter") and page.is_disabled("#tosu")
         assert paths(log[n:]).count(S17) == count
-        if cached:
-            page.evaluate("sessionStorage.useFallback = 'yes'")
         load(page, base + "/tizhi/")
 
     # Mix an official chart, a cached one and four pending (MD5,rate) pairs.
@@ -848,20 +880,32 @@ def unranked(page, base, log, screenshot):
     wait(page, "document.querySelector('#summary').textContent.includes('待匹配 4 局')")
     assert "已匹配 2 局" in page.inner_text("#summary")
     assert page.is_visible("#unranked-guide") and "还有 4 局" in page.inner_text("#unranked-guide")
+    assert page.is_visible("#unranked-banner") and page.inner_text("#unranked-count") == "4"
     wait(main, "document.querySelector('#owner').textContent.includes('已匹配 2 / 6 局')")
+    pp = page.context.new_page()
+    pp.goto(base + "/pp/")
+    pp.locator("#unranked-reminder").wait_for()
+    assert pp.inner_text("#unranked-count") == "4"
+    link = pp.locator("#unranked-reminder a")
+    assert link.get_attribute("href") == "../tizhi/#unranked"
+    direct = page.context.new_page()
+    load(direct, link.evaluate("a => a.href"))
+    direct.locator("#unranked[open] #unranked-choose:enabled").wait_for()
+    assert direct.is_checked("#unranked-pending")
+    direct.close()
     page.bring_to_front()
-    if not page.locator("#unranked").evaluate("el => el.open"):
-        page.click("#unranked-summary")
-    page.locator("#unranked-progress").wait_for(state="attached")
+    page.click("#unranked-summary")
+    page.check("#unranked-all")
+    page.click("#unranked-summary")
+    page.click("#unranked-start")
+    page.locator("#unranked[open] #unranked-choose:focus").wait_for()
     assert page.is_checked("#unranked-pending")
-    with page.expect_file_chooser() as picking:
-        page.click("#unranked-choose")
-    assert picking.value.element.get_attribute("id") == "unranked-files"
-    picking.value.set_files(str(GOLDEN / "charts"), timeout=15000)
-    completed()
+    choose(GOLDEN / "charts")
     wait(page, "document.querySelector('#summary').textContent.includes('已匹配 6 局')")
     assert page.inner_text("#unranked-computed") == "4 / 4"
     assert page.is_hidden("#unranked-guide") and page.is_hidden("#retry")
+    assert page.is_hidden("#unranked-banner")
+    pp.locator("#unranked-reminder").wait_for(state="hidden")
     assert all(s in page.inner_text("#sources") for s in ("官方目录 1 局", "本地 Unranked 实算 5 局"))
     assert page.locator("#rows .record").count() == 6 and "1.17×" in page.inner_text("#rows")
     assert page.locator("#trend svg circle").count() >= 2 and float(page.inner_text("#level")) > 0
@@ -900,7 +944,7 @@ def unranked(page, base, log, screenshot):
     main.click("#profile [data-close]")
     mobile(page)
     if screenshot:
-        folder = Path(__file__).resolve().parent / "out/v5-ui-preview/web"
+        folder = PREVIEW / "web"
         folder.mkdir(parents=True, exist_ok=True)
         page.bring_to_front()
         page.mouse.move(2, 2)

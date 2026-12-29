@@ -68,7 +68,7 @@ done
 
 个人预测采用 V5 P1，再通过现有准度换算和 osu!mania PP 公式估算收益。官方 SR 来自截至 2026-12-01 的离线索引。实际 PP 还取决于具体判定分布。偏科影响以准度增减表示，公共星始终固定为零偏科。推荐数据只在推荐页按需读取，首次选择 DT 或全部时再加载约 6.90 MB 的完整变速读数。
 
-## tosu V5 离线插件 · 0.5.1
+## tosu V5 离线插件 · 0.5.2
 
 1. 从 [Releases](https://github.com/sky2002/osu-star-web/releases) 下载或自行构建 `osu-star-tosu.zip`。解压到 tosu 的 `static` 目录，确认有 `static/osu-star-tosu/index.html`。
 2. 启动 tosu，在[计数器列表](http://127.0.0.1:24050/)添加「osu!mania 4K 星数（V5）」，或将[卡片](http://127.0.0.1:24050/osu-star-tosu/)设为 OBS 浏览器源，建议尺寸 460 × 124。

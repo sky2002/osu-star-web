@@ -90,8 +90,10 @@ test('profile.json exports only the predictor whitelist and imports without scor
     profile: {...profile, player: 'private-player', plays: [play], file: 'private-file'},
   });
   const text = await store.exportProfile();
-  assert.doesNotMatch(text, /private-|local-id|"plays"|"chartId"|"acc"|"day"/);
-  assert.deepEqual(importAnonymousProfile(text), profile);
+  assert.doesNotMatch(text, /private-|local-id|"plays"|"chartId"|"acc"|"day"|solverVersion/);
+  const {solverVersion, ...anonymous} = profile;
+  assert.equal(solverVersion, 'ou730-n30-13');
+  assert.deepEqual(importAnonymousProfile(text), anonymous);
 });
 
 test('IndexedDB opens exactly four stores and does not announce a failed commit', async t => {
@@ -190,6 +192,29 @@ function transactionFixture() {
     },
   };
 }
+
+test('without Web Locks, concurrent tabs refit the same IndexedDB snapshot only once', async t => {
+  const navigator = globalThis.navigator ?? {};
+  Object.defineProperty(navigator, 'locks', {configurable:true, value:undefined});
+  t.after(() => { delete navigator.locks; });
+  // Distinct buses stand in for two tabs sharing one transactional backend.
+  const indexedDB = transactionFixture();
+  const tabs = await Promise.all(['main', 'pp'].map(name => openProfileStore({indexedDB, name})));
+  t.after(() => tabs.forEach(tab => tab.close()));
+  const plays = [{id:'local', acc:96}];
+  await tabs[0].saveSnapshot({profile:{level:3}, plays});
+  let fits = 0;
+  const refit = tab => tab.refitIfNeeded(p => p.level === 3, (stored, rows, {sync}) => {
+    assert.equal(sync, true);
+    assert.deepEqual(rows, plays);
+    fits++;
+    return {level:stored.level + 1};
+  });
+  assert.deepEqual(await Promise.all(tabs.map(refit)), [true, true]);
+  assert.equal(fits, 1);
+  assert.deepEqual(await tabs[1].getProfile(), {level:4});
+  assert.deepEqual(await tabs[0].listPlays(), plays);
+});
 
 test('IndexedDB adapter checks the owner in the same transaction as plays and profile', async t => {
   const options = {indexedDB: transactionFixture(), name: t.name};

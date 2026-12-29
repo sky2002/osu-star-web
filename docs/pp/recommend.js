@@ -110,7 +110,9 @@ export function rankPp(maps, profile, params, {
       const {impacts} = predictAccuracy(profile, rating, {params, method:'P1_prior'});
       for (const effect of impacts) {
         const delta = acc - display(v1 - effect.acc);
-        if (Math.abs(delta) > Math.abs(impact?.delta ?? 0)) impact = {label:effect.label, delta};
+        if (Math.abs(delta) > Math.abs(impact?.delta ?? 0)) {
+          impact = {label:effect.label, kind:effect.kind, delta};
+        }
       }
     }
     return {rank:offset + i + 1, bid, mod, sr, od, star:rating.star_pub, pp, acc, impact,

@@ -1,5 +1,5 @@
-import { $, el, paintBar, starTier } from '../../js/v5/ui.js';
-import { AXES, historicalPeak, publicLevel } from '../../js/v5/personal-predictor.js';
+import { $, el, paintBar, signed, starTier } from '../../js/v5/ui.js';
+import { AXES, JACK_DESCRIPTION, historicalPeak, publicLevel } from '../../js/v5/personal-predictor.js';
 import { createCalibrationPanel } from './v5-calibration-panel.js';
 
 const dayMs = 86400000, pageSize = 12;
@@ -32,22 +32,32 @@ function showSources(plays) {
   $('sources').hidden = !badges.length;
 }
 
-function affinities({profile,plays}) {
+// Standard deviations of v over the 22,668 V5 charts at 1.00×. Display only.
+const V_DISPLAY_SD = [0.5061, 0.1912, 0.3886, 0.1879];
+export function affinityStars(u, params) {
+  const toStar = params.star_field === 'star_pub' ? 1 : params.pub_scale_a;
+  return V_DISPLAY_SD.map((sd, i) => u[i] * sd * toStar);
+}
+
+function affinities({profile,plays,params}) {
   const bars = $('affinity-bars');
   const available = plays.some(p => p.rating?.v);
   bars.hidden = !available;
   $('affinity-note').textContent = available
-    ? '绿条擅长，红条偏弱；只用来预测你本人的 ACC，谱面星数不变。'
+    ? '遇到主打这类键型的常见谱，你的偏科大概相当于加减多少星。绿条擅长，红条偏弱；只用来预测个人 ACC，不改谱面星数。'
     : '只手填星数算不出偏科，导入成绩或选具体谱面后就会显示。';
   if (!available) return;
-  const max = Math.max(.005,...profile.u.map(Math.abs));
+  const stars = affinityStars(profile.u, params);
+  const max = Math.max(0.03, ...stars.map(Math.abs));
   bars.replaceChildren(...AXES.map((label,i) => {
-    const value = profile.u[i];
+    const value = stars[i], u = profile.u[i];
     const row = el('div','','impact'), bar = el('i','');
+    const name = el('span',label);
+    row.title = '原始系数 u = ' + (u > 0 ? '+' : '') + u.toFixed(3);
+    if (label === '四连振指') name.title = JACK_DESCRIPTION + '\n' + row.title;
     bar.append(el('em',''));
     const color = paintBar(bar,value,max);
-    const delta = Math.abs(value) < .0005 ? '0.000' : (value > 0 ? '+' : '') + value.toFixed(3);
-    row.append(el('span',label),bar,el('b',delta,color));
+    row.append(name,bar,el('b',signed(value) + '★',color));
     return row;
   }));
 }
@@ -59,7 +69,7 @@ function showPeak(peak, level) {
   const {peakLevelPub,peakDate} = peak;
   const month = peakDate.slice(0,7);
   box.title = `历史巅峰 ${peakLevelPub.toFixed(2)}★（约 ${peakDate}）`;
-  if (Math.abs(level - peakLevelPub) <= 1e-10) box.textContent = '当前即巅峰';
+  if (Math.abs(level - peakLevelPub) < .005) box.textContent = '当前即巅峰';
   else {
     const time = el('time', '（' + month + '）');
     time.dateTime = month;
@@ -176,6 +186,7 @@ function render(state, calibration) {
 
 export function createJournal(context) {
   const calibration = createCalibrationPanel(context);
+  $('affinity-jack').textContent = JACK_DESCRIPTION;
   $('more').onclick = more;
   if (globalThis.ResizeObserver) {
     let width;

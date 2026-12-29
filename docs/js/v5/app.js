@@ -1,7 +1,7 @@
 import { $, el, icon, notice, pickFiles, setup, signed, download, starTier, paintBar } from './ui.js';
 import { exampleBytes, exampleCurve, exampleRating } from './example.js';
 import { estimateDan } from './dan-scale.js';
-import { predictAccuracy } from './personal-predictor.js';
+import { JACK_DESCRIPTION, impactLabel, impactReason, predictAccuracy, profileAtPeak, publicLevel } from './personal-predictor.js';
 import { createPlots } from './plots.js';
 import { missingRates, rateBounds, selectableRates, selectRate } from './rates.js';
 import { droppedRecords, fileRecords } from '../app-import.js';
@@ -20,6 +20,8 @@ function references() {
 }
 references();
 let account, selected, rating, display, charts = [], rate = 1, loading = 0, generation = 0;
+let usePeak = false, predict;
+$('acc-jack').textContent = JACK_DESCRIPTION;
 const historyCharts = new Map();
 let nav, packItem, points = new Map();
 const plots = createPlots({onRate:(value, direction) => setRate(value,false,direction)});
@@ -45,11 +47,29 @@ nav = createPackNav(client, selectChart);
 updatePredictions();
 
 function updatePredictions() {
+  const {profile, params} = account;
+  const peak = profileAtPeak(profile, params);
+  if (peak === profile) usePeak = false;
+  const player = usePeak ? peak : profile;
+  $('acc-current').setAttribute('aria-pressed', !usePeak);
+  $('acc-peak').setAttribute('aria-pressed', usePeak);
+  $('acc-peak').disabled = peak === profile;
+  if (player?.count) {
+    const level = publicLevel(player.level, params).toFixed(2);
+    $('acc-basis-note').textContent = peak === profile ? '按当前水平估算 · 当前即巅峰'
+      : '按' + (usePeak ? '历史巅峰' : '当前水平') + ' ' + level + '★ 估算';
+  }
+  // One transient predictor for the active speed and every original-speed pack row.
+  const options = {params, method:$('method').value};
+  predict = player?.count ? total => predictAccuracy(player, total, options) : null;
   personal();
-  const method = $('method').value;
-  nav?.setEstimate(account.profile?.count
-    ? total => predictAccuracy(account.profile, total, {params:account.params, method}).acc
-    : null);
+  nav?.setEstimate(predict ? total => predict(total).acc : null);
+}
+
+function setBasis(peak) {
+  if (usePeak === peak) return;
+  usePeak = peak;
+  updatePredictions();
 }
 
 function impactDelta(n, unit = '') {
@@ -58,7 +78,7 @@ function impactDelta(n, unit = '') {
 }
 
 function personal() {
-  const active = Boolean(account.profile?.count);
+  const active = Boolean(predict);
   $('cold').hidden = active;
   $('edit').hidden = !active;
   $('personal').hidden = !active;
@@ -69,7 +89,7 @@ function personal() {
     $('warnings').textContent = $('gap').textContent = $('confidence').textContent = '';
     return;
   }
-  const result = predictAccuracy(account.profile, rating, {params:account.params, method:$('method').value});
+  const result = predict(rating);
   $('prediction').textContent = (result.acc * 100).toFixed(2) + '%';
   $('confidence').textContent = result.confidence === 'low' ? '样本少' : '基于 ' + account.matched + ' 局';
   $('confidence').title = result.confidence === 'low' ? '目前不到 3 局，估得还不稳' : '';
@@ -78,18 +98,27 @@ function personal() {
   if ($('method').value === 'P1_prior') $('gap').append(el('span',signed(result.gapStars) + '★'));
   const max = Math.max(.05,...result.impacts.map(x => Math.abs(x.stars)));
   const effects = $('impacts');
-  for (const [index,{label,stars,acc}] of result.impacts.entries()) {
+  for (const [index,impact] of result.impacts.entries()) {
+    const {label,stars,acc,kind,v} = impact;
     if (!effects.children[index]) {
       const row = el('div','','impact'), bar = el('i','');
       bar.append(el('em',''));
-      row.append(el('span',label),bar,el('b',''),el('b',''));
+      row.append(el('div','','impact-label'),bar,el('b',''),el('b',''));
       effects.append(row);
     }
-    const [,bar,starsLabel,accLabel] = effects.children[index].children;
+    const [name,bar,starsLabel,accLabel] = effects.children[index].children;
+    const reason = impactReason(kind), axis = el('span',label);
+    name.title = axis.title = impactLabel(impact) + (label === '四连振指' ? '\n' + JACK_DESCRIPTION : '');
+    name.replaceChildren(v < 0 && reason ? '少' : '',axis);
+    if (reason) name.append(el('small',reason));
     accLabel.className = paintBar(bar,stars,max);
     starsLabel.textContent = impactDelta(stars,'★');
     accLabel.textContent = impactDelta(acc*100);
   }
+  const {stars,acc} = result.netImpact;
+  $('net-stars').textContent = impactDelta(stars,'★');
+  $('net-acc').textContent = impactDelta(acc*100,'%');
+  $('net-stars').className = $('net-acc').className = stars > 0 ? 'pos' : stars < 0 ? 'neg' : '';
   const warnings = [...result.warnings];
   if ($('effects').hidden) warnings.push('只填了星数没选具体谱面，算不出四轴偏科；选谱记录或导入成绩后就能看。');
   $('warnings').textContent = warnings.join(' ');
@@ -462,6 +491,8 @@ $('feedback').onclick = () => {
 };
 $('download').onclick = () => download('v5-diagnostic.json',$('payload').textContent);
 $('dual').onchange = () => setRate(rate,true);
+$('acc-current').onclick = () => setBasis(false);
+$('acc-peak').onclick = () => setBasis(true);
 $('method').onchange = updatePredictions;
 $('dan-group').onchange = dan;
 $('dan-help').onclick = () => {

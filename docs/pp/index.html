@@ -22,7 +22,7 @@
         <h1 id="title">PP 推荐</h1>
         <p id="profile-note">结合你的预计 ACC 与官方 SR，按预期 PP 从高到低排谱</p>
       </div>
-      <div class="public">
+      <div class="public" aria-live="polite">
         <span id="level-label">96% 水平</span>
         <strong id="pp-level">—</strong>
         <a id="profile-link" href="../tizhi/">四轨手记 ↗</a>
@@ -30,14 +30,21 @@
     </section>
     <p id="status" role="status" class="notice" hidden></p>
     <section id="preview" class="panel" hidden aria-label="首次使用">
-      <div><b>还没导入个人档案</b>
+      <div id="preview-import"><b>还没导入个人档案</b>
         <p>① 先去 <a href="../tizhi/">四轨手记</a> 导入成绩（stable 拖 scores.db，lazer 先退游戏再拖 client.realm）。</p>
         <p>② 回来就能看按你偏科排的 PP 推荐；现在也可以先拖右边滑块按星数试看。</p>
+      </div>
+      <div id="preview-pending" hidden><b>成绩已导入，还缺谱面星数</b>
+        <p>补算后就能按你的水平和偏科推荐。现在可以先拖动滑块，按目标星数试看。</p>
       </div>
       <label for="target">目标 96% 水平 <output id="target-value" for="target"></output>
         <input id="target" type="range" min="0.5" max="11" value="4.5" step="0.05">
       </label>
     </section>
+    <p class="notice" id="unranked-reminder" hidden>
+      还有 <b id="unranked-count"></b> 局 Unranked 或改速成绩还没补算，高星水平和偏科可能估偏。
+      <a href="../tizhi/#unranked">去四轨手记补算 →</a>
+    </p>
     <section class="panel filters" aria-label="推荐条件">
       <div class="filter-controls">
         <div class="control">
@@ -75,6 +82,14 @@
         </label>
       </div>
       <div class="options">
+        <div class="row" id="pp-basis" hidden>
+          <span class="muted" id="pp-basis-label">预测基准</span>
+          <div class="segments" role="group" aria-labelledby="pp-basis-label">
+            <button data-basis="current" aria-pressed="true">当前水平</button>
+            <button data-basis="peak" aria-pressed="false" aria-describedby="pp-basis-note" disabled>历史巅峰</button>
+          </div>
+          <small id="pp-basis-note"></small>
+        </div>
         <label><input type="checkbox" id="exclude-played">排除已打过的谱</label>
         <label title="只显示你的偏科能帮你拉高 ACC 的谱"><input type="checkbox" id="boost">只看偏科加分谱</label>
         <button class="text" id="help"><i data-icon="help"></i>计算说明</button>
@@ -95,9 +110,9 @@
   <footer class="wrap"></footer>
   <dialog id="info">
     <div class="row heading"><h2>推荐怎么算？</h2><button class="close" data-close aria-label="关闭">×</button></div>
-    <p><strong>1. 预计 ACC 怎么来的</strong><br>按你平时过关成绩算出的当前 96% 水平和四轴偏科，推算每张谱的常态发挥 ACC（不是初见必打分，更适合横向比哪张顺手）。试看模式下默认无偏科；如果你在「四轨手记」做过水平校准，只会调整当前水平，不改偏科。</p>
+    <p><strong>1. 预计 ACC 怎么来的</strong><br>根据你的 96% 水平和四轴偏科，推算每张谱的常态发挥。「当前水平」看现在上手稳吃哪些图；「历史巅峰」按你历史最强那段时间的水平来估（仍是常态发挥，不是反复凹出来的最高分 PB）。切换只影响本页推荐，不改偏科和档案；手记里的手感校准只调整当前水平，试看模式默认无偏科。</p>
     <p><strong>2. PP 和客户端口径</strong><br>预期 PP 根据预计 ACC、官方 SR 和物件数算出。stable 显示常规 ScoreV1 ACC，lazer 显示换算后的 305 ACC 且额外计入长条尾判；两边算 PP 时都会按经验比例折算成 320（彩 300）准度。筛选项里的「最低预计 ACC」按所选客户端过滤，且会自动排掉常态预计低于 88%（容易掉分、参考性差）的谱。</p>
-    <p><strong>3. 星差和偏科怎么看</strong><br>V5 谱面星固定按零偏科算，所有人看同一张谱都一样；卡片里的星差是「官方 SR − V5 谱面星」，越正说明官方标星越高、相对越好拿 PP。「偏科主因」标的是影响最大的一项键型：绿字帮你拉高多少个百分点，红字拖低多少个百分点；勾选「只看偏科加分谱」会只留四轴合起来能帮你提分的图。</p>
+    <p><strong>3. 星差和偏科怎么看</strong><br>V5 谱面星对所有人都一样；卡片上的星差是「官方 SR − V5 谱面星」，越正说明官方标星越高、相对越容易出 PP。「偏科主因」标出影响最大的一项：绿字对你有利（吃到强项，或这张谱少你的短板），红字对你不利（踩到短板，或没吃到强项）。勾选「只看偏科加分谱」会只留四项合起来帮你提分的图。<br><span id="pp-jack"></span></p>
     <p><strong>4. 收录范围与误差说明</strong><br>只收录常规 4K Ranked 谱，已排除 SV 变速谱、故事板谱和超出模型范围的谱；「排除已打过的谱」按谱面与倍速严格对应。离线官方 SR 版本 <span id="sr-version"></span>，目录截至 <span id="cutoff"></span>。实际结算 PP 还会受你本局彩黄比（320/300 分布）和官方 PP 算法更新影响。</p>
   </dialog>
   <template id="card">

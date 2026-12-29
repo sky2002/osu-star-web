@@ -1,20 +1,40 @@
 import { $, notice } from '../../js/v5/ui.js';
+import { pendingUnranked, shouldRemindUnranked } from '../../js/v5/unranked-reminder.js';
 
 export function wireUnranked(context) {
   const panel = $('unranked'), guide = $('unranked-guide');
   let update, pending = 0;
-  panel.ontoggle = async () => {
-    if (!panel.open || update) return;
+  async function loadControls() {
     try {
       const {controls} = await import('./v5-unranked-controls.js');
       update ??= controls(context);
       update(pending);
     } catch { notice('无法加载本地批算面板，请刷新后重试。', true); }
+  }
+  panel.ontoggle = () => {
+    if (panel.open && !update) loadControls();
   };
+
+  async function openPending() {
+    panel.open = true;
+    if (!update) await loadControls();
+    if (!panel.open || !update) return;
+    const mode = $('unranked-pending'), choose = $('unranked-choose');
+    if (!mode.checked && !mode.disabled) mode.click();
+    panel.scrollIntoView({block:'start', behavior:matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
+    (choose.disabled ? $('unranked-summary') : choose).focus({preventScroll:true});
+  }
+  $('unranked-start').onclick = openPending;
+  const followHash = () => {
+    if (location.hash === '#unranked') openPending();
+  };
+  window.addEventListener('hashchange', followHash);
+  followHash();
+
   return state => {
-    if (state.demo) return;
-    pending = state.plays.filter(p => !p.incomplete && !p.excluded && !p.needsReplay &&
-      p.source !== 'manual' && !Number.isFinite(p.rating?.star_pub)).length;
+    pending = state.demo ? 0 : pendingUnranked(state.plays);
+    $('unranked-banner').hidden = !shouldRemindUnranked(state, pending);
+    $('unranked-count').textContent = pending;
     guide.hidden = !pending;
     guide.textContent = pending ? `还有 ${pending} 局缺星数，选一下谱面文件夹就能把它们算进水平和偏科。` : '';
     update?.(pending);

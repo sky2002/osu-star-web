@@ -1,6 +1,8 @@
 // Shared by both V5 previews. UI and persisted rows use UTC milliseconds and
 // percent (96.5). Only the solver boundary converts accuracy to a fraction.
 import {onlineId} from './v5-accounts.js';
+import {offsetProfile} from './v5-calibration.js';
+import {fitProfile, needsSolverUpgrade, SOLVER_VERSION} from '../../js/v5/personal-predictor.js';
 
 const noop = () => {};
 const key = ({md5, rate}) => md5 + '@' + Math.round(rate * 100);
@@ -31,12 +33,21 @@ function fitRow(p) {
   return {rating: p.rating, acc: p.acc / 100, timestamp: p.at, md5: p.md5, rate: p.rate};
 }
 
-async function solve(plays, params) {
+function solve(plays, params, calibration, {sync = false} = {}) {
   const rows = plays.filter(p => usable(p.rating)).map(fitRow);
   if (!rows.length) return null;
-  if (rows.length > 100 && typeof Worker !== 'undefined') return offload({job: 'fit', rows, params});
-  const {fitProfile} = await import('../../js/v5/personal-predictor.js');
-  return fitProfile(rows, params, {history: true});
+  function finish(workerFit) {
+    // A worker may still be serving the previous release during an upgrade.
+    const profile = workerFit?.solverVersion === SOLVER_VERSION
+      ? workerFit : fitProfile(rows, params, {history: true});
+    if (!Number.isFinite(calibration?.delta)) return profile;
+    const shifted = offsetProfile(profile, calibration.delta, params);
+    shifted.calibration = {...calibration, ...shifted.calibration};
+    return shifted;
+  }
+  if (!sync && rows.length > 100 && typeof Worker !== 'undefined')
+    return offload({job: 'fit', rows, params}).then(finish);
+  return finish();
 }
 
 function summary(plays, player, profile, warnings, importedCharts = [], demo = false) {
@@ -294,8 +305,19 @@ async function ratingsFor(rows, charts, {store, client, onProgress = noop}, warn
 // Protect the read/fit/write cycle across tabs. saveSnapshot also checks the
 // owner in its IndexedDB transaction on browsers without Web Locks.
 export function withProfileLock(store, update) {
-  const locks = store.persistent && globalThis.navigator?.locks;
-  return locks ? locks.request('osu-star-v5-local:fit', async () => update()) : update();
+  return store.withProfileLock ? store.withProfileLock(update) : update();
+}
+
+// Re-read under the same lock as imports and calibration. A solver change
+// needs only the matched rows, never a catalog rescan or a write to plays.
+export function upgradeProfile({store, params}) {
+  return store.refitIfNeeded(needsSolverUpgrade, (saved, plays, options) => {
+    const matched = plays.filter(p =>
+      !p.incomplete && !p.excluded && !p.needsReplay &&
+      (p.source === 'manual' || p.verifiedTotal) &&
+      Number.isFinite(p.at) && Number.isFinite(p.acc) && p.acc >= 0 && p.acc <= 100);
+    return solve(matched, params, saved.calibration, options);
+  });
 }
 
 function addScores(rows, selected) {
@@ -469,18 +491,21 @@ async function merge(parsed, options) {
   if (partial) warnings.push(`${partial} 局判定数与整谱不符，已跳过。`);
   if (selected.some(p => p.od != null)) warnings.push('DA 回放按原谱 OD 重判。仅换算六档时，仍会保留自定义判定窗的影响。');
   const saved = await store.getProfile();
-  if (!updates.length && (saved?.history || !plays.some(p => usable(p.rating)))) {
+  const upgrade = needsSolverUpgrade(saved);
+  if (!updates.length && ((!upgrade && saved?.history) || !plays.some(p => usable(p.rating)))) {
     return summary(plays, player, saved, warnings, importedCharts);
   }
   // Importing an unrelated pending play or an identical score must not
   // discard calibration. A changed fit needs a new historical baseline.
-  const keepCalibration = saved?.calibration && !updates.some(play => {
+  // The pre-upgrade check of old preview rows is part of the migration.
+  const keepCalibration = saved?.calibration && ((upgrade && options.verifyCounts) || !updates.some(play => {
     const old = savedRows.get(play.id);
     if (!usable(old?.rating)) return usable(play.rating);
     return dirty.has(play.id) || !usable(play.rating) ||
       JSON.stringify(fitRow(old)) !== JSON.stringify(fitRow(play));
-  });
-  const profile = keepCalibration ? saved : await solve(plays, params);
+  }));
+  const profile = keepCalibration && !upgrade ? saved
+    : await solve(plays, params, keepCalibration && saved.calibration);
   if (saved?.calibration && !keepCalibration) warnings.push('有效成绩已变化，已退出水平校准并按历史成绩重新拟合。');
   await store.saveSnapshot({player, plays: updates, profile});
   // Keep a bounded working set for subsequent drops. Never retain rejected,

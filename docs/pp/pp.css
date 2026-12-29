@@ -7,6 +7,8 @@ h1 { margin: 4px 0 1px; font: 750 36px/1.32 var(--number); }
 #preview { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: var(--gap); }
 #preview p { margin-top: 4px; color: var(--muted); font-size: 13px; }
 #preview a, output { color: var(--accent); font-weight: bold; }
+#unranked-reminder a { display: inline-block; color: var(--accent); font-weight: 600; }
+#unranked-reminder a:hover { text-decoration: underline; }
 #preview label { flex: 0 1 40%; font-weight: 600; }
 #target { display: block; padding: 0; width: 100%; margin: 0; height: 34px; }
 output { float: right; font: 700 20px/1.2 var(--number); }
@@ -16,7 +18,10 @@ output { float: right; font: 700 20px/1.2 var(--number); }
 .control > span { color: var(--muted); font-weight: 500; font-size: 13px; }
 .segments { display: flex; background: var(--layer); border-radius: 10px; padding: 4px; }
 .segments button { padding: 4px 16px; color: var(--muted); border: none; border-radius: 7px; }
-.segments [aria-pressed=true] { color: var(--on-accent); background: var(--accent); }
+.segments button[aria-pressed=true] { color: var(--on-accent); background: var(--accent); }
+#pp-basis { flex-wrap: wrap; font-size: 13px; }
+#pp-basis button { padding-inline: 12px; }
+#pp-basis-note:empty { display: none; }
 #min-acc, #query { background: var(--layer); height: 38px; }
 #min-acc { font-weight: 600; padding-block: 4px; }
 #query { font-size: 14px; padding-left: 38px; box-shadow: none; }
@@ -35,7 +40,7 @@ output { float: right; font: 700 20px/1.2 var(--number); }
 #results[aria-busy=true] { opacity: .55; transition: opacity .12s .16s; }
 .pp-card {
   display: grid; align-items: center; gap: 18px;
-  grid-template-columns: 42px minmax(0,1fr) 185px 146px 120px 115px;
+  grid-template-columns: 42px minmax(0,1fr) 185px 172px 120px 115px;
   padding: 14px 18px; font-size: 13px; background: var(--surface);
   border-radius: 14px; border: 1px solid var(--line); box-shadow: var(--shadow);
 }
@@ -51,11 +56,12 @@ output { float: right; font: 700 20px/1.2 var(--number); }
 .map h3, .difficulty, .credits { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .map h3 { font-size: 17px; line-height: 1.5; }
 .difficulty { font-size: 14px; margin: 2px 0; }
-.credits, .influence span, .comparison, .expected div + div span { color: var(--muted); }
+.credits, .influence > span, .comparison, .expected div + div span { color: var(--muted); }
 .comparison strong { color: var(--tier); font: 650 18px/1.45 var(--number); }
 .comparison b { color: var(--ink); font-weight: 600; }
 .comparison span { margin-left: 3px; font-size: 12px; }
 .influence b { display: block; margin-top: 3px; font-size: 14px; }
+.influence b span { white-space: nowrap; }
 .expected { text-align: right; padding-right: 8px; }
 .expected div:first-child { color: var(--accent); font-weight: 600; font-size: 17px; }
 .expected strong { font: 700 31px/1.25 var(--number); letter-spacing: -.035em; }
@@ -68,7 +74,8 @@ output { float: right; font: 700 20px/1.2 var(--number); }
 .pagination { margin: 20px auto; justify-content: center; gap: 20px; }
 #page { color: var(--muted); }
 @media (max-width: 1080px) {
-  .pp-card { grid-template-columns: 34px minmax(0,1fr) 165px 132px 102px 96px; padding-inline: 12px; gap: 12px; }
+  .pp-card { grid-template-columns: 34px minmax(0,1fr) 165px 158px 102px 96px; padding-inline: 12px; gap: 12px; }
+  .influence b { font-size: 13px; }
   .expected { padding: 0; }
   .segments button { padding-inline: 12px; }
   .filter-controls { gap: 14px; }
@@ -82,7 +89,7 @@ output { float: right; font: 700 20px/1.2 var(--number); }
   .rank, .map, .expected, .links { grid-row: span 2; }
   .comparison { grid-column: 3; grid-row: 1; }
   .influence { grid-column: 3; grid-row: 2; }
-  .influence span { display: none; }
+  .influence > span { display: none; }
   .influence b { margin: 0; }
   .public { font-size: 13px; }
 }
@@ -100,6 +107,9 @@ output { float: right; font: 700 20px/1.2 var(--number); }
   .filters { padding: 12px; }
   .filter-controls { grid-template-columns: 1fr 1.25fr auto; gap: 10px; }
   .options { gap: 8px 14px; margin-top: 10px; }
+  #pp-basis { flex-basis: 100%; gap: 6px; }
+  #pp-basis button { padding-inline: 8px; }
+  #pp-basis-note { font-size: 12px; }
   .pp-card { grid-template-columns: 24px minmax(0,1fr) auto; gap: 11px 9px; padding: 13px; }
   .rank, .map, .expected { grid-row: 1; }
   .rank { font-size: 17px; align-self: start; line-height: 24px; }
@@ -127,6 +137,7 @@ output { float: right; font: 700 20px/1.2 var(--number); }
   .tags { gap: 4px; }
   .tags span { font-size: 11px; padding: 2px 6px; }
   .public { margin: 0; display: block; font-size: 12px; }
+  #level-label time { display: block; }
   #profile-link { font-size: 12px; }
   .filter-controls { grid-template-columns: 1fr 1.12fr; }
   .search { grid-column: 1 / -1; grid-row: 2; }
@@ -137,7 +148,10 @@ output { float: right; font: 700 20px/1.2 var(--number); }
   .filters { position: relative; }
   .options { justify-content: space-between; column-gap: 8px; padding-top: 9px; }
   .options label { font-size: 12px; }
-  .comparison { gap: 8px; font-size: 12px; }
+  .comparison { grid-column: 1 / -1; gap: 8px; font-size: 12px; }
+  .influence { grid-column: 1 / -1; grid-row: 3; display: flex; gap: 8px; align-items: baseline; }
+  .influence > span { display: inline; font-size: 12px; }
+  .links { grid-row: 4; }
   .rank { font-size: 15px; }
   .map h3 { font-size: 14px; }
   .pp-card { gap: 10px 6px; }

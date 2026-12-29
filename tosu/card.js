@@ -1,4 +1,4 @@
-import { DEFAULT_PARAMS, explain } from './predictor.js';
+import { DEFAULT_PARAMS, explain, impactLabel, impactReason } from './predictor.js';
 
 // W2 stores the audited, equal-rank PAVA fit after merging gaps below 0.05.
 // Keep the full-precision s17 experimental scale separate from public stars.
@@ -58,18 +58,22 @@ export function starTheme(star) {
   return star < 4 ? 'jade' : star < 7 ? 'amber' : star < 9 ? 'coral' : 'iris';
 }
 
-export function predictionLine({ acc, gap, axis, delta, confidence, selectionBias = acc < 88, warnings = [] }, n) {
+export function predictionLine({ acc, gap, axis, delta, kind, confidence, selectionBias = acc < 88, warnings = [] }, n) {
   const neutral = Math.abs(delta) < .005;
+  const absent = !neutral && (kind === 'weakness_avoid' || kind === 'strength_absent');
   const cause = neutral ? '偏科影响小'
+    : kind ? impactLabel({ label: axes[axis], kind }) + ' ' + signed(delta) + '%'
     : axes[axis] + (delta > 0 ? '优势 ' : '偏弱 ') + signed(delta) + '%';
   const initial = confidence == null ? n > 0 && n < 3 : confidence === 'low';
   const caution = [initial && '初估', selectionBias && '低准度仅供参考'].filter(Boolean).join('·');
-  const impact = neutral ? cause : axes[axis] + (delta > 0 ? '拉高 ' : '拉低 ') +
-    Math.abs(delta).toFixed(2) + (selectionBias ? ' 点' : ' 个百分点');
-  // Keep both warnings in the fixed OBS row, even for a two-digit impact on 多押叠.
-  const compactImpact = initial && selectionBias && !neutral ? axes[axis] + signed(delta) + '点' : null;
+  const impact = neutral ? cause
+    : absent ? '少' + axes[axis] + '·' + impactReason(kind) + ' ' + signed(delta) + '点'
+    : axes[axis] + (delta > 0 ? '拉高 ' : '拉低 ') + Math.abs(delta).toFixed(2) + (selectionBias ? ' 点' : ' 个百分点');
+  // Keep the reason and both warnings inside the 460×124 OBS card.
+  const compactImpact = selectionBias && !neutral && (initial || absent)
+    ? axes[axis] + signed(delta) + '点' + (absent ? '\n' + impactReason(kind) : '') : null;
   return { acc: acc.toFixed(2) + '%', gap: '距 96% ' + signed(gap) + '%',
-    cause, impact, compactImpact, caution, cautionTitle: warnings.join('\n') };
+    cause, impact, absent, compactImpact, caution, cautionTitle: warnings.join('\n') };
 }
 
 export function cardView({ current, phase, entry, error }, {
@@ -139,5 +143,6 @@ export function renderCard(view, doc = document) {
   el('cause').title = cause ? cause + '，表示该轴对本谱预计 ACC 的影响（百分点）' : '';
   el('gap').title = gap ? gap + '，表示预计 ACC 与 96% 的差距（百分点）' : '';
   el('gap').className = gap.includes('-') ? 'below' : '';
-  el('cause').className = cause.includes('-') ? 'weak' : cause.includes('+') ? '' : 'neutral';
+  el('cause').className = view.prediction?.absent ? 'absent'
+    : cause.includes('-') ? 'weak' : cause.includes('+') ? '' : 'neutral';
 }

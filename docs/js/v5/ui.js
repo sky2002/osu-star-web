@@ -1,7 +1,7 @@
 import { paintSky } from './skyline.js';
 import { V5WorkerClient } from './worker-client.js';
 import { openProfileStore } from './profile-store.js';
-import { AXES, DEFAULT_PARAMS, normalizeParams } from './personal-predictor.js';
+import { AXES, DEFAULT_PARAMS, needsSolverUpgrade, normalizeParams } from './personal-predictor.js';
 import { fetchCachedBytes } from './wasm-loader.js';
 
 export const $ = id => document.getElementById(id);
@@ -187,7 +187,7 @@ export async function setup({journal = false, pp = false, onState, onDrop, getCh
   let client;
   const {params, key} = await calibration();
   const store = await openProfileStore({modelVersion:'s17-da70da5a/' + key});
-  let revision = 0, busy = false;
+  let revision = 0, latestRefresh, busy = false;
   const local = store.persistent ? '数据只存在当前浏览器，不会上传；评星、手记、PP 推荐共用这份档案。'
     : '当前浏览器禁用了本地存储（如无痕模式），关掉页面后数据会清空，也无法跨页同步。';
   $('local-info').textContent = local;
@@ -195,16 +195,34 @@ export async function setup({journal = false, pp = false, onState, onDrop, getCh
   if (key === 'future-plugin-r1') $('storage').append(' · 个人预测暂用备用参数');
   const context = {store, params, get client() { return client ??= new V5WorkerClient(); },
     choosePlayer, onProgress: msg => notice(msg)};
-  async function refresh() {
-    const rev = ++revision;
+  // A save notification can supersede the initial read. Keep setup waiting
+  // until the latest snapshot has actually reached onState.
+  function refresh() {
+    latestRefresh = readState(++revision);
+    return latestRefresh;
+  }
+  async function readState(rev) {
     const [player, profile, plays] = await Promise.all([store.getPlayer(), store.getProfile(), store.listPlays()]);
-    if (rev !== revision) return;
+    if (rev !== revision) return latestRefresh;
+    const upgrade = needsSolverUpgrade(profile);
     // Older previews could fit imported plays without an object count. Check
     // their cached counts locally before displaying or exporting that fit.
-    if (rev === 1 && plays.some(p => p.source !== 'manual' && p.rating && !p.verifiedTotal)) {
+    if ((rev === 1 || upgrade) && plays.some(p => p.source !== 'manual' && p.rating && !p.verifiedTotal)) {
       const {refreshHistory} = await import('../../tizhi/js/v5-import.js');
-      await refreshHistory({store, params});
-      return refresh();
+      await refreshHistory({store, params, verifyCounts:true});
+      return rev === revision ? refresh() : latestRefresh;
+    }
+    if (upgrade && plays.some(p => p.rating)) {
+      try {
+        const {upgradeProfile} = await import('../../tizhi/js/v5-import.js');
+        const updated = await upgradeProfile({store, params});
+        if (rev !== revision) return latestRefresh;
+        if (updated) return refresh();
+      } catch (error) {
+        // A blocked worker or failed write must not hide the existing profile.
+        console.warn('V5 profile upgrade deferred', error);
+        if (rev !== revision) return latestRefresh;
+      }
     }
     const total = plays.length, matched = profile?.count ?? 0;
     $('owner').textContent = (player || (total ? '本机手填' : '尚未建档')) + ' · 已匹配 ' + matched + ' / ' + total + ' 局';

@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {gunzipSync} from 'node:zlib';
 import {
   AXES, createPriorScorer, exportAnonymousProfile, fitProfile, historicalPeak,
-  importAnonymousProfile, normalizeParams, predictAccuracy, publicLevel,
+  impactLabel, importAnonymousProfile, normalizeParams, predictAccuracy, profileAtPeak, publicLevel,
 } from '../docs/js/v5/personal-predictor.js';
 import {offsetProfile, recalibrate, restoreProfile} from '../docs/tizhi/js/v5-calibration.js';
 import {createPpLibrary, neutralProfile, playedKeys, rankPp} from '../docs/pp/recommend.js';
@@ -74,6 +74,67 @@ function map(i, rate = 1) {
 }
 const maps = AXES.map((_, i) => map(i));
 
+test('a peak forecast changes only level and never overwrites calibration, v1 or the current forecast', () => {
+  const current = offsetProfile(fit, -.3, params);
+  const snapshot = structuredClone(current);
+  const file = exportAnonymousProfile(current);
+  const expected = current.history[current.peakIndex].level;
+  const target = maps[0].rating;
+  const prior = predictAccuracy(current, target, {params});
+  const peak = profileAtPeak(Object.freeze(current), params);
+  assert.deepEqual(peak, {...snapshot, level:expected});
+  for (const key of ['u', 'beta', 'cov6', 'history', 'calibration']) assert.equal(peak[key], current[key]);
+  const higher = predictAccuracy(peak, target, {params});
+  assert.ok(higher.acc > prior.acc);
+  assert.equal(higher.acc, createPriorScorer(peak, params)(target));
+  assert.deepEqual(predictAccuracy(current, target, {params}), prior);
+  assert.deepEqual(current, snapshot);
+  assert.deepEqual(exportAnonymousProfile(current), file);
+  assert.deepEqual(restoreProfile(current), fit);
+
+  const {peakDate, peakIndex, peakLevelPub, ...legacy} = current;
+  assert.equal(profileAtPeak(legacy, params).level, expected);
+  const anonymous = importAnonymousProfile(file);
+  assert.equal(anonymous.history, undefined);
+  const byMonth = profileAtPeak(anonymous, params);
+  assert.equal(byMonth.level, (peakLevelPub - params.pub_scale_b) / params.pub_scale_a);
+  near(byMonth.level, expected);
+  near(predictAccuracy(byMonth, target, {params}).acc, higher.acc);
+  assert.deepEqual(exportAnonymousProfile(anonymous), file);
+});
+
+test('the peak option is disabled without a higher peak, with a 0.005 public-star threshold', () => {
+  const pub = normalizeParams({...params, star_field:'star_pub'});
+  const current = {...base, level:5};
+  for (const p of [null, current, {...current, peakLevelPub:4}, {...current, peakLevelPub:5},
+    {...current, peakLevelPub:5.00499}, {...current, count:0, peakLevelPub:6}]) {
+    assert.equal(profileAtPeak(p, pub), p);
+  }
+  assert.equal(profileAtPeak({...current, peakLevelPub:5.005}, pub).level, 5.005);
+  assert.equal(profileAtPeak({...current, peakLevelPub:6, peakIndex:0, history:[{level:5.4}]}, pub).level, 5.4);
+  const same = {...fit, level:fit.history[fit.peakIndex].level};
+  assert.equal(profileAtPeak(same, params), same);
+});
+
+test('axis signs explain favourable and unfavourable absences, net ACC removes all axes at once', () => {
+  const player = {...fit, u:[.12,.19,-.31,-.32]};
+  const rating = {...maps[0].rating, v:[.35,-.6,-.8,.24]};
+  for (const method of ['P1_prior','P2_prior_gh']) {
+    const result = predictAccuracy(player, rating, {params, method});
+    const neutral = predictAccuracy({...player, u:[0,0,0,0]}, rating, {params, method});
+    assert.deepEqual(result.impacts.map(x => x.kind), ['strength_hit','strength_absent','weakness_avoid','weakness_hit']);
+    assert.deepEqual(result.impacts.map(impactLabel),
+      ['长条（强项）','少常规多押叠（没吃到强项）','少四连振指（避短板）','技巧（踩短板）']);
+    assert.deepEqual(result.impacts.map(x => x.u), player.u);
+    assert.deepEqual(result.impacts.map(x => x.v), rating.v);
+    assert.ok(neutral.impacts.every(x => x.kind === 'neutral'));
+    assert.deepEqual(neutral.netImpact, {stars:0, acc:0});
+    near(result.netImpact.stars, result.impacts.reduce((sum, x) => sum + x.stars, 0));
+    near(result.netImpact.acc, result.acc - neutral.acc);
+    assert.notEqual(result.netImpact.acc, result.impacts.reduce((sum, x) => sum + x.acc, 0));
+  }
+});
+
 test('each axis changes PP ordering at fixed official SR and fixed u=0 public stars', () => {
   for (const [i, name] of AXES.entries()) {
     const player = {...base, u:AXES.map((_, j) => i === j ? .17 : 0)};
@@ -138,6 +199,23 @@ test('real W8 × PP join, exact DT out11, lazy 16 shards, filters, ordered pages
   }});
   const nm = await library('nm');
   assert.equal(nm.length, 18660);
+  // Real NM loadings and representative player coefficients for the two
+  // reported cases. No personal score records are embedded in this fixture.
+  for (const [bid, u, axis, kind, label, acc, delta] of [
+    [429194, [.205,.29,.12,.16], 1, 'strength_absent', '少常规多押叠（没吃到强项）', .9847567184181992, -.0008977127355724868],
+    [5823667, [.1,-.05,-.4,.1], 2, 'weakness_avoid', '少四连振指（避短板）', .9534924817304137, .009494385687480511],
+  ]) {
+    const candidate = nm.find(map => map.bid === bid);
+    const player = {...neutralProfile(5,params), count:40, u};
+    const single = predictAccuracy(player, candidate.rating, {params});
+    assert.equal(single.impacts[axis].kind, kind);
+    near(single.acc, acc);
+    near(single.impacts[axis].acc, delta);
+    const [card] = rankPp([candidate], player, params).results;
+    assert.equal(impactLabel(card.impact), label);
+    near(card.impact.delta, delta);
+    near(card.acc, acc);
+  }
   assert.equal(paths.filter(p => p.includes('by-md5')).length, 0);
   const [dt, all] = await Promise.all([library('dt'), library('all')]);
   assert.equal(dt.length, 18664);

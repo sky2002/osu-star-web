@@ -723,6 +723,25 @@ test('0/1/2/3+ cold start, <88% selection bias, gap and leave-one-axis-out ACC c
   assert.equal(high.caution, '');
 });
 
+test('the card distinguishes avoided weaknesses from missing strengths, including low ACC with both warnings', () => {
+  const base = solvePlayer(P, GOLD.history.slice(0, 2));
+  const nodes = {}, doc = { getElementById: key => nodes[key] ??= { dataset: {} } };
+  for (const [u, kind, reason] of [[-.35, 'weakness_avoid', '避短板'], [.35, 'strength_absent', '没吃到强项']]) {
+    const player = { ...base, u: [0, u, 0, 0] };
+    for (const low of [false, true]) {
+      const chart = { ...result, v: [0, -.5, 0, 0], star_hm: player.theta + (low ? 1.5 : 0), s: 1 };
+      const forecast = explain(P, player, chart);
+      assert.equal(forecast.kind, kind);
+      assert.equal(forecast.selectionBias, low);
+      assert.equal(Math.sign(forecast.delta), -Math.sign(u));
+      renderCard(cardView({ current: selection(frame()), entry: { result: chart } }, { player }), doc);
+      assert.ok(nodes.cause.title.includes('少多押叠（' + reason + '）'));
+      assert.ok(nodes.cause.textContent.includes(reason) && nodes.cause.textContent.includes('多押叠'));
+      assert.equal(nodes.caution.textContent, low ? '初估·低准度仅供参考' : '初估');
+    }
+  }
+});
+
 test('P1-1: 1–2 plays and a low forecast expose both warnings through predictor, card and DOM', () => {
   const nodes = {};
   const doc = { getElementById: key => nodes[key] ??= { dataset: {} } };
@@ -1145,9 +1164,11 @@ test('release checks the offline dependency graph, exact byte counts and exclude
     'unranked-batch.js', 'unranked-cache.js', 'unranked-panel.js', 'unranked-scan.js',
     'vendor/README.md', 'vendor/realm-reader.mjs']) assert.ok(report.includes(' ' + file + '\n'));
   assert.doesNotMatch(report, /fixtures|profile\.json|player\.js|settings\.json|s29|\.onnx|ort\.wasm|sl-worker|legacy|\.realm\b|scores\.db/);
-  assert.match(source('metadata.txt'), /^Version: 0\.5\.1$/m);
+  assert.match(source('metadata.txt'), /^Version: 0\.5\.2$/m);
+  assert.doesNotMatch(source('unranked-panel.js'), /showDirectoryPicker/);
+  assert.match(source('setup.html'), /id="scanFiles" webkitdirectory/);
   for (const file of ['README.md', 'setup.html']) {
-    assert.match(source(file), /0\.5\.1\b/);
+    assert.match(source(file), /0\.5\.2\b/);
     assert.match(source(file), /历史巅峰/);
     assert.match(source(file), /osu-star-tosu\b/);
     assert.doesNotMatch(source(file), /osu-star-tosu-v5/);
@@ -1930,6 +1951,19 @@ if (process.env.TOSU_V5_CHROME === '1') test('Chrome · offline tosu, stable, li
     }
     assert.deepEqual(themes, new Set(['dark', 'light']));
     assert.equal(await evaluate('profile().plays'), 0);
+    assert.ok(await evaluate(`(async () => {
+      const { predictionLine, cardView, renderCard } = await import('./card.js');
+      const box = card('card'), row = card('prediction');
+      box.classList.add('with-curve');
+      if (box.offsetWidth !== 460 || box.offsetHeight !== 124) return false;
+      for (const n of [2, 4]) for (const acc of [84, 89]) for (const kind of ['weakness_avoid', 'strength_absent']) {
+        const delta = kind === 'weakness_avoid' ? 10.25 : -10.25;
+        const prediction = predictionLine({ acc, gap: acc - 96, axis: 1, delta, kind }, n);
+        renderCard({ ...cardView({}), prediction }, box.ownerDocument);
+        if (row.scrollWidth > row.clientWidth || row.scrollHeight > row.clientHeight) return false;
+      }
+      return true;
+    })()`), 'the main reason and both warnings must fit the compact OBS row');
     // A settings-only session must also work on a cold, custom-speed chart.
     await evaluate("document.getElementById('overlay').remove(); ui('calReset').click(); ui('calStart').click()");
     await until(() => sockets.size === 1, 'only the settings listener remains');
@@ -1983,7 +2017,9 @@ if (process.env.TOSU_V5_CHROME === '1') test('Chrome · offline tosu, stable, li
     near(imported.player.theta, expected.profile.player.theta);
     near(imported.player.beta, expected.profile.player.beta);
     imported.player.u.forEach((v, i) => near(v, expected.profile.player.u[i]));
-    assert.equal(await evaluate("ui('axes').querySelectorAll('.axis').length"), 4);
+    const stars = imported.player.u.map((u, i) => u * [.5061, .1912, .3886, .1879][i] * P.pub_scale_a);
+    assert.deepEqual(await evaluate("Array.from(ui('axes').querySelectorAll('.axis b'), b => b.textContent)"),
+      stars.map(v => Math.abs(v) < .005 ? '0.00★' : (v > 0 ? '+' : '') + v.toFixed(2) + '★'));
     assert.equal(await evaluate("ui('calLevel').textContent"), '3.49★');
     assert.ok(await evaluate("ui('awayHint').textContent.includes(profile().away + ' 天') && profile().away >= 14"));
     assert.equal(readerRequests, 1);
@@ -2068,34 +2104,43 @@ async function chromeUnranked({ evaluate, command, wait }) {
         [1, 1.5].map(rate => ratingKey(digest(text), rate))))})); }
       finally { local.close(); }
     };
-    window.saveMap = async (dir, file, text) => {
-      const handle = await dir.getFileHandle(file, { create:true });
-      const w = await handle.createWritable();
-      await w.write(new TextEncoder().encode(text));
-      await w.close();
-    };
-    window.rootDir = await navigator.storage.getDirectory();
-    const songs = await rootDir.getDirectoryHandle('Songs', { create:true });
-    const set = await songs.getDirectoryHandle('set', { create:true });
-    await saveMap(set, 'a.osu', ${JSON.stringify(a)});
-    await saveMap(set, 'b.osu', ${JSON.stringify(b)});
-    await saveMap(set, 'sound.mp3', 'ignored');
     window.authorizations = [];
-    window.showDirectoryPicker = async opts => { authorizations.push(opts.mode); return songs; };
+    window.showDirectoryPicker = async () => {
+      authorizations.push('native');
+      throw new DOMException('Blocked under AppData', 'AbortError');
+    };
+    window.selectFolder = entries => {
+      ui('scanFiles').onclick = event => {
+        event.preventDefault();
+        if (!entries) return ui('scanFiles').dispatchEvent(new Event('cancel'));
+        const dt = new DataTransfer();
+        for (const [path, text] of entries) {
+          const file = new File([text], path.split('/').at(-1));
+          Object.defineProperty(file, 'webkitRelativePath', { value: path });
+          dt.items.add(file);
+        }
+        authorizations.push(entries[0][0].split('/')[0]);
+        ui('scanFiles').files = dt.files;
+        ui('scanFiles').dispatchEvent(new Event('change'));
+      };
+    };
     window.previewData = () => ['star', 'dan', 'acc'].map(id => ui('preview').contentDocument.getElementById(id).textContent);
     window.stableImport = () => dropDb('${stable.toString('base64')}');
     stableImport();
   })()`);
-  await wait("!ui('unranked').hidden && ui('unrankedCount').textContent.includes('另有 24 局')");
+  await wait("!ui('unranked').hidden && ui('unrankedCount').textContent.includes('还有 24 局')");
   assert.deepEqual(await evaluate('authorizations'), []);
   assert.deepEqual(await evaluate('cachedRatings()'), []);
   assert.ok(await evaluate("ui('scanPlayed').checked && !ui('scanAll').checked && ui('scanFiles').webkitdirectory"));
   await evaluate("ui('dbApply').click()");
   await wait("profile().summary?.matched === 12 && !ui('scanPick').disabled");
   const before = await evaluate('[profile().player, previewData()]');
-  await evaluate("ui('scanThreads').value = '2'; ui('scanPick').click()");
+  await evaluate("selectFolder(null); ui('scanPick').click()");
+  assert.ok(await evaluate("!ui('scanPick').disabled && ui('scanStop').hidden"));
+  await evaluate(`selectFolder([['Songs/set/a.osu', ${JSON.stringify(a)}], ['Songs/set/b.osu', ${JSON.stringify(b)}],
+    ['Songs/set/sound.mp3', 'ignored']]); ui('scanThreads').value = '2'; ui('scanPick').click()`);
   await wait("ui('scanStatus').textContent.includes('补算完成') && profile().summary?.unranked === 24");
-  assert.deepEqual(await evaluate('authorizations'), ['read']);
+  assert.deepEqual(await evaluate('authorizations'), ['Songs']);
   assert.ok(await evaluate("ui('dbSummary').textContent.includes('已采用 36 局（含本地 Unranked 24 局）')"));
   assert.ok(await evaluate("ui('scanStop').hidden && ui('scanProgress').position === 1 && ui('scanStatus').textContent.includes('项/秒')"));
   assert.ok(await evaluate("ui('axes').querySelectorAll('.axis').length === 4 && ui('calLevel').textContent.endsWith('★')"));
@@ -2145,7 +2190,7 @@ async function chromeUnranked({ evaluate, command, wait }) {
   await evaluate("ui('dbApply').click()");
   await wait("ui('dbChoose').hidden && profile().summary?.matched === 36");
   assert.deepEqual(await evaluate('profile().player'), player);
-  assert.deepEqual(await evaluate('authorizations'), ['read']);
+  assert.deepEqual(await evaluate('authorizations'), ['Songs']);
   // Request more than two IDB batches and ensure malformed stored arrays
   // cannot be used on a future import.
   assert.deepEqual(await evaluate(`(async () => {
@@ -2174,11 +2219,7 @@ async function chromeUnranked({ evaluate, command, wait }) {
     for (let i = realmBytes.indexOf(old); i !== -1; i = realmBytes.indexOf(old, i + value.length)) realmBytes.write(value, i);
   }
   await evaluate(`(async () => {
-    const files = await rootDir.getDirectoryHandle('files', { create:true });
-    const bucket = await files.getDirectoryHandle('${sha.slice(0, 2)}', { create:true });
-    const dir = await bucket.getDirectoryHandle('${sha[0]}', { create:true });
-    await saveMap(dir, '${sha}', ${JSON.stringify(c)});
-    window.showDirectoryPicker = async opts => { authorizations.push(opts.mode); return files; };
+    selectFolder([['files/${sha.slice(0, 2)}/${sha[0]}/${sha}', ${JSON.stringify(c)}]]);
     dropDb('${realmBytes.toString('base64')}', 'client.realm');
   })()`);
   await wait("!ui('dbChoose').hidden && ui('dbAccount').length > 2");
@@ -2186,22 +2227,14 @@ async function chromeUnranked({ evaluate, command, wait }) {
   assert.ok(await evaluate("ui('dbApply').disabled && !ui('scanPick').disabled"));
   await evaluate("ui('scanPick').click()");
   await wait("profile().summary?.kind === 'lazer' && profile().summary.unranked === 1");
-  assert.deepEqual(await evaluate('authorizations'), ['read', 'read']);
+  assert.deepEqual(await evaluate('authorizations'), ['Songs', 'files']);
   assert.ok(await evaluate("ui('scanStatus').textContent.includes('已检查 1 个文件')"));
   assert.ok(!await evaluate(`JSON.stringify(localStorage).includes('${sha}')`));
 
-  // Fallback through an actual FileList. Stop while a dual-worker full
-  // directory run is active and verify at least one committed cache entry.
+  // Stop a dual-worker full directory run and verify at least one committed cache entry.
   await evaluate(`(() => {
-    window.showDirectoryPicker = undefined;
-    const dt = new DataTransfer();
     const base = ${JSON.stringify(a)};
-    for (let i = 0; i < 200; i++) dt.items.add(new File([base + '\\n//' + i], 'map' + i + '.osu'));
-    ui('scanFiles').onclick = e => {
-      e.preventDefault();
-      ui('scanFiles').files = dt.files;
-      ui('scanFiles').dispatchEvent(new Event('change'));
-    };
+    selectFolder(Array.from({length: 200}, (_, i) => ['files/map' + i + '.osu', base + '\\n//' + i]));
     const observer = new MutationObserver(() => {
       if (/实算 [1-9]/.test(ui('scanStatus').textContent) && !ui('scanStop').hidden) {
         observer.disconnect();

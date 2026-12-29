@@ -19,6 +19,11 @@ const charts = [
 const play = (id, acc, day = 0) => ({chartId: String(id), rating: charts[id], acc, day})
 const sample = [play(0, .93), play(1, .90, 13), play(0, .975, 14), play(2, .95, 15), play(4, .989, 42), play(0, .96, 56)]
 const gh = {method: 'P2_prior_gh'}
+function anonymousFields({solverVersion, ...rest}) {
+  assert.equal(solverVersion, 'ou730-n30-13')
+  return rest
+}
+
 function near(value, expected) {
   assert.ok(Math.abs(value - expected) < 1e-12, `${value} vs ${expected}`)
 }
@@ -69,7 +74,7 @@ test('optional local trend uses the fitted time nodes and stays out of profile.j
   assert.equal(p.peakDate, '1970-02-26')
   assert.equal(p.peakIndex, 3)
   const restored = importAnonymousProfile(json)
-  assert.deepEqual(restored, {...fitProfile(sample), peakLevelPub, peakMonth:'1970-02'})
+  assert.deepEqual(restored, {...anonymousFields(fitProfile(sample)), peakLevelPub, peakMonth:'1970-02'})
   assert.deepEqual(exportAnonymousProfile(restored), file)
   assert.deepEqual(exportAnonymousProfile({...fitProfile(sample), history:p.history}), file)
   for (const patch of [{peakStarPub:null}, {peakStarPub:-1}, {peakMonth:'2026-13'}, {peakMonth:'2026-03-13'}]) {
@@ -119,7 +124,7 @@ test('W4 base64 M1_v5, lam_v5, Unix seconds, prior_cnt and out11 consume only sl
   }))
   const p = fitProfile(rows, params)
   assert.deepEqual(p, {...fitProfile(sample), paramsVersion: params.version})
-  assert.deepEqual(importAnonymousProfile(exportAnonymousProfile(p)), p)
+  assert.deepEqual(importAnonymousProfile(exportAnonymousProfile(p)), anonymousFields(p))
   const out = pack(charts[1])
   const expected = predictAccuracy(p, charts[1], {...gh, params})
   for (const i of [0, 2, 3, 4, 10]) out[i] += 200
@@ -189,9 +194,9 @@ test('anonymous profile JSON has no score, map or account data and validates the
   const p = fitProfile(sample)
   const file = exportAnonymousProfile({...p, player: 'secret-user', history: sample, chartId: 'secret-chart'})
   const text = JSON.stringify(file)
-  assert.doesNotMatch(text, /secret-|history|day|chartId|rating|"acc"/)
-  assert.deepEqual(importAnonymousProfile(text), p)
-  assert.deepEqual(importAnonymousProfile(file), p)
+  assert.doesNotMatch(text, /secret-|history|day|chartId|rating|"acc"|solverVersion/)
+  assert.deepEqual(importAnonymousProfile(text), anonymousFields(p))
+  assert.deepEqual(importAnonymousProfile(file), anonymousFields(p))
   assert.throws(() => importAnonymousProfile({...file, version: 100}))
   file.player.cov6[0] = -1
   assert.throws(() => importAnonymousProfile(file), /cov6/)

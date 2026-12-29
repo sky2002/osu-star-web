@@ -10,6 +10,7 @@
   <title>四轨星图 · osu!mania 4K 谱面评星 V5</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="css/v5.css">
+  <link rel="stylesheet" href="css/v5-chart.css">
 </head>
 <body>
   <header id="header"></header>
@@ -124,9 +125,10 @@
             <button class="text" id="edit" data-profile hidden>管理档案<i data-icon="arrow"></i></button>
           </div>
           <div id="acc-info" class="help-info muted" hidden>
-            <p><strong>常态发挥参考，不是初见必打分</strong>：按你平时最好的过关成绩、当前水平和四轴偏科推算，最适合横向比较哪张谱更顺手、哪张踩短板。</p>
-            <p><strong>谱面星数与个人星数分开算</strong>：左侧的 V5 谱面星数固定按零偏科算，所有人看同一张谱都一样；右侧结合你偏科算出的个人星差（考虑了你偏科后的难度变化）只用来预测你本人的 ACC，不会改谱面星数。</p>
-            <p><strong>偏科与低分说明</strong>：四项各自单独和“无偏科”对比算出，不能直接相加；显示「+微量 / -微量」代表变化不到 0.005。预计低于 88% 时，因玩家平时多半只留过关成绩（选择偏差），实际可能掉得更狠。</p>
+            <p><strong>预计 ACC 看的是常态发挥，不是反复凹出来的最高分（PB）。</strong>选「当前」看现在上手大概稳打多少；选「巅峰」按你历史最强那段时间的水平来估，仍保留你的四轴偏科。切换后曲包清单的预计 ACC 也会跟着变，但不会改动你的本机档案。</p>
+            <p><strong>谱面星数人人一样，个人星差只用来算你自己的预计 ACC。</strong>前面带「少」字（如「少四连振指」）表示这张谱里这类键型比常见谱少——少你的短板会帮你加分，少你的强项则会略降一点。</p>
+            <p>单看每一行是这项键型单独帮你拉高或拉低了多少，四项之间有联动不能直接硬加；真正算进预计 ACC 的总偏科看最下面那行「四项净偏科合计」。「+微量 / -微量」代表变化不到 0.005；预计低于 88% 时，因为平时大多只留过关成绩，实际准度可能掉得更狠。</p>
+            <p id="acc-jack"></p>
           </div>
           <div id="cold">
             <div aria-hidden="true" class="lanes"><b></b><b></b><b></b><b></b><i data-icon="user"></i></div>
@@ -138,12 +140,20 @@
             </div>
           </div>
           <div id="personal" hidden>
+            <div id="acc-basis" class="row">
+              <div class="pills" role="group" aria-label="预测基准" aria-describedby="acc-basis-note">
+                <button id="acc-current" aria-pressed="true">当前</button>
+                <button id="acc-peak" aria-pressed="false" disabled>巅峰</button>
+              </div>
+              <span class="small muted" id="acc-basis-note"></span>
+            </div>
             <div class="row acc-number"><strong id="prediction"></strong><span id="confidence" class="badge"></span></div>
             <p id="gap"></p>
             <div id="effects">
               <div class="row effect-title"><h3>个人偏科影响</h3><span class="muted">个人星差 / ACC 增减</span></div>
               <div id="impacts"></div>
-              <p class="small muted">绿条帮你提分，红条拖后腿；四项各自算，不能直接相加。</p>
+              <div id="net-impact" class="row"><strong>四项净偏科合计</strong><b id="net-stars"></b><b id="net-acc"></b></div>
+              <p class="small muted">绿条对你有利（吃到强项，或少打短板），红条对你不利（踩到短板，或没吃到强项）。上面四项各自单独算，总影响看「四项净偏科合计」。</p>
             </div>
             <p id="warnings" class="warn small"></p>
           </div>
