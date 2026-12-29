@@ -206,7 +206,7 @@
     if (pos!==size) throw Error("谱面条目被截断。");
     return result;
   }
-  async function parseArchive(input) {
+  async function parseArchive(input, {onInvalidMap} = {}) {
     const bytes=toBytes(input), d=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
     const u16=p=>d.getUint16(p,true), u32=p=>d.getUint32(p,true);
     if (bytes.length<22 || bytes.length>512*MB) throw Error("谱面包为空、被截断或超过 512 MiB。");
@@ -245,7 +245,11 @@
         if (externalStoryboard) map.is_sb=true;
         maps.push(map);
       }
-      catch (err) { if (err.code==="non4k") skipped++; else throw err; }
+      catch (err) {
+        if (err.code==="non4k") skipped++;
+        else if (onInvalidMap) onInvalidMap(err);
+        else throw err;
+      }
     }
     maps.warnings=skipped ? [`谱面包中的 ${skipped} 张非四轨谱已跳过。`] : [];
     if (!maps.length) maps.warnings.push("谱面包中没有可用的 mania 四轨谱面。");

@@ -102,6 +102,8 @@ export async function scanDirectory(source, {
     for (const hash of target?.replayFileHashes ?? []) if (digest.test(hash)) replayNames.add(hash.toLowerCase());
   }
   const precise = targets && known.size === targets.size;
+  const describe = await import('./v5-dan5-catalog.js')
+    .then(module => module.loadDan5Describer()).catch(() => null);
   let last = -Infinity, lookup, batch = [], queue = [];
   async function tick() {
     signal?.throwIfAborted();
@@ -135,7 +137,10 @@ export async function scanDirectory(source, {
     seen.set(id, is_sb);
     if (is_sb) stats.sb++;
     const chart = {md5:id, file, is_sv:map.is_sv, is_sb, title:map.title.slice(0, 256),
+      version:map.difficulty.slice(0, 256).trimEnd(),
       n_obj:map.notes.length, n_ln:map.notes.reduce((n, note) => n + (note.end > note.time), 0)};
+    const dan5 = !map.is_sv && !is_sb && describe?.(bytes, id);
+    if (dan5) chart.dan5 = dan5;
     if (lookup && !map.is_sv && !is_sb) {
       for (const name of targets?.get(id)?.replayFileHashes ?? []) {
         if (!digest.test(name)) continue;

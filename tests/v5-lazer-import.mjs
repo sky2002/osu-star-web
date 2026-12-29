@@ -109,7 +109,16 @@ test('an .osr alone fits by counts, adding just the chart upgrades it once witho
   const again = await importHistory([replay], ctx);
   assert.equal(again.profile.count, 1);
   assert.equal(again.plays[0].acc, 800 / 9);
-  assert.doesNotMatch(JSON.stringify(await ctx.store.listPlays()), /replayFile|frames|TestLazer/);
+  const stored = await ctx.store.listPlays();
+  // Two native MAXs and one miss. The replay's new 200 is only for the journal.
+  assert.equal(first.plays[0].accV2, 2 / 3);
+  for (const p of [paired.plays[0], again.plays[0], stored[0]]) {
+    assert.equal(p.accV2, (2 * 305 + 200) / (3 * 305));
+  }
+  for (const {ratioClient, ratioV1, ratioApp} of [first.plays[0], paired.plays[0], again.plays[0], stored[0]]) {
+    assert.deepEqual([ratioClient, ratioV1, ratioApp], ['lazer', 2 / 3, 2 / 3]);
+  }
+  assert.doesNotMatch(JSON.stringify(stored), /replayFile|frames|TestLazer/);
 });
 
 test('files/ recognizes extensionless chart/replay by bounded prefix, never reading full media', async t => {

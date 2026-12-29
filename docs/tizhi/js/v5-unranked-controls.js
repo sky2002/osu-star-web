@@ -50,7 +50,7 @@ export function controls(context) {
     choose.disabled = !!active || empty;
     const hint = active ? '随时可以点停止，算完的会留着，下次再选同一目录接着算。'
       : empty ? '目前没有缺星成绩。如果想提前算星，可以选右边「提前算完目录里的未收录 4K 谱」。'
-      : '算过的谱、SV 变速谱和故事板谱会自动跳过；本地只存星数结果，不复制原谱。';
+      : '算过的星数会留着，SV 变速谱和故事板谱会自动跳过；只在本地存结果，不复制原谱。';
     get('hint').textContent = hint + (context.store.persistent ? '' : '本地存储不可用，关闭此页后结果将丢失。');
   }
   get('modes').onchange = () => {

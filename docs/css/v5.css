@@ -187,9 +187,14 @@ h2 .icon, summary .icon { width: 20px; height: 20px; color: var(--accent); }
 .pills button { background: transparent; padding: 4px 13px; border-radius: 18px; font-size: 13px; color: var(--muted); }
 .pills button[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); border-color: transparent; }
 .local-panel h2 .icon, .trend-panel h2 .icon { color: var(--violet); }
+/* The curve redraws on the next frame after a viewport resize. */
+#curve svg { max-width: 100%; }
 /* Personal estimates and independent reference grade */
 .analysis { grid-template-rows: 1fr auto; }
 .acc { display: flex; flex-direction: column; }
+#acc-basis .pills { flex: 0 0 auto; }
+#acc-basis .pills button { flex: 1 0 auto; }
+#acc-basis-note { flex-basis: 100%; }
 #cold { text-align: center; margin: auto; padding: 12px 0 18px; }
 .lanes { position: relative; margin: auto; display: flex; justify-content: center; gap: 7px; width: 180px; height: 65px; align-items: center; }
 .lanes b { width: 5px; height: 21px; border-radius: 10px; background: var(--edge); transform: skewX(-12deg); }
@@ -416,6 +421,8 @@ pre { background: var(--bg); padding: 16px; white-space: pre-wrap; overflow-wrap
   .rate-chart > h2 { display: flex; margin-bottom: 8px; }
   .pills { width: 100%; }
   .pills button { flex: 1; border-radius: 10px; padding-inline: 0; }
+  #acc-basis .pills { flex-grow: 1; }
+  #acc-basis .pills button { padding-inline: 9px; }
   .dan select { min-height: 40px; }
   .journal .cover { align-content: center; }
   .journal .cover p span { display: block; }

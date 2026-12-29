@@ -1,6 +1,7 @@
 // Pure osu!mania 4K PP math, empirical gap_sqrt ScoreV1 <-> 320-acc conversion,
 // offline calibration, pp-index.json.gz validation/loading, and fast local filter/sort engine (DOM-free).
 import { ladderLabel, ladderStar, logSlope, reverseNote, yOf } from './acc-ladder.js';
+import { GAP_SQRT_COEFFS, gapCoeffsFor, gapSqrtRaw } from './v5/rates.js';
 import {
   ALLOWED_MODEL_VERSIONS,
   catalogBase,
@@ -8,6 +9,7 @@ import {
   getCatalogManifest,
 } from './v4-catalog.js';
 
+export { GAP_SQRT_COEFFS, gapCoeffsFor, gapSqrtRaw };
 export const PP_INDEX_TIMEOUT_MS = 15000;
 export const PP_INDEX_SCALE = 100000;
 export const PP_INDEX_COLS = Object.freeze([
@@ -42,15 +44,6 @@ export const DURATION_SLIDER_STEP_S = 15;
 export const RATIO_DIFF_MIN_V4_STAR = 2.0;
 export const PP_SKILL_MIN = 0.5;
 export const PP_SKILL_MAX = 11.0;
-
-// Empirical gap_sqrt coefficients: gap(A) = c0 + c1 * sqrt(1 - A) + c2 * (1 - A).
-// Calibrated on real ranked osu!mania 4K scores; A_pp = clip(A - max(0, gap(A) + deltaU), 0, 1).
-export const GAP_SQRT_COEFFS = Object.freeze({
-  stableNm: Object.freeze([0.006233, 0.136526, -0.175263]),
-  stableDt: Object.freeze([0.007534, 0.110501, -0.136718]),
-  lazerV1: Object.freeze([0.007025, 0.121700, -0.146835]),
-  lazer305: Object.freeze([0.001677, 0.109118, -0.136002]),
-});
 
 // Empirical Bayes shrinkage strength & clamp for personal accuracy-gap offset delta_{g,u}.
 // Negative deltaU => higher rainbow ratio => smaller V1-to-PP gap => higher A_pp.
@@ -153,18 +146,6 @@ export function requiredPpAccForTargetPp(targetPp, starRating, totalHits, { modM
 }
 
 // ---------------------------------------------------------------- gap_sqrt ScoreV1 <-> PP 320-acc & Lazer 305-acc
-
-export function gapCoeffsFor({ client = 'stable', rate = 1, mod = null } = {}) {
-  if (client === 'lazer') return GAP_SQRT_COEFFS.lazerV1;
-  const isDt = mod === 'dt' || (isNum(rate) && rate > 1.25);
-  return isDt ? GAP_SQRT_COEFFS.stableDt : GAP_SQRT_COEFFS.stableNm;
-}
-
-export function gapSqrtRaw(acc, coeffs) {
-  const a = clamp(isNum(acc) ? acc : 0, 0, 1);
-  const loss = 1 - a;
-  return coeffs[0] + coeffs[1] * Math.sqrt(loss) + coeffs[2] * loss;
-}
 
 function forwardGapSqrt(acc, coeffs, deltaU = 0) {
   const a = clamp(isNum(acc) ? acc : 0, 0, 1);

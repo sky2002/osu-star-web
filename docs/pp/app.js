@@ -4,6 +4,8 @@ import {pendingUnranked, shouldRemindUnranked} from '../js/v5/unranked-reminder.
 
 let worker, state, pendingState, generation = 0, frame, ratesReady = false, loadRates = false;
 let mod = 'nm', client = 'stable', page = 1, basis = 'current', peak;
+let estimateMode = 'typical', hasImports;
+const missingRatio = new Set(), pairedClients = new Set();
 const results = $('results'), empty = $('empty'), pager = document.querySelector('.pagination');
 const count = n => n.toLocaleString('en-US');
 const ppDetail = new Intl.NumberFormat('en-US', {maximumFractionDigits:2});
@@ -11,7 +13,7 @@ const template = $('card').content.firstElementChild;
 template.querySelector('.curve').insertAdjacentHTML('afterbegin', icon('pulse'));
 $('pp-jack').textContent = JACK_DESCRIPTION;
 
-function card(row) {
+function card(row, deltaU) {
   const node = template.cloneNode(true);
   const find = selector => node.querySelector(selector);
   const write = (selector, text) => {
@@ -49,13 +51,32 @@ function card(row) {
   write('.expected b', (row.acc * 100).toFixed(2) + '%');
   find('.official').href = 'https://osu.ppy.sh/beatmaps/' + row.bid;
   find('.official').title = '在 osu! 官网查看或下载谱面';
-  find('.curve').href = '../#b=' + row.bid + (row.mod === 'nm' ? '' : '&mod=' + row.mod.toUpperCase());
-  find('.curve').title = '在四轨星图查看 ' + row.mod.toUpperCase() + ' 曲线';
+  const curve = find('.curve');
+  const link = '../#b=' + row.bid + (row.mod === 'nm' ? '' : '&mod=' + row.mod.toUpperCase());
+  if (client === 'lazer') {
+    curve.href = link + '&client=lazer&od=' + row.od + (basis === 'peak' ? '&basis=peak' : '');
+    // PP uses only the loaded Ranked rates. Keep its offset out of shareable URLs.
+    if (state.profile) curve.onclick = event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      try {
+        sessionStorage.setItem('v5-curve-ratio', JSON.stringify({href:curve.href, deltaU}));
+      } catch { /* The chart page can always estimate from its own local plays. */ }
+    };
+  } else curve.href = link + (basis === 'peak' ? '&basis=peak' : '');
+  curve.title = '在四轨星图查看 ' + row.mod.toUpperCase() + ' 曲线';
   return node;
 }
 
 function failure(message) {
+  // A version mismatch can leave valid but incompatible manifests cached
+  // inside the worker. Retry the whole join against a fresh snapshot.
+  worker?.terminate();
+  worker = null;
+  pendingState = state;
+  const retryRates = loadRates || ratesReady;
+  loadRates = ratesReady = false;
   $('pp-estimate').hidden = true;
+  $('pp-estimate').setAttribute('aria-busy','false');
   results.replaceChildren();
   results.setAttribute('aria-busy','false');
   pager.hidden = true;
@@ -64,8 +85,6 @@ function failure(message) {
   empty.hidden = false;
   empty.querySelector('p').textContent = message;
   $('retry').textContent = '重试';
-  const retryRates = loadRates;
-  loadRates = false;
   $('retry').onclick = () => { loadRates = retryRates; request(); };
 }
 
@@ -75,7 +94,9 @@ function renderEstimate({scope, estimate, estimateMs}) {
   ratesReady = scope === 'all';
   loadRates = false;
   panel.dataset.scope = scope;
+  panel.dataset.estimateMode = estimateMode;
   panel.dataset.ms = estimateMs;
+  $('estimate-note').hidden = estimateMode !== 'upper';
   $('estimate-scope').textContent = ratesReady ? '全 Mod 估算（同图取最高）' : '仅 NM 估算';
   const level = !state.profile ? '按试看水平' : basis === 'peak' ? '按历史巅峰' : '按当前水平';
   $('estimate-basis').textContent = level + ' · ' + client;
@@ -95,13 +116,37 @@ function renderEstimate({scope, estimate, estimateMs}) {
     $('mix-counts').textContent = `HT ${ht} / NM ${nm} / DT ${dt}`;
     for (const [name, n] of Object.entries(modCounts)) $('mix-' + name).style.flexGrow = n;
   }
+  panel.setAttribute('aria-busy','false');
   panel.hidden = false;
+}
+
+function showRatio(ratio) {
+  const note = $('profile-note'), status = $('ratio-note');
+  status.textContent = '';
+  note.removeAttribute('title');
+  if (!ratio || !state.profile || !hasImports) return;
+  if (ratio.count) {
+    status.textContent = '已计入个人彩黄比（' + count(ratio.count) + ' 局）';
+    // A smaller gap between ScoreV1 and 320 means more rainbow 300s.
+    const points = -ratio.deltaU * 100;
+    note.title = Math.abs(points) < .005 ? '你的 320 准度和同水平平均差不多'
+      : '你的 320 准度比同水平平均' + (points > 0 ? '高' : '低') + '约 ' + Math.abs(points).toFixed(2) + ' 个百分点';
+  } else if (missingRatio.has(client)) {
+    status.textContent = '还没算进个人彩黄比（去四轨手记重拖一次成绩库就能补上）';
+  } else if (pairedClients.has(client)) {
+    status.textContent = '当前范围还没对上你的成绩，彩黄比先按全服平均算';
+  } else {
+    status.textContent = '还没有 ' + client + ' 的彩黄比记录，先按全服平均算';
+  }
+  status.prepend(el('span', ' · '));
 }
 
 function render(data) {
   if (data.id !== generation) return;
   if (data.error) return failure(data.error);
   renderEstimate(data);
+  if (data.estimateOnly) return;
+  showRatio(data.ratio);
   $('sr-version').textContent = data.officialSrVersion;
   $('cutoff').textContent = data.sourceCutoff;
   $('progress').textContent = '按预期 PP 从高到低 ↓';
@@ -123,35 +168,36 @@ function render(data) {
       request();
     };
   }
-  results.replaceChildren(...data.results.map(card));
+  results.replaceChildren(...data.results.map(row => card(row, data.ratio.deltaU)));
   Object.assign(results.dataset, {client, mod, basis, page, total:data.total, ms:data.ms, scanned:data.scanned});
   results.setAttribute('aria-busy','false');
 }
 
-function request(number = 1) {
+function request(number = 1, estimateOnly = false) {
   const id = ++generation;
-  results.setAttribute('aria-busy','true');
-  empty.hidden = true;
-  if (!ratesReady && (mod !== 'nm' || loadRates)) {
-    $('load-rates').disabled = true;
-    $('progress').textContent = '正在加载变速谱面数据（约 6.90 MB）…';
-  } else if (!results.children.length) $('progress').textContent = '正在加载 NM 目录…';
+  $('pp-estimate').setAttribute('aria-busy','true');
+  // If a filter or page change is still in flight, keep that list request too.
+  if (results.getAttribute('aria-busy') === 'true') estimateOnly = false;
+  if (!estimateOnly) {
+    page = number;
+    results.setAttribute('aria-busy','true');
+    empty.hidden = true;
+    if (!ratesReady && (mod !== 'nm' || loadRates)) {
+      $('load-rates').disabled = true;
+      $('progress').textContent = '正在加载变速谱面数据（约 6.90 MB）…';
+    } else if (!results.children.length) $('progress').textContent = '正在加载 NM 目录…';
+  }
   cancelAnimationFrame(frame);
   frame = requestAnimationFrame(() => {
     if (!state) return;
     if (!worker) {
       worker = new Worker(new URL('./worker.js', import.meta.url), {type:'module'});
       worker.onmessage = ({data}) => render(data);
-      worker.onerror = () => {
-        worker.terminate();
-        worker = null;
-        loadRates ||= ratesReady;
-        ratesReady = false;
-        pendingState = state;
-        failure('PP 推荐模块加载失败，请检查网络后点重试。');
+      worker.onerror = event => {
+        if (event.currentTarget === worker) failure('PP 推荐没加载出来，检查下网络再点重试。');
       };
     }
-    const options = {client, mod, loadRates, page:number, minAcc:Number($('min-acc').value),
+    const options = {client, mod, loadRates, page, estimateMode, estimateOnly, minAcc:Number($('min-acc').value),
       boost:$('boost').checked, excludePlayed:$('exclude-played').checked,
       peakLevel:basis === 'peak' ? peak.level : null,
       target:$('target').valueAsNumber, query:$('query').value};
@@ -200,19 +246,38 @@ function onState({profile, params, plays, matched, demo}) {
   // Never forward raw scores or identities, even to the local ranking worker.
   const player = matched ? {paramsVersion:profile.paramsVersion, count:matched,
     level:profile.level, u:profile.u, beta:profile.beta} : null;
-  const seen = plays.filter(row => /^[a-f0-9]{32}$/i.test(row.md5)).map(({md5,rate}) => ({md5,rate}));
+  missingRatio.clear();
+  pairedClients.clear();
+  const seen = [];
+  for (const p of plays) {
+    if (!/^[a-f0-9]{32}$/i.test(p.md5)) continue;
+    const {md5, rate, source, ratioClient, ratioV1, ratioApp} = p;
+    const hasSource = source === 'stable' || source === 'lazer';
+    // A pending import may have valid six-count fractions for just a few
+    // notes. Wait for the journal to verify a complete play at this rate.
+    const eligible = hasSource && p.verifiedTotal > 0 && p.verifiedTotal === p.total &&
+      !p.incomplete && !p.excluded && !p.needsReplay;
+    if (eligible && ratioClient) pairedClients.add(ratioClient);
+    if (eligible && ratioApp == null && (source === 'stable' ? !p.splitJudgements
+      : !p.allowLegacy && (p.splitJudgements || p.sourceKind === 'lazer-rejudge'))) {
+      missingRatio.add(source);
+    }
+    seen.push({md5, rate, ratioClient:eligible ? ratioClient : undefined, ratioV1, ratioApp, hasSource});
+  }
+  hasImports = seen.some(p => p.hasSource);
   state = pendingState = {params, profile:player, plays:seen};
   $('preview').hidden = !!player;
   $('preview-import').hidden = !!pending;
   $('preview-pending').hidden = !pending;
   showBasis();
   if (player) {
-    $('profile-note').textContent = '基于 ' + count(matched) + ' 局成绩 · ' +
-      (matched < 3 ? '局数较少，仅供参考' : player.u.some(Boolean) ? '已计入你的四轴偏科' : '暂未估出偏科') +
+    $('profile-summary').textContent = '基于 ' + count(matched) + ' 局成绩 · ' +
+      (matched < 3 ? '局数较少，仅供参考' : player.u.some(Boolean) ? '已计入你的四轴偏科' : '还没估出偏科') +
       (profile.calibration ? ' · 当前水平已校准' : '');
   } else {
-    $('profile-note').textContent = '试看模式 · 暂未计入个人偏科';
+    $('profile-summary').textContent = '试看模式 · 未计入个人偏科';
   }
+  showRatio();
   $('exclude-played').disabled = !seen.length;
   $('boost').disabled = !player?.u.some(Boolean);
   for (const input of [$('boost'), $('exclude-played')]) {
@@ -232,6 +297,10 @@ for (const group of document.querySelectorAll('.segments')) {
       showBasis();
     } else {
       for (const b of group.children) b.setAttribute('aria-pressed', b === choice);
+      if (choice.dataset.estimateMode) {
+        estimateMode = choice.dataset.estimateMode;
+        return request(page, true);
+      }
       if (choice.dataset.mod) mod = choice.dataset.mod;
       else client = choice.dataset.client;
     }

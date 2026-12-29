@@ -541,6 +541,15 @@ def pack_switcher(page, base, screenshots=False):
 
     values = pack_acc()
     assert len(values) == 30 and len(set(values)) > 1 and values == sorted(values, reverse=True)
+    assert active.locator(".pack-acc").inner_text() == "ACC " + page.inner_text("#prediction")
+    stars = active.get_attribute("data-star")
+    page.click("#acc-lazer")
+    converted = pack_acc()
+    assert converted == sorted(converted, reverse=True) and converted != values
+    assert active.get_attribute("data-star") == stars
+    assert active.locator(".pack-acc").inner_text() == "ACC " + page.inner_text("#prediction")
+    page.click("#acc-stable")
+    assert pack_acc() == values and active.get_attribute("data-index") == "2"
     assert page.is_disabled("#acc-peak") and "当前即巅峰" in page.inner_text("#acc-basis-note")
     pp = page.context.new_page()
     pp.goto(base + "/pp/")
@@ -761,7 +770,12 @@ def scores_import(page, log, *, recover=False):
     if recover:
         assert "未完局 1 局" in page.inner_text("#summary") and page.is_hidden("#retry")
         assert page.inner_text("#rows").count("未完局") == 1
-    measured = traffic(log[n:], elapsed(start))
+    # The summary paints before the separate five-skill assets finish loading.
+    # Keep timing the import, but account for every completed response.
+    import_ms = elapsed(start)
+    wait(page, "document.querySelectorAll('#dan5-cards .dan5-card').length === 5")
+    assert page.is_visible("#dan5") and page.is_hidden("#dan5-error")
+    measured = traffic(log[n:], import_ms)
     assert page.inner_text("#name") == "V5-Tester"
     assert "1.50×" in page.inner_text("#rows") and "1.00×" in page.inner_text("#rows")
     shards = [p for p in paths(log[n:]) if "/by-md5/" in p]

@@ -55,8 +55,8 @@
       <div id="unranked-modes" role="radiogroup" aria-label="补算范围">
         <label>
           <input type="radio" name="unranked" value="pending" id="unranked-pending" checked>
-          <strong>只算我打过的缺星成绩 <b>推荐</b></strong>
-          <small>只算你成绩单里缺星的谱，按实际打的倍速算，快且准。</small>
+          <strong>只补算我打过的谱 <b>推荐</b></strong>
+          <small>按实际打的倍速补算星数，顺带补齐旧成绩缺的键型。</small>
         </label>
         <label>
           <input type="radio" name="unranked" value="all" id="unranked-all">
@@ -121,6 +121,29 @@
         <p id="trend-info" class="help-info muted" hidden>曲线按每 14 天（UTC 日期分桶）估算一次当时水平，只画有有效成绩的时段；五角星标记历史巅峰，临时水平校准不会改动历史曲线。</p>
       </article>
     </div>
+    <section class="panel" id="dan5" aria-labelledby="dan5-title" hidden>
+      <div class="row heading">
+        <h2 id="dan5-title"><i data-icon="layers"></i>五科参考段位<button id="dan5-help" class="help-btn" aria-expanded="false" aria-controls="dan5-info" aria-label="五科段位怎么算？"><i data-icon="help"></i></button></h2>
+        <div id="dan5-course" class="row"></div>
+      </div>
+      <p id="dan5-note" class="muted small">按历史最高表现估算，不随近期手生或临时校准变动。</p>
+      <div id="dan5-info" class="help-info muted" hidden>
+        <p>每科从全部历史里按谱面难度和打出的准度换算，0.5×–2.0× 固定倍速都算。同一首歌只留最好的一局，最多取前 20 首算平均，凑不够 15 首会标「粗估」。</p>
+        <p>「切」只算实际打满两分钟的谱；振指谱和极低 OD 的谱不算。长条优先看 ScoreV2 准度，只有 ScoreV1 时准度线更严。</p>
+        <p>综合整段和不足 4 首的粗估统一按你的历史巅峰水平和偏科估算，不受近期手生或临时校准影响；只作练图参考，不影响谱面星数。原速打过官方段位谱且到 96% 才会标「实过」（长条认 ScoreV2 准度）。</p>
+      </div>
+      <p id="dan5-error" class="small warn" role="status" hidden>五科段位没加载出来，刷新一下试试。</p>
+      <div id="dan5-cards"></div>
+      <details id="dan5-details">
+        <summary id="dan5-summary">展开各科计入的谱</summary>
+        <div id="dan5-tabs" class="row pills" role="group" aria-label="选择科目"></div>
+        <div id="dan5-list"></div>
+      </details>
+      <div id="dan5-tip" class="row small muted" hidden>
+        <span id="dan5-tip-text"></span>
+        <button class="text" id="dan5-scan" aria-controls="unranked">补算未收录谱与改速谱 ↑</button>
+      </div>
+    </section>
     <section class="panel" id="log" hidden>
       <div class="row heading"><h2><i data-icon="notes"></i>最近成绩</h2><button class="text" id="retry">重新匹配</button></div>
       <div id="rows"></div>

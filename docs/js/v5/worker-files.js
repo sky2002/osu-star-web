@@ -66,8 +66,12 @@ async function unpack(item, checkpoint) {
 
 // Stage all valid entries before installing them so an interrupted import cannot
 // leave a half-replaced collection or dispose charts still used by the page.
-export async function collectCharts(files, { check, checkpoint, progress }) {
+export async function collectCharts(files, { check, checkpoint, progress }, scope) {
   const records = new Map(), issues = [];
+  // The journal alone needs the optional classifier. Directory scans already
+  // describe their maps before handing them to the inference workers.
+  const describe = scope === 'history' && await import('../../tizhi/js/v5-dan5-catalog.js')
+    .then(module => module.loadDan5Describer()).catch(() => null);
   let processed = 0, skipped = 0;
   function issue(name, error) {
     skipped++;
@@ -90,7 +94,11 @@ export async function collectCharts(files, { check, checkpoint, progress }) {
         const record = chartRecord(data);
         record.chart.packPath = joinPath(base, directoryOf(name));
         if (records.has(record.chart.md5)) skipped++;
-        else records.set(record.chart.md5, record);
+        else {
+          const dan5 = describe && describe(data, record.chart.md5);
+          if (dan5) record.chart.dan5 = dan5;
+          records.set(record.chart.md5, record);
+        }
       } catch (error) {
         issue(name, error);
       }

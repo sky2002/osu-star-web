@@ -1,5 +1,5 @@
 import {V5WorkerClient} from '../../js/v5/worker-client.js';
-import {catalogIndex} from './v5-chart-flags.js';
+import {catalogIndex, needsDan5Scan} from './v5-chart-flags.js';
 import {refreshHistory, rejudgeScanned} from './v5-import.js';
 
 const noop = () => {};
@@ -76,25 +76,40 @@ async function scan(source, options) {
 
 // A previously interrupted fit can leave committed ratings without matched
 // plays. Satisfy those before requesting any file, once per distinct speed.
-async function pendingTargets(plays, index, {store, client, stats, checkpoint}) {
+async function pendingTargets(plays, index, {store, client, stats, checkpoint, all, dan5ByMd5}) {
   const unique = new Map(), wanted = new Map(), catalog = [], addresses = new Map();
   for (const p of plays) {
     // A later JSON export may play a different speed of a Realm-linked map.
     if (sha.test(p.beatmapFileHash)) addresses.set(p.md5, p.beatmapFileHash);
-    if (p.source === 'manual' || p.excluded || p.needsReplay || p.incomplete ||
-        Number.isFinite(p.rating?.star_pub) || index.excluded.has(p.md5)) continue;
+    if (p.source === 'manual' || p.excluded || p.needsReplay || p.incomplete || index.excluded.has(p.md5)) continue;
+    // Both scan modes can fill missing geometry on older local readings,
+    // including non-1× speeds. Full prewarm still only calculates 1× stars.
+    const local = !index.official.has(p.md5);
+    const needsVersion = local && !p.version;
+    const needsScan = Number.isFinite(p.rating?.star_pub)
+      ? (!all || local) && needsDan5Scan(p, index) : !all;
+    if (!needsScan && !needsVersion) continue;
     const key = p.md5 + '@' + p.rate;
     if (!unique.has(key)) unique.set(key, {md5:p.md5, rate:p.rate, plays:[]});
-    unique.get(key).plays.push(p);
+    const row = unique.get(key);
+    if (needsVersion) row.needsVersion = true;
+    if (needsScan) row.plays.push(p);
   }
   const entries = [...unique.values()];
-  function request({md5, rate, plays}) {
+  function targetFor(md5) {
     if (!wanted.has(md5)) wanted.set(md5, {
       rates:[], plays:[], beatmapFileHash:addresses.get(md5), replayFileHashes:[],
     });
-    const target = wanted.get(md5);
-    target.rates.push(rate);
+    return wanted.get(md5);
+  }
+  function request({md5, rate, plays}, geometryOnly = false) {
+    const target = targetFor(md5);
+    // refreshHistory joins the description to the latest cached ratings
+    // under the history lock. Don't retain a second copy of those readings.
+    if (all) return;
+    if (!geometryOnly) target.rates.push(rate);
     for (const p of plays) {
+      if (geometryOnly && !(p.sourceKind === 'lazer-counts' && sha.test(p.replayFileHash))) continue;
       target.plays.push(p);
       if (sha.test(p.replayFileHash)) target.replayFileHashes.push(p.replayFileHash);
     }
@@ -104,8 +119,20 @@ async function pendingTargets(plays, index, {store, client, stats, checkpoint}) 
     const chunk = entries.slice(i, i + 512);
     const hits = await store.getRatings(chunk);
     chunk.forEach((row, j) => {
-      if (reusable(hits[j], row.md5, row.rate)) stats.cached++;
-      else if (index.official.has(row.md5) && index.grid.has(row.rate)) catalog.push(row);
+      const hit = hits[j];
+      // A name-only rescan needs no inference or replay registration.
+      if (row.needsVersion && !hit?.version) targetFor(row.md5).needsVersion = true;
+      if (!row.plays.length) return;
+      if (reusable(hit, row.md5, row.rate)) {
+        if (!all) stats.cached++;
+        if (hit.dan5) dan5ByMd5.set(row.md5, hit.dan5);
+        else if (!index.official.has(row.md5)) request(row, true);
+      } else if (row.plays.every(p => p.verifiedTotal && p.verifiedTotal === p.total &&
+          Number.isFinite(p.rating?.z_dan_pub) && Number.isFinite(p.rating.s) && p.rating.s > 0 &&
+          p.rating.v?.length === 4 && p.rating.v.every(Number.isFinite))) {
+        request(row, true);
+        wanted.get(row.md5).repairCounts = true;
+      } else if (index.official.has(row.md5) && index.grid.has(row.rate)) catalog.push(row);
       else request(row);
     });
   }
@@ -131,9 +158,9 @@ function reading(output, chart, rate) {
   if (!full(output)) throw Error('V5 读数不完整。');
   // Whitelist the eleven model outputs and chart metadata. No filenames,
   // folders, score identifiers, replay hashes, timing data or file handles.
-  const {md5, title, n_obj, n_ln} = chart;
-  return {md5, rate, title, n_obj, n_ln, source:'unranked', mode:'single',
-    screened:true, is_sv:false, is_sb:false, v:[...output.v],
+  const {md5, title, version, n_obj, n_ln, dan5} = chart;
+  return {md5, rate, title, version, n_obj, n_ln, source:'unranked', mode:'single',
+    screened:true, is_sv:false, is_sb:false, v:[...output.v], ...(dan5 ? {dan5} : {}),
     ...Object.fromEntries(fields.map(k => [k, output[k]]))};
 }
 
@@ -149,6 +176,7 @@ export async function runUnranked(source, {
   const report = () => onProgress({...stats});
   const controller = new AbortController(), active = controller.signal;
   const clients = [], jobs = new Map(), excluded = new Set(), rejudged = new Map();
+  const all = mode === 'all', dan5ByMd5 = new Map(), charts = [];
   let cleared = false, failedReplay = false, start = 0, paused = 0, failure;
   function stop() {
     controller.abort();
@@ -186,11 +214,11 @@ export async function runUnranked(source, {
     report();
     await checkpoint();
     const [index, plays, player] = await Promise.all([
-      catalogIndex(), mode === 'pending' && store.listPlays(), mode === 'pending' && store.getPlayer(),
+      catalogIndex(), store.listPlays(), !all && store.getPlayer(),
     ]);
-    const wanted = mode === 'all' ? null : await pendingTargets(plays, index, {store, client, stats, checkpoint});
+    const wanted = await pendingTargets(plays, index, {store, client, stats, checkpoint, all, dan5ByMd5});
     // Only hashes are needed by the scanner; score history stays on the page.
-    const targets = wanted && new Map(Array.from(wanted, ([id,{beatmapFileHash,replayFileHashes}]) =>
+    const targets = all ? null : new Map(Array.from(wanted, ([id,{beatmapFileHash,replayFileHashes}]) =>
       [id, {beatmapFileHash,replayFileHashes}]));
     async function onBatch(batch) {
       const candidates = [];
@@ -199,18 +227,44 @@ export async function runUnranked(source, {
         if (chart.is_sv || chart.is_sb || index.excluded.has(md5)) {
           excluded.add(md5);
           jobs.delete(md5);
-        } else if (!wanted && index.official.has(md5)) stats.official++;
+        } else if (all && index.official.has(md5)) stats.official++;
         else if (!excluded.has(md5)) candidates.push(chart);
       }
-      const hits = !wanted && candidates.length ? await store.getRatings(candidates) : [];
+      const hits = all && candidates.length ? await store.getRatings(candidates) : [];
+      const enriched = [];
       for (const [i, chart] of candidates.entries()) {
-        if (excluded.has(chart.md5)) continue;
-        if (reusable(hits[i], chart.md5, 1)) { stats.cached++; continue; }
-        jobs.set(chart.md5, {chart, target:wanted?.get(chart.md5) ?? {rates:[1], plays:[]}});
+        const {md5, title, version, dan5} = chart;
+        if (excluded.has(md5)) continue;
+        const target = wanted.get(md5);
+        if (target?.repairCounts) {
+          // Recover missing judgment counts during the locked merge without
+          // keeping the map, linked replays or a worker registration alive.
+          const {n_obj, n_ln} = chart;
+          charts.push({md5, n_obj, n_ln, title, version, dan5, screened:true});
+        } else if (target) {
+          if (dan5) dan5ByMd5.set(md5, dan5);
+          if (target.needsVersion && version) charts.push({md5, title, version, screened:true});
+        }
+        if (all && reusable(hits[i], md5, 1)) {
+          stats.cached++;
+          // Prewarmed charts need not have a play for refreshHistory to join.
+          const hit = hits[i];
+          if ((dan5 && (!hit.dan5 || !hit.source)) || (version && !hit.version))
+            enriched.push({md5, rate:1, rating:{...hit, source:'unranked', dan5:hit.dan5 || dan5,
+              title:hit.title || title, version:hit.version || version}});
+          continue;
+        }
+        // A cached star does not mean a linked replay was already judged.
+        if (all || target.rates.length || chart.replays?.size)
+          jobs.set(md5, {chart, target:all ? {rates:[1], plays:[]} : target});
+      }
+      if (enriched.length) {
+        await checkpoint();
+        await store.putRatings(enriched);
       }
     }
     await checkpoint();
-    if (!wanted || wanted.size) await scan(source, {
+    if (all || wanted.size) await scan(source, {
       targets, signal:active, checkpoint, onBatch,
       onProgress:value => { Object.assign(stats, value); report(); },
     });
@@ -251,7 +305,8 @@ export async function runUnranked(source, {
         done.add(rate);
         progress();
       }
-      const replayRows = target.plays.filter(p => done.has(p.rate) && p.sourceKind === 'lazer-counts');
+      const replayRows = target.plays.filter(p => p.sourceKind === 'lazer-counts' &&
+        (done.has(p.rate) || !target.rates.includes(p.rate)));
       if (replayRows.length) {
         await checkpoint();
         const failed = await rejudgeScanned({...chart, chartId:loaded.chartId}, replayRows,
@@ -292,7 +347,7 @@ export async function runUnranked(source, {
   if (!cleared) {
     stats.phase = 'fit';
     report();
-    const outcome = await refreshHistory({store, params, excluded, rejudged, recoverSources:true});
+    const outcome = await refreshHistory({store, params, excluded, rejudged, dan5ByMd5, charts, recoverSources:true});
     if (failedReplay) stats.warnings.push('部分回放未通过校验，保留六档换算准度。');
     if (rejudged.size) stats.warnings.push('已按 ScoreV1 重判 ' + rejudged.size + ' 局。');
     stats.warnings.push(...outcome.warnings.filter(w => /校准|判定数与整谱|特殊谱标记/.test(w)));

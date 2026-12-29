@@ -1,19 +1,18 @@
 import {
   hitCountForClient, loadPpIndex, maniaPp, modReliableFromFlags, PP_MOD_RATE, PP_MODS,
-  v1ToLazerDisplayAcc, v1ToPpAcc,
 } from '../js/pp-math.js';
 import {createV5Catalog} from '../js/v5/catalog.js';
 import {createPriorScorer, normalizeParams, predictAccuracy} from '../js/v5/personal-predictor.js';
+import {convertV1G2c, liftForParams, playedKey} from './ratio.js';
 
 export const PAGE_SIZE = 30;
 const MIN_V1 = .88;
 const srField = {ht:'offHt', nm:'offNm', dt:'offDt'};
 const rates = Object.values(PP_MOD_RATE);
-const key = (md5, rate) => md5.toLowerCase() + '@' + Math.round(rate * 100);
 export function playedKeys(plays) {
   const seen = new Set();
   for (const {md5, rate = 1} of plays) {
-    if (/^[a-f0-9]{32}$/i.test(md5) && rates.includes(rate)) seen.add(key(md5, rate));
+    if (/^[a-f0-9]{32}$/i.test(md5) && rates.includes(rate)) seen.add(playedKey(md5, rate));
   }
   return seen;
 }
@@ -29,11 +28,14 @@ export function neutralProfile(target, params) {
 // V5 search table, independently checked against the W8 bid + MD5 pair.
 export function createPpLibrary({fetchImpl = globalThis.fetch} = {}) {
   const catalog = createV5Catalog({fetchImpl, timeoutMs:20000});
+  // As with the V5 catalog, revalidate the pair after a partial deployment.
+  // A fresh worker alone cannot evict a stale response from the HTTP cache.
+  const fetchIndex = (url, init) => fetchImpl(url, {...init, cache:'no-cache'});
   const cache = new Map();
   async function prepare(mod) {
     const rate = PP_MOD_RATE[mod];
     const [pp, maps, names] = await Promise.all([
-      loadPpIndex({fetchImpl}), catalog.ranked(rate), catalog.metadataIndex(),
+      loadPpIndex({fetchImpl:fetchIndex}), catalog.ranked(rate), catalog.metadataIndex(),
     ]);
     if (!pp.index) throw Error(pp.message);
     if (!names || pp.manifest.all_jsonl_gz?.sha256 !== maps.source) {
@@ -50,7 +52,7 @@ export function createPpLibrary({fetchImpl = globalThis.fetch} = {}) {
         throw Error('曲目与 PP 索引不一致，请重新加载。');
       }
       candidates.push({bid, mod, rate, sr, rating, item, text:text + ' ' + bid,
-        playedKey:key(rating.md5, rate), nObj:row.nObj, nLn:row.nLn, od:row.od});
+        playedKey:playedKey(rating.md5, rate), nObj:row.nObj, nLn:row.nLn, od:row.od});
     }
     return candidates;
   }
@@ -67,51 +69,54 @@ export function createPpLibrary({fetchImpl = globalThis.fetch} = {}) {
 
 const compare = (a, b) => b.pp - a.pp || a.map.bid - b.map.bid || a.map.rate - b.map.rate;
 
-// ScoreV1 is the fitted variable for both clients. Conversion to the PP
-// accuracy and lazer's displayed 305 accuracy are two distinct operations.
-function mapPp(map, v1, client) {
-  const ppAcc = v1ToPpAcc(v1, {client, rate:map.rate});
+function mapPp(map, ppAcc, client) {
   const hits = hitCountForClient(map.nObj, map.nLn, client);
   return maniaPp(map.sr, ppAcc, hits);
 }
 
 // Only one score per difficulty contributes, even when the list shows all rates.
-export function estimateTotalPp(maps, profile, params, {client = 'stable'} = {}) {
-  const score = createPriorScorer(profile, params);
+export function estimateTotalPp(maps, profile, params, {
+  client = 'stable', deltaU = 0, upper = false,
+} = {}) {
+  const player = upper ? {...profile, level:profile.level + liftForParams(params)} : profile;
+  const score = createPriorScorer(player, params);
   const best = new Map();
   for (const map of maps) {
     const v1 = score(map.rating);
     if (!(v1 >= MIN_V1)) continue;
-    const pp = mapPp(map, v1, client);
+    const {app, display} = convertV1G2c(v1, map, client, deltaU);
+    const pp = mapPp(map, app, client);
     if (!(pp > 0)) continue;
     const previous = best.get(map.bid);
-    const row = {map, pp, v1};
+    const row = {map, pp, acc:display};
     if (!previous || compare(row, previous) < 0) best.set(map.bid, row);
   }
   const rows = [...best.values()].sort(compare);
   const count = rows.length, top = Math.min(count, 1000), rank = Math.min(count, 100);
   const modCounts = {ht:0, nm:0, dt:0};
-  let weighted = 0;
+  const bonus = 416.6667 * (1 - .995 ** top);
+  // Match the reference summation order, with the site's 1,000-score limit.
+  let total = bonus, weighted = 0;
   for (let k = 0; k < top; k++) {
-    weighted += rows[k].pp * .95 ** k;
+    const value = rows[k].pp * .95 ** k;
+    total += value;
+    weighted += value;
     if (k < rank) modCounts[rows[k].map.mod]++;
   }
-  const bonus = 416.6667 * (1 - .995 ** top);
   const first = rows[0], last = rows[rank - 1];
   const top1 = first ? {
     pp:first.pp, mod:first.map.mod, bid:first.map.bid, title:first.map.item.title,
-    acc:client === 'lazer' ? v1ToLazerDisplayAcc(first.v1) : first.v1,
+    acc:first.acc,
   } : null;
   const top100 = last ? {rank, pp:last.pp, mod:last.map.mod} : null;
-  return {total:weighted + bonus, weighted, bonus, count, top1, top100, modCounts};
+  return {total, weighted, bonus, count, top1, top100, modCounts};
 }
 
 export function rankPp(maps, profile, params, {
-  client = 'stable', minAcc = 95, query = '', boost = false, played = null, page = 1,
+  client = 'stable', deltaU = 0, minAcc = 95, query = '', boost = false, played = null, page = 1,
 } = {}) {
   const start = performance.now();
   const score = createPriorScorer(profile, params);
-  const display = client === 'lazer' ? v1ToLazerDisplayAcc : a => a;
   const words = query.normalize('NFKC').trim().toLowerCase().split(/\s+/).filter(Boolean);
   const threshold = minAcc / 100;
   // Keep only the requested prefix, with a second page-sized buffer.
@@ -124,9 +129,10 @@ export function rankPp(maps, profile, params, {
     if (words.length && !words.every(word => map.text.includes(word))) continue;
     const v1 = score(map.rating);
     if (!(v1 >= MIN_V1)) continue;
-    const acc = display(v1);
-    if (acc < threshold || (boost && !(acc > display(score(map.rating, true))))) continue;
-    const pp = mapPp(map, v1, client);
+    const {app, display:acc} = convertV1G2c(v1, map, client, deltaU);
+    if (acc < threshold) continue;
+    if (boost && !(acc > convertV1G2c(score(map.rating, true), map, client, deltaU).display)) continue;
+    const pp = mapPp(map, app, client);
     if (!(pp > 0)) continue;
     total++;
     if (pp < floor) continue;
@@ -147,7 +153,7 @@ export function rankPp(maps, profile, params, {
     if (profile.count) {
       const {impacts} = predictAccuracy(profile, rating, {params, method:'P1_prior'});
       for (const effect of impacts) {
-        const delta = acc - display(v1 - effect.acc);
+        const delta = acc - convertV1G2c(v1 - effect.acc, map, client, deltaU).display;
         if (Math.abs(delta) > Math.abs(impact?.delta ?? 0)) {
           impact = {label:effect.label, kind:effect.kind, delta};
         }

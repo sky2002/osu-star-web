@@ -3,7 +3,7 @@ import { exampleBytes, exampleCurve, exampleRating } from './example.js';
 import { estimateDan } from './dan-scale.js';
 import { JACK_DESCRIPTION, impactLabel, impactReason, predictAccuracy, profileAtPeak, publicLevel } from './personal-predictor.js';
 import { createPlots } from './plots.js';
-import { missingRates, rateBounds, selectableRates, selectRate } from './rates.js';
+import { lazerAccuracy, localLazerDeltaU, missingRates, rateBounds, selectableRates, selectRate } from './rates.js';
 import { droppedRecords, fileRecords } from '../app-import.js';
 import { createPackNav } from './pack-nav.js';
 
@@ -20,13 +20,17 @@ function references() {
 }
 references();
 let account, selected, rating, display, charts = [], rate = 1, loading = 0, generation = 0;
-let usePeak = false, predict;
+let usePeak = false, useLazer = false, predict, localDeltaU, linkedRatio;
 $('acc-jack').textContent = JACK_DESCRIPTION;
 const historyCharts = new Map();
 let nav, packItem, points = new Map();
 const plots = createPlots({onRate:(value, direction) => setRate(value,false,direction)});
 const context = await setup({
-  onState(state) { account = state; updatePredictions(); },
+  onState(state) {
+    account = state;
+    localDeltaU = linkedRatio = undefined;
+    updatePredictions();
+  },
   getCharts: () => [...charts, ...historyCharts.values()],
   onCharts: rows => rows.forEach(c => historyCharts.set(c.md5,c)),
   async onDrop(transfer) {
@@ -54,7 +58,10 @@ function updatePredictions() {
   $('acc-current').setAttribute('aria-pressed', !usePeak);
   $('acc-peak').setAttribute('aria-pressed', usePeak);
   $('acc-peak').disabled = peak === profile;
+  $('acc-stable').setAttribute('aria-pressed', !useLazer);
+  $('acc-lazer').setAttribute('aria-pressed', useLazer);
   if (player?.count) {
+    if (useLazer) localDeltaU ??= localLazerDeltaU(account.plays);
     const level = publicLevel(player.level, params).toFixed(2);
     $('acc-basis-note').textContent = peak === profile ? '按当前水平估算 · 当前即巅峰'
       : '按' + (usePeak ? '历史巅峰' : '当前水平') + ' ' + level + '★ 估算';
@@ -63,7 +70,10 @@ function updatePredictions() {
   const options = {params, method:$('method').value};
   predict = player?.count ? total => predictAccuracy(player, total, options) : null;
   personal();
-  nav?.setEstimate(predict ? total => predict(total).acc : null);
+  nav?.setEstimate(predict ? (total, chart) => {
+    const v1 = predict(total).acc;
+    return useLazer ? lazerAccuracy(v1, {od:chart.od, rate:1, rating:total}, localDeltaU).acc : v1;
+  } : null);
 }
 
 function setBasis(peak) {
@@ -71,6 +81,14 @@ function setBasis(peak) {
   usePeak = peak;
   updatePredictions();
 }
+
+function setLazer(lazer) {
+  if (useLazer === lazer) return;
+  useLazer = lazer;
+  updatePredictions();
+}
+
+const percent = acc => (acc * 100).toFixed(2) + '%';
 
 function impactDelta(n, unit = '') {
   if (n && Math.abs(n) < .005) return n > 0 ? '+微量' : '-微量';
@@ -90,12 +108,23 @@ function personal() {
     return;
   }
   const result = predict(rating);
-  $('prediction').textContent = (result.acc * 100).toFixed(2) + '%';
+  const deltaU = linkedRatio?.chart === selected && linkedRatio.rate === rate ? linkedRatio.deltaU : localDeltaU;
+  const shown = useLazer ? lazerAccuracy(result.acc, {od:selected?.od, rate, rating}, deltaU) : null;
+  const difference = acc => shown ? shown.difference(acc) : acc;
+  $('prediction').textContent = percent(shown?.acc ?? result.acc);
   $('confidence').textContent = result.confidence === 'low' ? '样本少' : '基于 ' + account.matched + ' 局';
   $('confidence').title = result.confidence === 'low' ? '目前不到 3 局，估得还不稳' : '';
-  $('gap').className = result.gap96 >= 0 ? 'pos' : 'neg';
-  $('gap').replaceChildren(el('span', result.gap96 >= 0 ? '高出 96% 线' : '离 96% 还差'), el('b', signed(result.gap96*100) + '%'));
-  if ($('method').value === 'P1_prior') $('gap').append(el('span',signed(result.gapStars) + '★'));
+  const gap = $('gap');
+  if (useLazer) {
+    gap.className = result.gapStars >= 0 ? 'pos' : 'neg';
+    gap.title = 'V5 谱面星按 V1 稳打 96% 来算，lazer 305 准度一般会比 V1 低一点';
+    gap.replaceChildren(el('b', '对应 V1 ' + percent(result.acc)));
+  } else {
+    gap.className = result.gap96 >= 0 ? 'pos' : 'neg';
+    gap.removeAttribute('title');
+    gap.replaceChildren(el('span', result.gap96 >= 0 ? '高出 96% 线' : '离 96% 还差'), el('b', signed(result.gap96*100) + '%'));
+  }
+  if ($('method').value === 'P1_prior') gap.append(el('span',signed(result.gapStars) + '★'));
   const max = Math.max(.05,...result.impacts.map(x => Math.abs(x.stars)));
   const effects = $('impacts');
   for (const [index,impact] of result.impacts.entries()) {
@@ -113,11 +142,11 @@ function personal() {
     if (reason) name.append(el('small',reason));
     accLabel.className = paintBar(bar,stars,max);
     starsLabel.textContent = impactDelta(stars,'★');
-    accLabel.textContent = impactDelta(acc*100);
+    accLabel.textContent = impactDelta(difference(acc)*100);
   }
   const {stars,acc} = result.netImpact;
   $('net-stars').textContent = impactDelta(stars,'★');
-  $('net-acc').textContent = impactDelta(acc*100,'%');
+  $('net-acc').textContent = impactDelta(difference(acc)*100,'%');
   $('net-stars').className = $('net-acc').className = stars > 0 ? 'pos' : stars < 0 ? 'neg' : '';
   const warnings = [...result.warnings];
   if ($('effects').hidden) warnings.push('只填了星数没选具体谱面，算不出四轴偏科；选谱记录或导入成绩后就能看。');
@@ -180,8 +209,8 @@ async function infer(rev) {
     if (!dualHit) show(single);
     if (!hit && chart.md5 && single.v) {
       const {segments, ...total} = single;
-      const {n_obj,n_ln,title} = chart;
-      store.putRating(chart.md5, speed, {...total,n_obj,n_ln,title}).catch(() => notice('此读数未能写入本机缓存。',true));
+      const {n_obj,n_ln,title,version} = chart;
+      store.putRating(chart.md5, speed, {...total,n_obj,n_ln,title,version}).catch(() => notice('此读数未能写入本机缓存。',true));
     }
     if (!$('dual').checked) return;
     if (!dualHit) $('dual-result').textContent = '正在跑第二套模型…';
@@ -493,6 +522,8 @@ $('download').onclick = () => download('v5-diagnostic.json',$('payload').textCon
 $('dual').onchange = () => setRate(rate,true);
 $('acc-current').onclick = () => setBasis(false);
 $('acc-peak').onclick = () => setBasis(true);
+$('acc-stable').onclick = () => setLazer(false);
+$('acc-lazer').onclick = () => setLazer(true);
 $('method').onchange = updatePredictions;
 $('dan-group').onchange = dan;
 $('dan-help').onclick = () => {
@@ -531,20 +562,38 @@ async function openManual() {
   } catch (error) { notice(error.message,true); }
 }
 $('manual').onclick = $('shortcut').onclick = openManual;
+// Consume a same-tab PP click once. Pasted links use the local play history.
+function takeCurveRatio() {
+  try {
+    const raw = sessionStorage.getItem('v5-curve-ratio');
+    sessionStorage.removeItem('v5-curve-ratio');
+    const saved = JSON.parse(raw);
+    if (saved?.href === location.href && Number.isFinite(saved.deltaU)) return saved.deltaU;
+  } catch { /* Storage may be blocked. */ }
+}
+
 async function followLink() {
   if (location.hash === '#manual') return $('manual').click();
-  const query = new URLSearchParams(location.hash.slice(1));
+  const hash = location.hash, query = new URLSearchParams(hash.slice(1));
   const bid = query.get('b'), rev = series;
   if (!/^[1-9]\d{0,9}$/.test(bid)) return;
+  const lazer = query.get('client') === 'lazer';
+  const deltaU = lazer ? takeCurveRatio() : undefined;
   notice('正在读取目录谱面…');
   try {
     const [hit] = await client.search('#mania/' + bid, {
       catalog:true, withCurve:true, scope:'linked', limit:1, throwOnFailure:true,
     });
-    if (rev !== series) return;
+    if (rev !== series || hash !== location.hash) return;
     if (hit?.beatmapId !== Number(bid)) throw Error('V5 目录中没有这张谱面。');
-    const mod = query.get('mod');
-    await selectChart(hit, mod === 'HT' ? .75 : mod === 'DT' ? 1.5 : 1);
+    const rawOd = query.get('od')?.trim(), od = Number(rawOd);
+    if (rawOd && Number.isFinite(od) && od >= 0 && od <= 12) hit.od = od;
+    const mod = query.get('mod'), speed = mod === 'HT' ? .75 : mod === 'DT' ? 1.5 : 1;
+    linkedRatio = deltaU == null ? undefined : {chart:hit, rate:speed, deltaU};
+    useLazer = lazer;
+    usePeak = query.get('basis') === 'peak';
+    updatePredictions();
+    await selectChart(hit, speed);
   } catch (err) { if (err.name !== 'AbortError') notice(err.message,true); }
 }
 window.addEventListener('hashchange', followLink);

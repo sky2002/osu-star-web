@@ -1,5 +1,5 @@
-// Shared by both V5 previews. UI and persisted rows use UTC milliseconds and
-// percent (96.5). Only the solver boundary converts accuracy to a fraction.
+// Shared by both V5 previews. Journal ACC is a percentage (96.5) and times
+// are UTC milliseconds. Native ratioV1/ratioApp are separate fractions.
 import {onlineId} from './v5-accounts.js';
 import {offsetProfile} from './v5-calibration.js';
 import {fitProfile, needsSolverUpgrade, SOLVER_VERSION} from '../../js/v5/personal-predictor.js';
@@ -8,7 +8,10 @@ const noop = () => {};
 const key = ({md5, rate}) => md5 + '@' + Math.round(rate * 100);
 const complete = r => r?.v?.length === 4 && r.v.every(Number.isFinite) && Number.isFinite(r.s) && r.s > 0;
 const usable = r => Number.isFinite(r?.star_pub) && r.star_pub >= 0;
-const needsMap = p => p.source !== 'manual' && !p.incomplete && (!complete(p.rating) || p.sourceKind === 'lazer-counts');
+const needsMap = (p, needsScan) => p.source !== 'manual' && !p.incomplete &&
+  (!complete(p.rating) || p.sourceKind === 'lazer-counts' ||
+    (needsScan ? needsScan(p) : p.ratingSource !== 'catalog' &&
+      (!p.version || !p.rating.dan5 || !Number.isFinite(p.rating.z_dan_pub))));
 
 function offload(data, progress = noop) {
   return new Promise((resolve, reject) => {
@@ -141,6 +144,15 @@ function sessionFor(store) {
   return sessions.get(store);
 }
 
+// The PP ratios describe the original judgements. Only the replay worker
+// can supply a V2 reading corresponding to the new V1 and object count.
+function applyRejudge(row, {acc, total, accV2}) {
+  Object.assign(row, {acc, total, splitJudgements:false, sourceKind:'lazer-rejudge', verifiedTotal:total});
+  if (Number.isFinite(accV2) && accV2 >= 0 && accV2 <= 1) row.accV2 = accV2;
+  else delete row.accV2;
+  return row;
+}
+
 async function rejudge(rows, charts, {client, onProgress = noop, player, checkpoint}, warnings, files) {
   const groups = new Map();
   const changed = new Set();
@@ -175,8 +187,7 @@ async function rejudge(rows, charts, {client, onProgress = noop, player, checkpo
           const result = results[j];
           if (!Number.isFinite(result?.acc) || result.acc < 0 || result.acc > 100 ||
               result.total !== chart.n_obj) { failed++; continue; }
-          Object.assign(row, {acc: result.acc, total: result.total, splitJudgements: false,
-            sourceKind:'lazer-rejudge', verifiedTotal:result.total});
+          applyRejudge(row, result);
           changed.add(row.id);
         }
       } catch (error) {
@@ -194,16 +205,21 @@ async function rejudge(rows, charts, {client, onProgress = noop, player, checkpo
 export async function rejudgeScanned(chart, plays, options, changes) {
   const rows = plays.map(p => ({...p})), warnings = [];
   const changed = await rejudge(rows, new Map([[chart.md5, chart]]), options, warnings, sessionFor(options.store).files);
-  rows.forEach(({id, acc, total}, i) => {
-    if (changed.has(id)) changes.set(id, {before:plays[i], acc, total});
+  rows.forEach(({id, acc, accV2, total}, i) => {
+    if (changed.has(id)) changes.set(id, {before:plays[i], acc, accV2, total});
   });
   return warnings.length > 0;
 }
 
 // Drop segment curves, timings and other per-request data before persistence.
 function compact(rating) {
-  const {star_pub, star_hm, s, v, g} = rating;
+  const {star_pub, star_hm, s, v, g, z_dan_pub, dan5} = rating;
   const stars = Number.isFinite(star_hm) ? {star_pub, star_hm} : {star_pub};
+  if (Number.isFinite(z_dan_pub)) stars.z_dan_pub = z_dan_pub;
+  if (dan5 && rating.source !== 'catalog') {
+    const {w, od, dur, lnFrac, vibro, songKey} = dan5;
+    stars.dan5 = {w, od, dur, lnFrac, vibro, songKey};
+  }
   return complete(rating) ? {...stars, s, v: Array.from(v), g} : stars;
 }
 
@@ -227,25 +243,130 @@ const special = chart => chart && (chart.is_sv || chart.is_sb || chart.has_sv ||
   chart.has_osb || (chart.flags & 0x87) || (chart.keys != null && chart.keys !== 4) ||
   (chart.circleSize != null && chart.circleSize !== 4));
 
-async function ratingsFor(rows, charts, {store, client, onProgress = noop}, warnings, excluded) {
+// The old manual picker persisted "title · version" as a single field.
+function withName(play, chart) {
+  if (!chart?.version || play.version) return play;
+  const {version} = chart;
+  let title = play.title || chart.title || '';
+  const suffix = ' · ' + version;
+  if (play.source === 'manual' && title.endsWith(suffix)) title = title.slice(0, -suffix.length);
+  return {...play, title, version};
+}
+
+// A read-only view for both journal lists. Names belong to the MD5, but
+// ratings must match the exact speed. Never wake the solver here.
+export async function withDan5Ratings(plays, context, catalog, stale = () => false) {
+  const needed = new Map(), needsAxes = new Set(), needsRating = new Set();
+  const names = new Map(), needsName = new Set();
+  function request(md5, rate) {
+    const row = {md5, rate};
+    needed.set(key(row), row);
+  }
+  for (const p of plays) {
+    if (!p.version && /^[a-f\d]{32}$/i.test(p.md5)) {
+      needsName.add(p.md5);
+      request(p.md5, p.rate);
+      // Prewarming a folder saves only 1×, even for custom-speed plays.
+      if (p.rate !== 1 && !catalog?.md5Index.has(p.md5)) request(p.md5, 1);
+    }
+    if (!usable(p.rating) || p.incomplete || p.excluded || p.needsReplay ||
+        !p.md5 || !catalog || catalog.excluded.has(p.md5) || !(p.rate >= .5 && p.rate <= 2) ||
+        (p.source === 'manual' && !complete(p.rating))) continue;
+    const local = !catalog.md5Index.has(p.md5);
+    if (!complete(p.rating)) needsAxes.add(key(p));
+    if (!Number.isFinite(p.rating.z_dan_pub) || !complete(p.rating) || (local && !p.rating.dan5)) {
+      needsRating.add(key(p));
+      request(p.md5, p.rate);
+    }
+  }
+  if (!needed.size) return plays;
+  const requests = [...needed.values()], missing = [], hits = new Map();
+  function take(request, rating) {
+    if (!rating || (rating.md5 != null && rating.md5 !== request.md5)) return;
+    if (rating.version) names.set(request.md5, rating);
+    const id = key(request);
+    if (!needsRating.has(id) || special(rating) || rating.mode === 'dual' ||
+        (rating.rate != null && rating.rate !== request.rate)) return;
+    if (rating.dan5 || Number.isFinite(rating.z_dan_pub) || complete(rating)) hits.set(id, rating);
+    if (Number.isFinite(rating.z_dan_pub) && (!needsAxes.has(id) || complete(rating))) needsRating.delete(id);
+  }
+  for (let i = 0; i < requests.length; i += 512) {
+    const batch = requests.slice(i, i + 512);
+    const cached = await context.store?.getRatings(batch).catch(() => []) ?? [];
+    // An outdated read must not cancel the new player's lookup in the worker.
+    if (stale()) return plays;
+    batch.forEach((request, j) => {
+      take(request, cached[j]);
+      if (needsRating.has(key(request)) && catalog.md5Index.has(request.md5) &&
+          catalog.grid.has(request.rate)) missing.push(request);
+    });
+  }
+  // Prefer an already requested reading. The light 1× table also covers
+  // metadata for custom speeds without downloading any detail shards.
+  for (const {md5} of missing) needsName.delete(md5);
+  for (const md5 of needsName) {
+    if (!names.has(md5) && catalog?.md5Index.has(md5)) missing.push({md5, rate:1});
+  }
+  if (missing.length) {
+    let ratings;
+    try { ratings = await context.client?.lookupMany(missing, {scope:'dan5-lookup'}); }
+    catch { /* Keep local names and exact cached readings when the catalog is unavailable. */ }
+    if (stale()) return plays;
+    if (ratings) missing.forEach((request, i) => take(request, ratings[i]));
+  }
+  if (!hits.size && !names.size) return plays;
+  return plays.map(play => {
+    const p = withName(play, names.get(play.md5));
+    const hit = hits.get(key(p));
+    if (!hit || !usable(p.rating) || (p.source === 'manual' && !complete(p.rating))) return p;
+    const rating = {...p.rating};
+    if (!Number.isFinite(rating.z_dan_pub)) rating.z_dan_pub = hit.z_dan_pub;
+    if (!rating.dan5 && hit.dan5) rating.dan5 = hit.dan5;
+    if (!complete(rating) && complete(hit)) Object.assign(rating, {s:hit.s, v:hit.v});
+    return {...p, rating};
+  });
+}
+
+async function ratingsFor(rows, charts, {store, client, onProgress = noop, dan5ByMd5, recoverSources}, warnings, excluded) {
   const result = new Map();
-  const outstanding = new Map();
-  const split = new Set();
+  const outstanding = new Map(), namesOnly = new Map();
+  const split = new Set(), needsZ = new Set();
   for (const row of rows) {
     if (row.unchecked || row.needsReplay || row.incomplete || row.source === 'manual' || excluded.has(row.md5)) continue;
     const units = expected(charts.get(row.md5), row);
     if (units && units !== row.total) continue;
-    if (usable(row.rating) && row.verifiedTotal && row.verifiedTotal === row.total &&
-        (complete(row.rating) || !charts.has(row.md5))) continue;
+    const enrich = !row.rating?.dan5 && (charts.get(row.md5)?.dan5 || dan5ByMd5?.has(row.md5));
+    const recoverZ = (recoverSources || charts.has(row.md5)) && usable(row.rating) &&
+      !Number.isFinite(row.rating.z_dan_pub);
+    if (recoverZ) needsZ.add(key(row));
+    if (!enrich && !recoverZ && usable(row.rating) && row.verifiedTotal && row.verifiedTotal === row.total &&
+        (complete(row.rating) || (!recoverSources && !charts.has(row.md5)))) {
+      if (!row.version && (recoverSources || charts.get(row.md5)?.version))
+        namesOnly.set(key(row), {md5:row.md5, rate:row.rate});
+      continue;
+    }
     outstanding.set(key(row), {md5: row.md5, rate: row.rate});
     if (row.splitJudgements) split.add(key(row));
   }
-  if (!outstanding.size) return result;
+  // An already verified score needs only the name. A missing cache entry
+  // here must never enqueue inference or change a judgement count.
+  const save = [];
+  for (const id of namesOnly.keys()) if (outstanding.has(id)) namesOnly.delete(id);
+  if (namesOnly.size) {
+    const requests = [...namesOnly.values()];
+    const cached = await store.getRatings(requests);
+    requests.forEach((request, i) => {
+      const hit = cached[i], chart = charts.get(request.md5);
+      if (!hit || (hit.md5 != null && hit.md5 !== request.md5)) return;
+      if (hit.version) result.set(key(request), {title:hit.title, version:hit.version});
+      else if (chart?.version) save.push({...request, rating:withName(hit, chart)});
+    });
+  }
   // A cached out11 from an earlier preview can lack object counts. Keep it
   // available for local charts, but let the catalog retry the metadata join.
   const required = Array.from(outstanding.values());
-  const cached = await store.getRatings(required);
-  const missing = [], save = [];
+  const cached = required.length ? await store.getRatings(required) : [];
+  const missing = [];
   function remember(request, rating, fromCache = false) {
     if (special(rating)) excluded.add(request.md5);
     if (excluded.has(request.md5)) return false;
@@ -256,17 +377,31 @@ async function ratingsFor(rows, charts, {store, client, onProgress = noop}, warn
     // The main view caches arbitrary WASM results, including SV charts. Only
     // reuse them after screening the original or matching a trusted catalog.
     if (fromCache && !chart && !rating.screened && rating.source !== 'catalog') return false;
+    if (fromCache && rating.screened && chart && !Number.isFinite(rating.z_dan_pub)) needsZ.add(id);
+    const dan5 = chart?.dan5 ?? dan5ByMd5?.get(request.md5);
+    if (dan5 && !rating.dan5 && rating.source !== 'catalog' && Number.isFinite(rating.z_dan_pub)) {
+      rating = {...rating, dan5};
+      fromCache = false;
+    }
     const units = judgementCount(rating, split.has(id));
     const localUnits = judgementCount(chart, split.has(id));
-    if (localUnits && units !== localUnits) {
-      const {n_obj, n_ln, title} = chart;
-      rating = {...rating, n_obj, n_ln, title};
+    if (localUnits && (units !== localUnits || rating.n_obj !== chart.n_obj ||
+        (Number.isSafeInteger(chart.n_ln) && rating.n_ln !== chart.n_ln))) {
+      const {n_obj, n_ln} = chart;
+      rating = {...rating, n_obj, n_ln};
       fromCache = false; // Persist recovered counts for subsequent offline imports.
+    }
+    if ((chart?.version && !rating.version) || (chart?.title && !rating.title)) {
+      rating = {...rating, title:rating.title || chart.title, version:rating.version || chart.version};
+      fromCache = false;
     }
     result.set(id, rating);
     if (!units && !localUnits) return false;
-    if (complete(rating) && (!fromCache || (chart && !rating.screened))) {
-      save.push({...request, rating:{...rating, screened:true}});
+    if (complete(rating) && (!fromCache || (chart && (!rating.screened || !rating.source)))) {
+      // Use the verified local key even if the original cache hit came from
+      // the chart page. Subsequent detail reads must not erase the enrichment.
+      const source = rating.source === 'catalog' ? 'catalog' : 'unranked';
+      save.push({...request, rating:{...rating, source, screened:true}});
     }
     return true;
   }
@@ -283,7 +418,11 @@ async function ratingsFor(rows, charts, {store, client, onProgress = noop}, warn
       warnings.push('离线目录暂不可用，将使用已导入的谱面。');
     }
   }
-  const local = required.filter(row => charts.has(row.md5) && !excluded.has(row.md5) && !complete(result.get(key(row))));
+  const local = required.filter(row => {
+    if (!charts.has(row.md5) || excluded.has(row.md5)) return false;
+    const id = key(row), rating = result.get(id);
+    return !complete(rating) || (needsZ.has(id) && !Number.isFinite(rating.z_dan_pub));
+  });
   for (const [i, row] of local.entries()) {
     if (!client) break;
     onProgress(`正在计算本地谱面 ${i + 1} / ${local.length}…`);
@@ -334,7 +473,20 @@ function addScores(rows, selected) {
       if (duplicate && (duplicate.source !== score.source || identity(duplicate) !== k)) score.id = 'lazer:' + k;
       byTime.set(k, score.id);
     }
-    const old = rows.get(score.id);
+    let old = rows.get(score.id);
+    // Re-import can supply the original pair even after replay judgement has
+    // changed the journal's ACC and note count. Never mix the two readings.
+    const rejudged = old?.source === 'lazer' && (old.sourceKind === 'lazer-rejudge' ||
+      (!old.sourceKind && !old.needsReplay));
+    if (old && old.source === score.source &&
+        identity(old) === identity(score) && (rejudged ||
+          (old.total === score.total && Math.abs(old.acc - score.acc) < 1e-9))) {
+      const {ratioV1, ratioApp, ratioClient, accV2} = score;
+      if (old.ratioApp == null && ratioClient) old = {...old, ratioV1, ratioApp, ratioClient};
+      if (!rejudged && old.accV2 == null && Number.isFinite(accV2)) old = {...old, accV2};
+      if (!old.speed_mod && score.speed_mod) old = {...old, speed_mod:true};
+      rows.set(score.id, old);
+    }
     // A replay and a legacy row can describe the same play. Deduplication
     // must not drop the only real ID binding this local history.
     const userId = onlineId(old?.userId) ?? onlineId(score.userId);
@@ -428,7 +580,10 @@ async function merge(parsed, options) {
     if (result.skipped) warnings.push(`已跳过 ${result.skipped} 张重复或不适用的谱面。`);
   }
   const savedRows = new Map(previous.map(p => [p.id, p]));
-  const rows = new Map(savedRows);
+  // Rejudging mutates ACC in place. Keep the original for fit comparisons.
+  const rows = new Map();
+  for (const [id, play] of savedRows)
+    rows.set(id, play.sourceKind === 'lazer-counts' && charts.has(play.md5) ? {...play} : play);
   for (const play of manual) rows.set(play.id, play);
   addScores(rows, selected);
   const {files, excluded} = sessionFor(store);
@@ -436,23 +591,24 @@ async function merge(parsed, options) {
   for (const play of previous) if (play.excluded) excluded.add(play.md5);
   await screenCharts(rows, charts, client, excluded, warnings);
   const dirty = await rejudge(rows.values(), charts, options, warnings, files);
-  for (const [id, {before, acc, total}] of options.rejudged ?? []) {
+  for (const [id, {before, acc, accV2, total}] of options.rejudged ?? []) {
     const p = rows.get(id);
     if (p?.sourceKind !== 'lazer-counts' || p.incomplete || excluded.has(p.md5) ||
         p.md5 !== before.md5 || p.at !== before.at || p.rate !== before.rate ||
         p.total !== before.total || p.acc !== before.acc || p.replayFileHash !== before.replayFileHash) continue;
-    rows.set(id, {...p, acc, total, splitJudgements:false, sourceKind:'lazer-rejudge', verifiedTotal:total});
+    rows.set(id, applyRejudge({...p}, {acc, total, accV2}));
     dirty.add(id);
   }
   const ratings = await ratingsFor(rows.values(), charts, options, warnings, excluded);
   const sources = options.recoverSources && await previousSources(previous, store);
-  const plays = [], updates = [];
+  const plays = [], updates = [], enriched = new Set();
   let partial = 0, filtered = 0;
   for (const item of rows.values()) {
-    const {player: ignored, replayFile, unchecked, ...play} = item;
+    const {player: ignored, replayFile, unchecked, ...row} = item;
+    const chart = charts.get(row.md5), rating = ratings.get(key(row));
+    const play = withName(row, chart?.version ? chart : rating);
     if (play.sourceKind === 'lazer-rejudge') delete play.replayFileHash;
     if (play.source !== 'manual') {
-      const chart = charts.get(play.md5), rating = ratings.get(key(play));
       const units = expected(chart, play) ?? expected(rating, play) ?? play.verifiedTotal;
       if (excluded.has(play.md5)) {
         if (!play.excluded) filtered++;
@@ -473,18 +629,33 @@ async function merge(parsed, options) {
         if (usable(rating) && (!usable(play.rating) || (!complete(play.rating) && complete(rating)))) {
           play.rating = compact(rating);
           play.ratingSource = rating.source === 'catalog' ? 'catalog' : 'unranked';
-          play.title = chart?.title ?? rating.title ?? '';
+          play.title ||= chart?.title || rating.title || '';
         } else if (!play.ratingSource && sources && sources.has(key(play))) {
           play.ratingSource = sources.get(key(play));
+        }
+        // Screened geometry belongs to the MD5 even when an old custom-speed
+        // cache is gone. Difficulty must come from this exact speed only.
+        if (play.rating === item.rating && complete(play.rating)) {
+          const dan5 = rating?.dan5 ?? options.dan5ByMd5?.get(play.md5) ?? chart?.dan5;
+          const addDan = !play.rating.dan5 && dan5;
+          const addZ = !Number.isFinite(play.rating.z_dan_pub) && Number.isFinite(rating?.z_dan_pub);
+          if (addDan || addZ) {
+            play.rating = {...play.rating};
+            if (addDan) play.rating.dan5 = dan5;
+            if (addZ) play.rating.z_dan_pub = rating.z_dan_pub;
+            enriched.add(play.id);
+          }
         }
       }
     }
     plays.push(play);
+    const old = savedRows.get(play.id);
     if (item.player || dirty.has(play.id) || manual.includes(item) || item.rating !== play.rating ||
-        item.userId !== savedRows.get(play.id)?.userId ||
-        item.ratingSource !== play.ratingSource ||
-        item.beatmapFileHash !== savedRows.get(play.id)?.beatmapFileHash ||
-        item.replayFileHash !== savedRows.get(play.id)?.replayFileHash ||
+        item.userId !== old?.userId || play.ratioApp !== old?.ratioApp || play.accV2 !== old?.accV2 ||
+        item.title !== play.title || item.version !== play.version ||
+        item.ratingSource !== play.ratingSource || play.speed_mod !== old?.speed_mod ||
+        item.beatmapFileHash !== old?.beatmapFileHash ||
+        item.replayFileHash !== old?.replayFileHash ||
         item.verifiedTotal !== play.verifiedTotal || item.incomplete !== play.incomplete) updates.push(play);
   }
   if (filtered || parsed.excluded?.size) warnings.push(`已排除变速、故事板或非四轨谱面${filtered ? '的 ' + filtered + ' 局成绩' : ''}。`);
@@ -498,16 +669,21 @@ async function merge(parsed, options) {
   // Importing an unrelated pending play or an identical score must not
   // discard calibration. A changed fit needs a new historical baseline.
   // The pre-upgrade check of old preview rows is part of the migration.
-  const keepCalibration = saved?.calibration && ((upgrade && options.verifyCounts) || !updates.some(play => {
+  const fitChanged = updates.some(play => {
     const old = savedRows.get(play.id);
     if (!usable(old?.rating)) return usable(play.rating);
-    return dirty.has(play.id) || !usable(play.rating) ||
-      JSON.stringify(fitRow(old)) !== JSON.stringify(fitRow(play));
-  }));
-  const profile = keepCalibration && !upgrade ? saved
+    if ((old.rating === play.rating || enriched.has(play.id)) && old.acc === play.acc && old.at === play.at &&
+        old.md5 === play.md5 && old.rate === play.rate) return false;
+    return !usable(play.rating) || JSON.stringify(fitRow(old)) !== JSON.stringify(fitRow(play));
+  });
+  const keepCalibration = saved?.calibration && ((upgrade && options.verifyCounts) || !fitChanged);
+  // Metadata-only changes, including ratio backfills, need a plays write
+  // without running the solver or rewriting the saved profile.
+  const reuse = saved && !upgrade && !fitChanged && (updates.length > 0 || !!saved.calibration);
+  const profile = reuse ? saved
     : await solve(plays, params, keepCalibration && saved.calibration);
   if (saved?.calibration && !keepCalibration) warnings.push('有效成绩已变化，已退出水平校准并按历史成绩重新拟合。');
-  await store.saveSnapshot({player, plays: updates, profile});
+  await store.saveSnapshot({player, plays: updates, profile: reuse ? undefined : profile});
   // Keep a bounded working set for subsequent drops. Never retain rejected,
   // rejudged or cross-account replays, even for the current tab.
   let retained = 0;
@@ -537,7 +713,18 @@ export async function importHistory(files, options) {
       readOptions.storyboards = storyboardIndices(input);
     }
     if (input.length > 128) {
-      readOptions.pending = (await options.store.listPlays()).filter(needsMap).map(p => p.md5);
+      const plays = await options.store.listPlays();
+      // Older compact rows can lack provenance. Avoid loading thousands of
+      // catalog maps when only local descriptions need to be recovered.
+      let needsScan;
+      if (plays.length) {
+        try {
+          const {catalogIndex, needsDan5Scan} = await import('./v5-chart-flags.js');
+          const index = await catalogIndex();
+          needsScan = p => (!p.version && !index.official.has(p.md5)) || needsDan5Scan(p, index);
+        } catch { /* Local imports can still use saved provenance offline. */ }
+      }
+      readOptions.pending = plays.filter(p => needsMap(p, needsScan)).map(p => p.md5);
     }
     const parsed = typeof Worker === 'undefined'
       ? await (await import('./v5-import-reader.js')).readHistory(input, progress, readOptions)
@@ -554,18 +741,19 @@ export function refreshHistory(options) {
   return withProfileLock(options.store, () => merge({excluded:options.excluded}, options));
 }
 
-/** rows = [{rating, acc: 96.5, rate?, md5?, title?, at?}], one to five. */
+/** rows = [{rating, acc: 96.5, rate?, md5?, title?, version?, at?}], one to five. */
 export async function addManualPlays(rows, {store, params}) {
   if (!Array.isArray(rows) || !rows.length || rows.length > 5) throw Error('请填写 1–5 张谱面。');
   const now = Date.now();
-  const added = rows.map(({rating, acc, rate = 1, md5, title, at = now}, i) => {
+  const added = rows.map(({rating, acc, rate = 1, md5, title, version, at = now}, i) => {
     if (!usable(rating) || !Number.isFinite(acc) || acc < 0 || acc > 100 ||
         !Number.isFinite(rate) || rate < .25 || rate > 4 || Math.abs(rate * 100 - Math.round(rate * 100)) > 1e-7 ||
         !Number.isFinite(at) || at < Date.UTC(2007, 0, 1) || at > now) {
       throw Error(`请检查第 ${i + 1} 张谱面的星数、倍速、时间和准度。`);
     }
     const id = `manual:${at}:${md5 ?? rating.star_pub}:${rate}:${i}`;
-    return {id, md5: md5 || id, title: title || '手填谱面', at, rate, acc, source: 'manual', rating: compact(rating)};
+    return {id, md5: md5 || id, title, version,
+      at, rate, acc, source: 'manual', rating: compact(rating)};
   });
   return withProfileLock(store, () => merge({manual: added}, {store, params}));
 }

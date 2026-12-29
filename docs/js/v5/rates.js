@@ -28,3 +28,86 @@ export function selectRate(input, supported, direction = 0) {
   if (direction < 0) return [...supported].reverse().find(r=>r <= speed) ?? supported[0];
   return supported.reduce((a,b)=> Math.abs(speed-a)<=Math.abs(speed-b) ? a : b);
 }
+
+// Rate-dependent ACC conversions. Keep this module free of UI, catalog and
+// index dependencies so the chart page can switch even after going offline.
+export const GAP_SQRT_COEFFS = Object.freeze({
+  stableNm: Object.freeze([0.006233, 0.136526, -0.175263]),
+  stableDt: Object.freeze([0.007534, 0.110501, -0.136718]),
+  lazerV1: Object.freeze([0.007025, 0.121700, -0.146835]),
+  lazer305: Object.freeze([0.001677, 0.109118, -0.136002]),
+});
+
+export function gapCoeffsFor({ client = 'stable', rate = 1, mod = null } = {}) {
+  if (client === 'lazer') return GAP_SQRT_COEFFS.lazerV1;
+  const isDt = mod === 'dt' || (Number.isFinite(rate) && rate > 1.25);
+  return isDt ? GAP_SQRT_COEFFS.stableDt : GAP_SQRT_COEFFS.stableNm;
+}
+
+const clip = (x, lo, hi) => Math.max(lo, Math.min(x, hi));
+const clipDelta = delta => clip(delta, -.012, .012);
+
+export function gapSqrtRaw(acc, coeffs) {
+  const loss = 1 - clip(Number.isFinite(acc) ? acc : 0, 0, 1);
+  return coeffs[0] + coeffs[1] * Math.sqrt(loss) + coeffs[2] * loss;
+}
+
+// Frozen pp-ratio-pb-r1 G2c coefficients, in order: OD, v0, v1, v2, v3.
+export const G2C_COEFFS = Object.freeze({
+  stable: Object.freeze([-0.0020459518367284208, 0.001948864667056756, -0.0017754804352563625,
+    0.0010427373987662125, -0.000040367475672736336]),
+  lazer: Object.freeze([-0.0005952550083745559, -0.00010281069489916626, -0.0012868372316646862,
+    0.0006832474503822148, -0.00023428473967375204]),
+});
+const neutralAxes = [0, 0, 0, 0];
+
+export function chartGapCorrection(map, client) {
+  const c = G2C_COEFFS[client], v = map.rating?.v ?? neutralAxes;
+  let correction = (clip(map.od ?? 8, 0, 12) - 8) * c[0];
+  for (let j = 0; j < 4; j++) correction += clip(v[j], -3, 3) * c[j + 1];
+  return correction;
+}
+
+export function expectedGapG2c(v1, map, client) {
+  return gapSqrtRaw(v1, gapCoeffsFor({client, rate:map.rate})) + chartGapCorrection(map, client);
+}
+
+export function convertV1G2c(v1, map, client, deltaU = 0) {
+  const app = Math.max(0, v1 - Math.max(0, expectedGapG2c(v1, map, client) + clipDelta(deltaU)));
+  const display = client === 'lazer' ? v1 - (v1 - app) * 16 / 61 : v1;
+  return {app, display};
+}
+
+// A negative gap residual means more MAXs and a higher 320 ACC.
+export function estimateGapOffset(plays, client, mapForPlay) {
+  const residuals = [];
+  for (const play of plays) {
+    const {ratioClient, ratioV1:v1, ratioApp:app} = play;
+    if (ratioClient !== client || !Number.isFinite(v1) || !Number.isFinite(app) ||
+        v1 < .8 || v1 > 1 || app < 0 || app > v1) continue;
+    const map = mapForPlay(play);
+    if (map) residuals.push(v1 - app - expectedGapG2c(v1, map, client));
+  }
+  const count = residuals.length;
+  if (!count) return {deltaU:0, count};
+  residuals.sort((a, b) => a - b);
+  const median = (residuals[(count - 1) >> 1] + residuals[count >> 1]) / 2;
+  return {deltaU:clipDelta(median * count / (count + 10)), count};
+}
+
+export function localLazerDeltaU(plays) {
+  return estimateGapOffset(plays, 'lazer', ({rating, od, rate}) => {
+    const v = rating?.v;
+    if (v?.length !== 4 || !Array.from(v).every(Number.isFinite)) return;
+    // The score only records a DA override. Local chart OD lives with its geometry.
+    return {rating, od:od ?? rating.dan5?.od ?? 8, rate:rate ?? 1};
+  }).deltaU;
+}
+
+// Each effect compares two predictions on the same chart. The conversion
+// is nonlinear, so converting a percentage-point difference alone is invalid.
+export function lazerAccuracy(v1, map, deltaU = 0) {
+  const display = value => convertV1G2c(value, map, 'lazer', deltaU).display;
+  const acc = display(v1);
+  return {acc, difference:effect => acc - display(v1 - effect)};
+}

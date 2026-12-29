@@ -125,8 +125,11 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
   function install(record, group) {
     const { chartId, md5 } = record.chart;
     const old = charts.get(chartId);
-    if (old?.chart.md5 === md5) record = old;
-    else {
+    if (old?.chart.md5 === md5) {
+      // A journal import can enrich a chart already open in the rating view.
+      if (record.chart.dan5) old.chart.dan5 = record.chart.dan5;
+      record = old;
+    } else {
       if (old) remove(old);
       charts.set(chartId, record);
     }
@@ -331,7 +334,7 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
       case 'register':
         return install(chartRecord(m.bytes, m.chartId), 'import');
       case 'import': {
-        const { records, skipped, issues } = await collectCharts(m.files, job);
+        const { records, skipped, issues } = await collectCharts(m.files, job, m.scope);
         job.check();
         if (m.replace && records.size) replaceGroup(m.scope, records);
         const accepted = Array.from(records.values(), record => install(record, m.scope));

@@ -1,6 +1,9 @@
 import { $, el, paintBar, signed, starTier } from '../../js/v5/ui.js';
 import { AXES, JACK_DESCRIPTION, historicalPeak, publicLevel } from '../../js/v5/personal-predictor.js';
 import { createCalibrationPanel } from './v5-calibration-panel.js';
+import { catalogIndex } from './v5-chart-flags.js';
+import { chartName } from './v5-chart-name.js';
+import { withDan5Ratings } from './v5-import.js';
 
 const dayMs = 86400000, pageSize = 12;
 let current;
@@ -117,13 +120,13 @@ function trend({profile,params,peakIndex}) {
   $('trend-note').textContent = '五角星是历史巅峰；临时水平校准不会改动历史曲线。';
 }
 let recent = [];
-function more() {
+function more(count = pageSize) {
   const start = $('rows').childElementCount;
-  for (const p of recent.slice(start,start+pageSize)) {
+  for (const p of recent.slice(start,start+count)) {
     const row = el('div','','record');
     const title = el('div','');
     const source = sourceNames[sourceKind(p)] ?? p.source;
-    title.append(el('strong',p.title || '本地谱面'),
+    title.append(chartName('strong', p),
       el('div',date(p.at) + ' · ' + p.rate.toFixed(2) + '× · ' + source +
         (p.rating && p.ratingSource === 'unranked' ? ' · 本地实算' : ''),'muted small'));
     const star = p.rating?.star_pub;
@@ -134,6 +137,12 @@ function more() {
     $('rows').append(row);
   }
   $('more').hidden = $('rows').childElementCount >= recent.length;
+}
+
+function showRecent(plays, count) {
+  recent = [...plays].sort((a,b) => b.at-a.at);
+  $('rows').replaceChildren();
+  more(count);
 }
 
 function render(state, calibration) {
@@ -179,15 +188,14 @@ function render(state, calibration) {
         ? '旧档案里的待重判成绩需要重新导入 .osr 回放，搭配对应的 .osu / .osz 原谱就能重算准度。'
         : '把对应的 .osu / .osz 拖进来（或在上面展开「补算未收录谱与改速谱」选曲包目录），然后点「重新匹配」。改速成绩在目录里没有对应倍速时，也需要原谱才能算。';
   }
-  recent = [...plays].sort((a,b) => b.at-a.at);
-  $('rows').replaceChildren();
-  more();
+  showRecent(plays);
 }
 
 export function createJournal(context) {
   const calibration = createCalibrationPanel(context);
+  let dan5, revision = 0;
   $('affinity-jack').textContent = JACK_DESCRIPTION;
-  $('more').onclick = more;
+  $('more').onclick = () => more();
   if (globalThis.ResizeObserver) {
     let width;
     new ResizeObserver(([entry])=>{
@@ -197,5 +205,34 @@ export function createJournal(context) {
       }
     }).observe($('trend'));
   }
-  return state => render(state, calibration);
+  return state => {
+    render(state, calibration);
+    const ticket = ++revision;
+    // Share one read with the optional panel. Keep the visible page count
+    // if the user already opened more rows while the catalog was loading.
+    const stale = () => ticket !== revision;
+    const view = !state.demo && state.plays.some(p => !p.version)
+      ? catalogIndex().catch(() => null)
+        .then(index => withDan5Ratings(state.plays, context, index, stale))
+        .catch(() => state.plays)
+        .then(plays => {
+          if (!stale() && plays !== state.plays) showRecent(plays, $('rows').childElementCount);
+          return plays;
+        }) : undefined;
+    // Keep history, calibration and export usable if only the optional
+    // five-skill module failed to download. Retry on the next snapshot.
+    if (dan5) return dan5(state, view);
+    $('dan5').hidden = true;
+    if (!state.matched) return view;
+    return import('./v5-dan5-panel.js').then(({createDan5Panel}) => {
+      if (ticket !== revision) return;
+      dan5 = createDan5Panel(context);
+      return dan5(state, view);
+    }).catch(() => {
+      if (ticket !== revision) return;
+      $('dan5-details').hidden = true;
+      $('dan5-error').hidden = false;
+      $('dan5').hidden = false;
+    });
+  };
 }

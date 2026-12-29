@@ -122,7 +122,7 @@ export function wireManual(context, getSelection) {
         const speed = row.querySelector('.speed input').valueAsNumber;
         const features = chart === selected && speed === rate && rating
           ? rating : await context.client.infer(id,speed,{scope:'manual',catalog:chart.source === 'catalog'});
-        rows.push({acc, rate:speed, md5:chart.md5, title:chart.title + ' · ' + chart.version, rating:features});
+        rows.push({acc, rate:speed, md5:chart.md5, title:chart.title, version:chart.version, rating:features});
       }
       const {addManualPlays} = await import('../../tizhi/js/v5-import.js');
       if (!dialog.open) return;

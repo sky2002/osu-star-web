@@ -291,6 +291,7 @@ export function createV5Catalog({
       const source = info.maps?.[key] ?? meta?.get(key)?.item
       if (!source) return
       if (source.title_u || source.title) result.title = source.title_u || source.title
+      if (source.version) result.version = source.version
       for (const field of ['n_obj', 'n_ln']) {
         if (Number.isSafeInteger(source[field]) && source[field] >= 0) result[field] = source[field]
       }

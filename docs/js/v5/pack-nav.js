@@ -213,7 +213,7 @@ export function createPackNav(client, select) {
     }
     stars.textContent = known ? '★ ' + item.star.toFixed(2) : pending ? '计算中'
       : item.error ? '点击重试' : pack.running ? '点此优先' : '点此算星';
-    item.acc = known && estimate ? estimate(item.original) : undefined;
+    item.acc = known && estimate ? estimate(item.original, item.chart) : undefined;
     acc.hidden = item.acc == null;
     acc.textContent = acc.hidden ? '' : 'ACC ' + (item.acc * 100).toFixed(2) + '%';
   }

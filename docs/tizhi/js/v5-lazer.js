@@ -17,6 +17,7 @@ const grades = {
   n50: ['meh', 'count50', 'n50'],
   nmiss: ['miss', 'countmiss', 'nmiss'],
 };
+const nativeGrades = ['perfect','great','good','ok','meh','miss'];
 const speeds = {DT: 1.5, NC: 1.5, HT: .75, DC: .75};
 const permitted = new Set(['NM','NF','HD','FI','FL','SD','PF','AC','MR','DA','CL','4K','SV2','V2', ...Object.keys(speeds)]);
 const fail = message => { throw Error(message); };
@@ -28,17 +29,35 @@ function fields(value) {
   return result;
 }
 
-function summary(stats) {
-  let found = false;
+// Stable headers contain six unsigned shorts. Lazer counts are validated by
+// judgementSummary. MAX awards 305 for ScoreV2, including split releases.
+// Only eligible native records also keep the two original ratio readings.
+export function ratioFromCounts({ngeki, n300, nkatu, n100, n50, nmiss}, ratioClient) {
+  const total = ngeki + n300 + nkatu + n100 + n50 + nmiss;
+  const points = (ngeki + n300) * 300 + nkatu * 200 + n100 * 100 + n50 * 50;
+  const accV2 = (points + ngeki * 5) / (total * 305);
+  if (!ratioClient) return {accV2};
+  return {accV2, ratioV1: points / (total * 300), ratioApp: (points + ngeki * 20) / (total * 320), ratioClient};
+}
+
+function summary(stats, sparse = false) {
+  let found = 0;
+  let native = sparse && typeof stats.perfect !== 'boolean';
   const counts = {};
   for (const [grade, names] of Object.entries(grades)) {
     const name = names.find(n => Object.hasOwn(stats, n) && !(n === 'perfect' && typeof stats[n] === 'boolean'));
-    found ||= !!name;
-    const value = name ? stats[name] : 0; // lazer omits all zero judgements.
+    if (name) {
+      found++;
+      if (!nativeGrades.includes(name)) native = false;
+    }
+    const value = name ? stats[name] : 0;
     counts[grade] = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
     if (counts[grade] > 0x7fffffff) fail('判定数超出范围。');
   }
-  return found ? api.judgementSummary(counts) : null;
+  if (!found) return null;
+  // Native statistics omit zero judgements. Other partial exports can still
+  // feed the journal, but cannot establish a reliable MAX/300 split.
+  return {...api.judgementSummary(counts), counts: native || found === 6 ? counts : null};
 }
 
 function modList(value) {
@@ -59,7 +78,7 @@ function modList(value) {
   return value;
 }
 
-function conditions(mods, speed, mask) {
+function conditions(mods, speed, mask, outer) {
   const names = new Set();
   let defaultRate, od;
   for (const mod of modList(mods)) {
@@ -88,14 +107,20 @@ function conditions(mods, speed, mask) {
       }
     }
   }
-  if (mask & (64|256|512) && !defaultRate && speed === undefined)
+  const maskedRate = mask & 256 ? .75 : mask & (64|512) ? 1.5 : undefined;
+  const priorRate = maskedRate ?? outer?.defaultRate;
+  if ((priorRate && defaultRate && priorRate !== defaultRate) ||
+      (maskedRate && !defaultRate && speed === undefined))
     fail('回放头与扩展倍速信息不符。');
+  defaultRate ??= outer?.defaultRate;
   const rate = speed === undefined ? defaultRate ?? 1 : typeof speed === 'string' ? Number(speed) : speed;
   const tick = Math.round(rate * 100);
   if (!Number.isFinite(rate) || tick < 25 || tick > 400 || Math.abs(rate * 100 - tick) > 1e-7)
     fail('倍速须为 0.25–4.00×，步长 0.01×。');
-  return {rate: tick / 100, mirror: names.has('MR') || !!(mask & (1 << 30)), classic: names.has('CL'),
-    v2: names.has('V2') || names.has('SV2'), od};
+  return {rate: tick / 100, speed, defaultRate, speedMod:!!(defaultRate || maskedRate),
+    mirror:names.has('MR') || !!(mask & (1 << 30)) || !!outer?.mirror,
+    classic:names.has('CL') || !!outer?.classic, od:od ?? outer?.od,
+    v2:names.has('V2') || names.has('SV2') || !!outer?.v2};
 }
 
 function time(value) {
@@ -127,23 +152,36 @@ function lazerScore(row, info, owner = {}) {
   if (!Number.isFinite(at) || at < Date.UTC(2007,0,1) || at > Date.now()) fail('成绩时间无效。');
   const stats = fields(info.statistics ?? row.statistics);
   const maximum = fields(info.maximumstatistics ?? row.maximumstatistics);
-  const actual = summary(stats) ?? summary(fields(row.counts)) ?? summary(row);
+  const actual = summary(stats, true) ?? summary(fields(row.counts)) ?? summary(row);
   if (!actual?.total) fail('成绩缺少有效的六档判定。');
+  const {total, acc, counts} = actual;
   const max = summary(maximum);
   if (max && max.total !== actual.total) fail('判定数与整谱最大统计不符。');
-  const mask = typeof row.mods === 'number' ? row.mods : 0;
+  const outerMods = row.mods ?? row.enabledmods;
+  const mask = typeof outerMods === 'number' ? outerMods : 0;
   if (mask) modList(mask); // Check key mods in both representations.
-  const mods = info.mods ?? row.mods ?? row.enabledmods ?? [];
+  const mods = info.mods ?? outerMods ?? [];
   const speed = 'speedchange' in info ? info.speedchange : 'speedchange' in row ? row.speedchange : row.clockrate ?? row.rate;
-  const {rate, mirror, classic, v2, od} = conditions(mods, speed, mask);
-  const legacy = row.islegacy === true || row.legacyscoreid > 0 || row.source === 'stable';
-  const split = v2 || !!(mask & (1 << 29)) ||
+  // JSON can split a mod list and its custom settings across the two levels.
+  // Preserve both, allowing explicit settings to override a matching default.
+  const outer = info.mods != null && outerMods != null && typeof outerMods !== 'number'
+    ? conditions(outerMods, speed, 0) : null;
+  const {rate, mirror, classic, v2, speedMod, od} = conditions(mods, outer?.speed ?? speed, mask, outer);
+  const legacy = [row, info].some(o => o.islegacy === true || o.islegacyscore === true ||
+    o.legacyscoreid > 0 || o.source === 'stable');
+  const native = [row, info].some(o => o.islegacy === false || o.islegacyscore === false);
+  const scoreV2 = v2 || !!(mask & (1 << 29));
+  const split = scoreV2 ||
     stats.ignorehit > 0 || stats.ignoremiss > 0 || maximum.ignorehit > 0;
+  const splitJudgements = split || !legacy;
+  const allowLegacy = classic && !split && !native;
   const replayHash = row.replayhash ?? row.replaymd5;
   const id = md5Pattern.test(replayHash) && !/^0+$/.test(replayHash)
     ? 'replay:' + replayHash.toLowerCase() : 'lazer:' + [md5, at, rate].join(':');
-  return {id, player, md5, rate, at, ...actual, source: 'lazer', sourceKind: 'lazer-counts',
-    classic, mirror, splitJudgements: split || !legacy, allowLegacy: classic && !split,
+  return {id, player, md5, rate, at, total, acc, source: 'lazer', sourceKind: 'lazer-counts',
+    classic, mirror, splitJudgements, allowLegacy,
+    ...(rate === 1 && speedMod ? {speed_mod:true} : {}),
+    ...(counts ? ratioFromCounts(counts, !legacy && !scoreV2 && !allowLegacy ? 'lazer' : null) : {}),
     ...(od != null ? {od} : {}), ...(uid ? {userId: uid} : {})};
 }
 
@@ -153,20 +191,20 @@ export function realmPlay(row) {
   if (typeof row?.playerName !== 'string' || !row.playerName.trim() ||
       row.keys !== 4 || row.passed !== true || row.deleted || !Number.isFinite(row.dateUtcMs) ||
       !Number.isFinite(row.accuracyV1) || !Number.isFinite(row.rate) || !Array.isArray(row.mods) ||
-      !['perfect','great','good','ok','meh','miss'].every(k =>
-        Number.isSafeInteger(row.stats?.[k]) && row.stats[k] >= 0)) return null;
+      !nativeGrades.every(k => Number.isSafeInteger(row.stats?.[k]) && row.stats[k] >= 0)) return null;
+  // Older snapshots can identify migrated plays by LegacyOnlineID alone.
+  const legacy = row.isLegacyScore ?? (row.legacyOnlineId > 0 ? true : undefined);
   let play;
   try {
     play = lazerScore({
       mode:3, keys:4, beatmapmd5:row.beatmapMd5, at:row.dateUtcMs,
       username:row.playerName, userid:row.playerOnlineId, mods:row.mods,
-      statistics:row.stats, maximumstatistics:row.maximumStatistics, islegacy:row.isLegacyScore,
+      statistics:row.stats, maximumstatistics:row.maximumStatistics, islegacy:legacy,
     }, {});
   } catch { return null; } // e.g. unsupported mods
   if (Math.abs(play.rate - row.rate) > 1e-9 || Math.abs(play.acc / 100 - row.accuracyV1) > 1e-10) return null;
-  if (row.isLegacyScore === false) play.allowLegacy = false;
   if (row.beatmapFileHash) play.beatmapFileHash = row.beatmapFileHash;
-  if (!row.isLegacyScore && row.replayFileHash) play.replayFileHash = row.replayFileHash;
+  if (!legacy && row.replayFileHash) play.replayFileHash = row.replayFileHash;
   return play;
 }
 

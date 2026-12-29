@@ -126,6 +126,7 @@
           </div>
           <div id="acc-info" class="help-info muted" hidden>
             <p><strong>预计 ACC 看的是常态发挥，不是反复凹出来的最高分（PB）。</strong>选「当前」看现在上手大概稳打多少；选「巅峰」按你历史最强那段时间的水平来估，仍保留你的四轴偏科。切换后曲包清单的预计 ACC 也会跟着变，但不会改动你的本机档案。</p>
+            <p>「V1」是 stable 常规准度。「lazer 305」会结合谱面 OD、键型和你在 lazer 的彩黄比，换算成游戏里显示的 305 准度。只切显示，不改谱面星数和本地档案。</p>
             <p><strong>谱面星数人人一样，个人星差只用来算你自己的预计 ACC。</strong>前面带「少」字（如「少四连振指」）表示这张谱里这类键型比常见谱少——少你的短板会帮你加分，少你的强项则会略降一点。</p>
             <p>单看每一行是这项键型单独帮你拉高或拉低了多少，四项之间有联动不能直接硬加；真正算进预计 ACC 的总偏科看最下面那行「四项净偏科合计」。「+微量 / -微量」代表变化不到 0.005；预计低于 88% 时，因为平时大多只留过关成绩，实际准度可能掉得更狠。</p>
             <p id="acc-jack"></p>
@@ -144,6 +145,10 @@
               <div class="pills" role="group" aria-label="预测基准" aria-describedby="acc-basis-note">
                 <button id="acc-current" aria-pressed="true">当前</button>
                 <button id="acc-peak" aria-pressed="false" disabled>巅峰</button>
+              </div>
+              <div class="pills" role="group" aria-label="准度显示">
+                <button id="acc-stable" title="stable 常规 ScoreV1 准度" aria-pressed="true">V1</button>
+                <button id="acc-lazer" title="osu!lazer 显示的 305 准度（结合 OD、键型和你的 lazer 彩黄比换算）" aria-pressed="false">lazer 305</button>
               </div>
               <span class="small muted" id="acc-basis-note"></span>
             </div>

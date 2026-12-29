@@ -3,12 +3,18 @@ import { pendingUnranked, shouldRemindUnranked } from '../../js/v5/unranked-remi
 
 export function wireUnranked(context) {
   const panel = $('unranked'), guide = $('unranked-guide');
-  let update, pending = 0;
+  let update, pending = 0, rescan = false;
+  // A matched local chart may predate key-pattern storage. Allow a targeted
+  // rescan without counting these completed plays in the missing-star banner.
+  context.setDan5Rescan = needed => {
+    rescan = needed;
+    update?.(pending || rescan);
+  };
   async function loadControls() {
     try {
       const {controls} = await import('./v5-unranked-controls.js');
       update ??= controls(context);
-      update(pending);
+      update(pending || rescan);
     } catch { notice('无法加载本地批算面板，请刷新后重试。', true); }
   }
   panel.ontoggle = () => {
@@ -37,6 +43,7 @@ export function wireUnranked(context) {
     $('unranked-count').textContent = pending;
     guide.hidden = !pending;
     guide.textContent = pending ? `还有 ${pending} 局缺星数，选一下谱面文件夹就能把它们算进水平和偏科。` : '';
+    rescan = false;
     update?.(pending);
   };
 }

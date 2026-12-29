@@ -20,7 +20,7 @@
       <div class="intro">
         <div class="row tags"><span>osu!mania 4K</span><span class="difficulty">Ranked</span></div>
         <h1 id="title">PP 推荐</h1>
-        <p id="profile-note">结合你的预计 ACC 与官方 SR，按预期 PP 从高到低排谱</p>
+        <p id="profile-note"><span id="profile-summary">结合你的预计 ACC 与官方 SR，按预期 PP 从高到低排谱</span><span id="ratio-note"></span></p>
       </div>
       <div class="public" aria-live="polite">
         <span id="level-label">96% 水平</span>
@@ -50,6 +50,10 @@
         <h2 id="estimate-heading">满刷预计总 PP</h2>
         <div aria-live="polite" aria-atomic="true"><strong id="estimate-total"></strong> pp</div>
       </div>
+      <div class="segments" id="estimate-mode" role="group" aria-labelledby="estimate-heading">
+        <button data-estimate-mode="typical" aria-pressed="true">常态</button>
+        <button data-estimate-mode="upper" aria-pressed="false" aria-describedby="estimate-note">发挥上沿</button>
+      </div>
       <div class="row estimate-meta">
         <span class="badge" id="estimate-scope"></span>
         <span id="estimate-basis"></span>
@@ -57,6 +61,7 @@
       <div class="estimate-stats">
         <span>加权 <b id="weighted"></b> + Bonus <b id="bonus"></b></span>
         <span class="estimate-bps"><b id="bp1"></b> <b id="bp100"></b></span>
+        <p id="estimate-note" hidden>按好状态（+0.58★）估的参考上限，平时未必打得到</p>
       </div>
       <button class="soft" id="load-rates">加载 HT / DT 算全 Mod（约 6.90 MB）</button>
       <div id="mod-mix" hidden>
@@ -131,10 +136,10 @@
   <dialog id="info">
     <div class="row heading"><h2>推荐怎么算？</h2><button class="close" data-close aria-label="关闭">×</button></div>
     <p><strong>1. 预计 ACC 怎么来的</strong><br>根据你的 96% 水平和四轴偏科，推算每张谱的常态发挥。「当前水平」看现在上手稳吃哪些图；「历史巅峰」按你历史最强那段时间的水平来估（仍是常态发挥，不是反复凹出来的最高分 PB）。切换只影响本页推荐，不改偏科和档案；手记里的手感校准只调整当前水平，试看模式默认无偏科。</p>
-    <p><strong>2. PP 和客户端口径</strong><br>预期 PP 根据预计 ACC、官方 SR 和物件数算出。stable 显示常规 ScoreV1 ACC，lazer 显示换算后的 305 ACC 且额外计入长条尾判；两边算 PP 时都会按经验比例折算成 320（彩 300）准度。筛选项里的「最低预计 ACC」按所选客户端过滤，且会自动排掉常态预计低于 88%（容易掉分、参考性差）的谱。</p>
+    <p><strong>2. PP 和客户端口径</strong><br>stable 和 lazer 都用 320 准度、官方 SR 和物件数算 PP，lazer 还会算长条尾判。把 ScoreV1 换成 320 准度时，会看谱面 OD、键型和你在这端的彩黄比——同样准度下，叠图往往更彩，stable 的长条图更容易出黄。<br>界面上 stable 显示 ScoreV1，lazer 显示 305 准度（由 V1 和 320 准度按权重直接换算）。「最低预计 ACC」按当前显示的准度来筛，常态 V1 不到 88% 的谱会自动跳过。</p>
     <p><strong>3. 星差和偏科怎么看</strong><br>V5 谱面星对所有人都一样；卡片上的星差是「官方 SR − V5 谱面星」，越正说明官方标星越高、相对越容易出 PP。「偏科主因」标出影响最大的一项：绿字对你有利（吃到强项，或这张谱少你的短板），红字对你不利（踩到短板，或没吃到强项）。勾选「只看偏科加分谱」会只留四项合起来帮你提分的图。<br><span id="pp-jack"></span></p>
     <p><strong>4. 收录范围与误差说明</strong><br>只收录常规 4K Ranked 谱，已排除 SV 变速谱、故事板谱和超出模型范围的谱；「排除已打过的谱」按谱面与倍速严格对应。离线官方 SR 版本 <span id="sr-version"></span>，目录截至 <span id="cutoff"></span>。实际结算 PP 还会受你本局彩黄比（320/300 分布）和官方 PP 算法更新影响。</p>
-    <p><strong>5. 满刷能到多少 PP？</strong><br>按你平时的准度，估算刷完这里收录的 4K Ranked 谱能拿多少总 PP。加载 HT 和 DT 后，同一张谱只算 PP 最高的那个 Mod。前 1,000 张从高到低排，BP1 全算，往后每一名的权重都乘 0.95，最后加上 Bonus PP。搜索、最低预计 ACC 和列表里的勾选项都不影响总 PP。多凹几次 PB，实际总 PP 可能更高。</p>
+    <p><strong>5. 满刷能到多少 PP？</strong><br>默认按「常态」估算刷完这里收录的 4K Ranked 谱能拿多少 PP。切到「发挥上沿（+0.58★）」，能看看好状态时的参考上限——这个幅度参考了全服玩家的真实 BP100，平时未必打得到。切换只改这张卡片，下面的推荐列表仍按常态算。<br>加载 HT 和 DT 后，同一张谱只算 PP 最高的那个 Mod。前 1,000 张按 PP 从高到低排，BP1 全算，往后每一名权重都乘 0.95，最后加上 Bonus PP。列表筛选不影响总 PP。</p>
   </dialog>
   <template id="card">
     <article class="pp-card">

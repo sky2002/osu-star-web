@@ -1,5 +1,5 @@
 // Loaded only when reading history, never by the landing page.
-import {readLazerReplay, readLazerJSON, sniffLazerFile} from './v5-lazer.js';
+import {ratioFromCounts, readLazerReplay, readLazerJSON, sniffLazerFile} from './v5-lazer.js';
 import {groupPlayers, onlineId} from './v5-accounts.js';
 import './collector-zip.js';
 
@@ -15,12 +15,14 @@ function stableRecord(score) {
   if (!allowed || !score.total || !Number.isFinite(score.acc) ||
       !Number.isFinite(score.at) || score.at < Date.UTC(2007, 0, 1) || score.at > Date.now()) return null;
   const {md5, at, mods, total, acc} = score;
+  const splitJudgements = Boolean(mods & (1 << 29));
   // A stable replay and scores.db describe the very same play.
   const id = api.binary.md5Pattern.test(score.replayHash) && !/^0+$/.test(score.replayHash)
     ? 'replay:' + score.replayHash
     : 'score:' + [md5, at, mods, score.score, score.combo, total, acc].join(':');
   return {id, player: score.player.trim(), md5, rate, at, total, acc,
-    source: 'stable', sourceKind: 'stable', splitJudgements: Boolean(mods & (1 << 29))};
+    source: 'stable', sourceKind: 'stable', splitJudgements,
+    ...ratioFromCounts(score.counts, splitJudgements ? null : 'stable')};
 }
 
 async function replayRecord(file) {
@@ -162,7 +164,11 @@ export async function readHistory(files, progress = () => {}, {
       if (file.size > (kind === 'osu' ? 16 : 256) * MB) throw Error('单谱或曲包文件太大。');
       const bytes = await file.arrayBuffer();
       if (kind === 'osz') {
-        const pack = await api.parseArchive(bytes);
+        // A bad difficulty must not discard the other maps in a valid pack.
+        // Archive structure, decompression and CRC failures still reject it.
+        const pack = await api.parseArchive(bytes, {
+          onInvalidMap(error) { warn(error.message); skipped++; },
+        });
         pack.warnings.forEach(warn);
         for (const map of pack) add(map);
       } else {
@@ -214,14 +220,15 @@ export async function rejudgeLazer(bytes, replays) {
         ? api.rejudge({source:'lazer', frames, scoreInfo:{mods}}, map).counts
         : (await import('./v5-wide-rate.js')).wideRateCounts({frames,rate,mirror},map);
       const [ngeki, n300, nkatu, n100, n50, nmiss] = counts;
-      return api.judgementSummary({ngeki, n300, nkatu, n100, n50, nmiss});
+      const judged = {ngeki, n300, nkatu, n100, n50, nmiss};
+      return {...api.judgementSummary(judged), ...ratioFromCounts(judged)};
     } catch (error) { return {error:error.message}; }
   }));
 }
 
 // Reuse the synthetic replay timeline, with illustrative rates and accuracies
-// (the original fixtures are all 100%). The remaining columns are real s17
-// outputs for those rates, verified against the eight maps in v5-import.mjs.
+// (the original fixtures are all 100%). The other values come from the
+// bundled charts, using the indicated rates for difficulty and 1x for layout.
 // This also enables a completely offline preview without fetching any model.
 export async function demoPlays() {
   await import('./demo-assets.js');
@@ -235,11 +242,26 @@ export async function demoPlays() {
     [95.7, .82, 7.25880392, 6.13431901, .44834606, .11988602, -.79614634, .42380638, 1.37472400, -.22074024],
     [96.5, .76, 6.54810055, 5.67265514, .45279303, .11693421, -.87659920, .39694159, 1.36875487, -.21130905],
   ];
+  // V5 runtime z_dan_pub, then describeDan5 duration, vibro and five weights.
+  // All eight charts have the same OD and long-note fraction.
+  const danSamples = [
+    [6.2217498775, 321.371, .3446601942, .0003464201, .9995517974, .0000095410, .0000513519, .0000408895],
+    [6.2205376950, 322.451, .3381529379, .0002315955, .9997151099, .0000049155, .0000246232, .0000237560],
+    [7.2360162700, 320.291, .3511674504, .0005311306, .9992618906, .0000201962, .0001143939, .0000723888],
+    [6.5710695534, 321.371, .3446601942, .0003497032, .9995493489, .0000095238, .0000506125, .0000408116],
+    [7.5061426566, 322.451, .3381529379, .0002298061, .9997165136, .0000049326, .0000249273, .0000238203],
+    [7.1235234969, 320.291, .3511674504, .0005329148, .9992604318, .0000202638, .0001138856, .0000725040],
+    [7.5045934261, 321.371, .3446601942, .0003479483, .9995509096, .0000094762, .0000509517, .0000407142],
+    [6.7883995380, 322.451, .3381529379, .0002319842, .9997147488, .0000049237, .0000245684, .0000237749],
+  ];
   return api.demoReplayAssets.filter(([name]) => name.endsWith('-player-01.osr')).map(([name, encoded], i) => {
     const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
     const {player, md5, at} = api.parseReplay(bytes, {lazy: true});
     const [acc, rate, star_pub, star_hm, s, g, ...v] = samples[i];
-    return {id: name, player, md5, rate, at, acc, title: '练习谱 ' + (i + 1), source: 'demo',
-      rating: {star_pub, star_hm, s, g, v}};
+    const [z_dan_pub, dur, vibro, ...w] = danSamples[i];
+    const dan5 = {w, od:8, dur, lnFrac:.10922330097087378, vibro, songKey:'#' + (910000001 + i)};
+    return {id: name, player, md5, rate, at, acc, title: '练习谱 ' + (i + 1),
+      version: 'Step Pattern ' + String(i + 1).padStart(2, '0'), source: 'demo',
+      rating: {star_pub, star_hm, s, g, v, z_dan_pub, dan5}};
   });
 }
