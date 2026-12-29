@@ -1,16 +1,19 @@
 import {
-  hitCountForClient, loadPpIndex, maniaPp, modReliableFromFlags,
+  hitCountForClient, loadPpIndex, maniaPp, modReliableFromFlags, PP_MOD_RATE, PP_MODS,
   v1ToLazerDisplayAcc, v1ToPpAcc,
 } from '../js/pp-math.js';
 import {createV5Catalog} from '../js/v5/catalog.js';
 import {createPriorScorer, normalizeParams, predictAccuracy} from '../js/v5/personal-predictor.js';
 
 export const PAGE_SIZE = 30;
+const MIN_V1 = .88;
+const srField = {ht:'offHt', nm:'offNm', dt:'offDt'};
+const rates = Object.values(PP_MOD_RATE);
 const key = (md5, rate) => md5.toLowerCase() + '@' + Math.round(rate * 100);
 export function playedKeys(plays) {
   const seen = new Set();
   for (const {md5, rate = 1} of plays) {
-    if (/^[a-f0-9]{32}$/i.test(md5) && (rate === 1 || rate === 1.5)) seen.add(key(md5, rate));
+    if (/^[a-f0-9]{32}$/i.test(md5) && rates.includes(rate)) seen.add(key(md5, rate));
   }
   return seen;
 }
@@ -28,7 +31,7 @@ export function createPpLibrary({fetchImpl = globalThis.fetch} = {}) {
   const catalog = createV5Catalog({fetchImpl, timeoutMs:20000});
   const cache = new Map();
   async function prepare(mod) {
-    const rate = mod === 'dt' ? 1.5 : 1;
+    const rate = PP_MOD_RATE[mod];
     const [pp, maps, names] = await Promise.all([
       loadPpIndex({fetchImpl}), catalog.ranked(rate), catalog.metadataIndex(),
     ]);
@@ -40,7 +43,7 @@ export function createPpLibrary({fetchImpl = globalThis.fetch} = {}) {
     for (const {bid, rating} of maps.ratings) {
       const row = pp.index.byBid.get(bid);
       if (!row || !modReliableFromFlags(row.flags, mod) || !row.nObj) continue;
-      const sr = mod === 'dt' ? row.offDt : row.offNm;
+      const sr = row[srField[mod]];
       if (!(sr > 0)) continue;
       const {item, text} = names.get(rating.md5);
       if (item.beatmapId !== bid || item.n_obj !== row.nObj || item.n_ln !== row.nLn) {
@@ -53,7 +56,7 @@ export function createPpLibrary({fetchImpl = globalThis.fetch} = {}) {
   }
   function get(mod) {
     if (!cache.has(mod)) {
-      const pending = mod === 'all' ? Promise.all([get('nm'),get('dt')]).then(([nm,dt]) => nm.concat(dt))
+      const pending = mod === 'all' ? Promise.all(PP_MODS.map(get)).then(groups => groups.flat())
         : prepare(mod);
       cache.set(mod, pending.catch(error => { cache.delete(mod); throw error; }));
     }
@@ -66,6 +69,43 @@ const compare = (a, b) => b.pp - a.pp || a.map.bid - b.map.bid || a.map.rate - b
 
 // ScoreV1 is the fitted variable for both clients. Conversion to the PP
 // accuracy and lazer's displayed 305 accuracy are two distinct operations.
+function mapPp(map, v1, client) {
+  const ppAcc = v1ToPpAcc(v1, {client, rate:map.rate});
+  const hits = hitCountForClient(map.nObj, map.nLn, client);
+  return maniaPp(map.sr, ppAcc, hits);
+}
+
+// Only one score per difficulty contributes, even when the list shows all rates.
+export function estimateTotalPp(maps, profile, params, {client = 'stable'} = {}) {
+  const score = createPriorScorer(profile, params);
+  const best = new Map();
+  for (const map of maps) {
+    const v1 = score(map.rating);
+    if (!(v1 >= MIN_V1)) continue;
+    const pp = mapPp(map, v1, client);
+    if (!(pp > 0)) continue;
+    const previous = best.get(map.bid);
+    const row = {map, pp, v1};
+    if (!previous || compare(row, previous) < 0) best.set(map.bid, row);
+  }
+  const rows = [...best.values()].sort(compare);
+  const count = rows.length, top = Math.min(count, 1000), rank = Math.min(count, 100);
+  const modCounts = {ht:0, nm:0, dt:0};
+  let weighted = 0;
+  for (let k = 0; k < top; k++) {
+    weighted += rows[k].pp * .95 ** k;
+    if (k < rank) modCounts[rows[k].map.mod]++;
+  }
+  const bonus = 416.6667 * (1 - .995 ** top);
+  const first = rows[0], last = rows[rank - 1];
+  const top1 = first ? {
+    pp:first.pp, mod:first.map.mod, bid:first.map.bid, title:first.map.item.title,
+    acc:client === 'lazer' ? v1ToLazerDisplayAcc(first.v1) : first.v1,
+  } : null;
+  const top100 = last ? {rank, pp:last.pp, mod:last.map.mod} : null;
+  return {total:weighted + bonus, weighted, bonus, count, top1, top100, modCounts};
+}
+
 export function rankPp(maps, profile, params, {
   client = 'stable', minAcc = 95, query = '', boost = false, played = null, page = 1,
 } = {}) {
@@ -83,12 +123,10 @@ export function rankPp(maps, profile, params, {
     if (played?.has(map.playedKey)) continue;
     if (words.length && !words.every(word => map.text.includes(word))) continue;
     const v1 = score(map.rating);
-    if (!(v1 >= .88)) continue;
+    if (!(v1 >= MIN_V1)) continue;
     const acc = display(v1);
     if (acc < threshold || (boost && !(acc > display(score(map.rating, true))))) continue;
-    const ppAcc = v1ToPpAcc(v1, {client, rate:map.rate});
-    const hits = hitCountForClient(map.nObj, map.nLn, client);
-    const pp = maniaPp(map.sr, ppAcc, hits);
+    const pp = mapPp(map, v1, client);
     if (!(pp > 0)) continue;
     total++;
     if (pp < floor) continue;

@@ -45,6 +45,25 @@
       还有 <b id="unranked-count"></b> 局 Unranked 或改速成绩还没补算，高星水平和偏科可能估偏。
       <a href="../tizhi/#unranked">去四轨手记补算 →</a>
     </p>
+    <section class="panel" id="pp-estimate" aria-labelledby="estimate-heading" hidden>
+      <div class="estimate-score">
+        <h2 id="estimate-heading">满刷预计总 PP</h2>
+        <div aria-live="polite" aria-atomic="true"><strong id="estimate-total"></strong> pp</div>
+      </div>
+      <div class="row estimate-meta">
+        <span class="badge" id="estimate-scope"></span>
+        <span id="estimate-basis"></span>
+      </div>
+      <div class="estimate-stats">
+        <span>加权 <b id="weighted"></b> + Bonus <b id="bonus"></b></span>
+        <span class="estimate-bps"><b id="bp1"></b> <b id="bp100"></b></span>
+      </div>
+      <button class="soft" id="load-rates">加载 HT / DT 算全 Mod（约 6.90 MB）</button>
+      <div id="mod-mix" hidden>
+        <div><span id="mix-label"></span> <b id="mix-counts"></b></div>
+        <div class="mix-bar" aria-hidden="true"><i id="mix-ht"></i><i id="mix-nm"></i><i id="mix-dt"></i></div>
+      </div>
+    </section>
     <section class="panel filters" aria-label="推荐条件">
       <div class="filter-controls">
         <div class="control">
@@ -57,9 +76,10 @@
         <div class="control">
           <span>Mod</span>
           <div class="segments" role="group" aria-label="Mod">
+            <button data-mod="ht" aria-pressed="false" title="HT 0.75×，首次加载变速谱面约 6.90 MB">HT</button>
             <button data-mod="nm" aria-pressed="true">NM</button>
-            <button data-mod="dt" aria-pressed="false" title="首次加载完整 DT 数据约 6.90 MB">DT</button>
-            <button data-mod="all" aria-pressed="false" title="NM 和 DT，首次加载 DT 数据约 6.90 MB">全部</button>
+            <button data-mod="dt" aria-pressed="false" title="DT 1.5×，首次加载变速谱面约 6.90 MB">DT</button>
+            <button data-mod="all" aria-pressed="false" title="HT / NM / DT，首次加载变速谱面约 6.90 MB">全部</button>
           </div>
         </div>
         <label class="control threshold"><span>最低预计 ACC</span>
@@ -114,6 +134,7 @@
     <p><strong>2. PP 和客户端口径</strong><br>预期 PP 根据预计 ACC、官方 SR 和物件数算出。stable 显示常规 ScoreV1 ACC，lazer 显示换算后的 305 ACC 且额外计入长条尾判；两边算 PP 时都会按经验比例折算成 320（彩 300）准度。筛选项里的「最低预计 ACC」按所选客户端过滤，且会自动排掉常态预计低于 88%（容易掉分、参考性差）的谱。</p>
     <p><strong>3. 星差和偏科怎么看</strong><br>V5 谱面星对所有人都一样；卡片上的星差是「官方 SR − V5 谱面星」，越正说明官方标星越高、相对越容易出 PP。「偏科主因」标出影响最大的一项：绿字对你有利（吃到强项，或这张谱少你的短板），红字对你不利（踩到短板，或没吃到强项）。勾选「只看偏科加分谱」会只留四项合起来帮你提分的图。<br><span id="pp-jack"></span></p>
     <p><strong>4. 收录范围与误差说明</strong><br>只收录常规 4K Ranked 谱，已排除 SV 变速谱、故事板谱和超出模型范围的谱；「排除已打过的谱」按谱面与倍速严格对应。离线官方 SR 版本 <span id="sr-version"></span>，目录截至 <span id="cutoff"></span>。实际结算 PP 还会受你本局彩黄比（320/300 分布）和官方 PP 算法更新影响。</p>
+    <p><strong>5. 满刷能到多少 PP？</strong><br>按你平时的准度，估算刷完这里收录的 4K Ranked 谱能拿多少总 PP。加载 HT 和 DT 后，同一张谱只算 PP 最高的那个 Mod。前 1,000 张从高到低排，BP1 全算，往后每一名的权重都乘 0.95，最后加上 Bonus PP。搜索、最低预计 ACC 和列表里的勾选项都不影响总 PP。多凹几次 PB，实际总 PP 可能更高。</p>
   </dialog>
   <template id="card">
     <article class="pp-card">

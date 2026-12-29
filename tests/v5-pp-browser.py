@@ -31,7 +31,7 @@ MOBILE = {"width": 390, "height": 844}
 SHARD = "/js/v5/model/catalog/by-md5/"
 PP_INDEX = "/catalog/v4/pp-index.json.gz"
 CARDS = "#results .pp-card"
-SCANNED = {"nm": 18660, "dt": 18664, "all": 37324}
+SCANNED = {"ht": 18664, "nm": 18660, "dt": 18664, "all": 55988}
 
 
 def fixture():
@@ -126,14 +126,64 @@ def results(page, mod="nm", client="stable", number=1):
     return data
 
 
-def switch_cost(page, mod):
+def estimate_ms(page):
+    return float(page.get_attribute("#pp-estimate", "data-ms"))
+
+
+def estimate(page, scope="nm", basis="按当前水平"):
+    panel = page.locator("#pp-estimate")
+    assert panel.is_visible() and panel.get_attribute("data-scope") == scope
+    text = panel.inner_text()
+    assert all(label in text for label in ("满刷预计总 PP", basis, "加权", "Bonus")), text
+    assert re.search(r"BP1 \d+ pp \((HT|NM|DT)\)", text) and re.search(r"BP100 \d+ pp", text), text
+    total = int(page.inner_text("#estimate-total").replace(",", ""))
+    weighted = float(page.inner_text("#weighted").replace(",", ""))
+    bonus = float(page.inner_text("#bonus"))
+    assert bonus == 413.89 and abs(total - weighted - bonus) <= .51, text
+    if scope == "nm":
+        assert "仅 NM" in text and page.is_visible("#load-rates")
+        assert "6.90 MB" in page.inner_text("#load-rates")
+    else:
+        assert "全 Mod" in text and "同图取最高" in text and "前 100" in text and page.is_hidden("#load-rates")
+        counts = re.search(r"HT\s*(\d+)\s*/\s*NM\s*(\d+)\s*/\s*DT\s*(\d+)", text)
+        assert counts and sum(map(int, counts.groups())) == 100, text
+    return total
+
+
+def layouts(page):
+    assert page.locator("button[data-mod]").all_inner_texts() == ["HT", "NM", "DT", "全部"]
+    e2e.mobile(page)
+    for width in (1360, 1080, 930, 720, 550, 390, 365):
+        page.set_viewport_size({"width": width, "height": 844})
+        issues = page.evaluate("""() => {
+            const nodes = document.querySelectorAll(
+                'html, body, .filters, .filter-controls, .segments, button[data-mod], #pp-estimate, #load-rates'
+            );
+            const bad = [...nodes].filter(el => el.scrollWidth > el.clientWidth)
+                .map(el => [el.id || el.className || el.tagName, el.scrollWidth, el.clientWidth]);
+            const mods = [...document.querySelectorAll('button[data-mod]')].map(b => b.getBoundingClientRect());
+            if (mods.some((r, i) => r.top !== mods[0].top || !r.width || (i && r.left < mods[i-1].right)))
+                bad.push(mods);
+            return bad;
+        }""")
+        assert not issues, (width, issues)
+    page.set_viewport_size(DESKTOP)
+
+
+def switch_cost(page, mod, scope="all"):
     samples = []
+    totals = {}
     for client in ["lazer", "stable"] * 4:
         page.click(f'button[data-client="{client}"]')
         samples.append(float(results(page, mod, client)["ms"]))
+        total = estimate(page, scope)
+        if client in totals:
+            assert totals[client] == total and estimate_ms(page) == 0
+        totals[client] = total
     assert min(samples) > 0
+    assert totals["stable"] != totals["lazer"], totals
     return {"scanned": SCANNED[mod], "median_ms": round(statistics.median(samples), 2),
-            "samples_ms": samples}
+            "samples_ms": samples, "pp": totals}
 
 
 def pp_link(page):
@@ -181,21 +231,30 @@ def journal(page, base, screenshots):
 
 
 def filters(page):
+    forecast = page.inner_text("#pp-estimate")
+
+    def unchanged():
+        assert page.inner_text("#pp-estimate") == forecast and estimate_ms(page) == 0
+
     first = page.locator(CARDS).first
     start = first.get_attribute("data-bid")
     page.click("#next")
     results(page, number=2)
     assert first.get_attribute("data-bid") != start
+    unchanged()
     page.select_option("#min-acc", "99")
     high = results(page)
+    unchanged()
     page.select_option("#min-acc", "95")
     wait(page, "n => +document.querySelector('#results').dataset.total > n", int(high["total"]))
     page.uncheck("#exclude-played")
     page.fill("#query", "Becoming Myself")
     played = page.locator(CARDS + '[data-bid="5383786"]')
     played.wait_for()
+    unchanged()
     page.check("#exclude-played")
     played.wait_for(state="detached")
+    unchanged()
     page.fill("#query", "FlappiBakuse")
     page.uncheck("#exclude-played")
     played.wait_for()
@@ -204,6 +263,7 @@ def filters(page):
     page.check("#boost")
     wait(page, "n => +document.querySelector('#results').dataset.total < n", initial)
     assert int(results(page)["total"]) > 30
+    unchanged()
     page.uncheck("#boost")
     wait(page, "n => +document.querySelector('#results').dataset.total === n", initial)
 
@@ -255,6 +315,8 @@ def verify_curve(page, rate):
     card = page.locator(CARDS).first
     text, bid = card.inner_text(), card.get_attribute("data-bid")
     assert card.locator('a[href^="https://osu.ppy.sh/"]').count() == 1
+    suffix = {.75: "&mod=HT", 1: "", 1.5: "&mod=DT"}[rate]
+    assert card.locator(".curve").get_attribute("href").endswith(f"#b={bid}{suffix}")
     card.locator(".curve").click()
     e2e.ready(page, rate, "离线目录")
     assert f"b={bid}" in page.url
@@ -283,12 +345,14 @@ def verify_pp_basis(page, payload, current):
     assert len(before) == 1 and before[0]["calibration"]
     cards = page.locator(CARDS)
     initial = cards.all_inner_texts()
+    nm = estimate(page)
     page.click("button[data-basis=peak]")
     assert results(page)["basis"] == "peak"
     assert "历史巅峰 96% 水平" in page.inner_text("#level-label")
     assert payload["peakMonth"] in page.inner_text("#level-label")
     assert f"{payload['peakStarPub']:.2f}★" == page.inner_text("#pp-level")
     assert cards.all_inner_texts() != initial
+    assert estimate(page, "nm", "按历史巅峰") > nm
     assert stored_profiles(page) == before
     page.click("[data-profile]")
     with page.expect_download() as download:
@@ -300,6 +364,7 @@ def verify_pp_basis(page, payload, current):
     assert results(page)["basis"] == "current"
     assert current in page.inner_text("#pp-level")
     assert cards.all_inner_texts() == initial and stored_profiles(page) == before
+    assert estimate(page) == nm and estimate_ms(page) == 0
 
 
 def pending_only(ctx, base):
@@ -331,14 +396,18 @@ def recommendations(ctx, server):
     neutral = pp_link(page)
     assert page.is_hidden("#pp-basis") and page.is_hidden("#unranked-reminder")
     assert page.is_visible("#target") and page.input_value("#min-acc") == "95"
+    preview = estimate(page, "nm", "按试看水平")
     assert PP_INDEX in e2e.paths(log) and not any(SHARD in p for p in e2e.paths(log))
     page.fill("#target", "3.1")
     wait(page, "n => +document.querySelector('#results').dataset.total !== n", int(neutral["total"]))
+    assert estimate(page, "nm", "按试看水平") < preview
     page.click("#theme")
     assert page.evaluate("document.documentElement.dataset.theme") == "light"
+    layouts(page)
     page.click("#help")
     assert "20241007" in page.inner_text("#info") and "2026-12-01" in page.inner_text("#info")
     assert "相邻间隔 ≤ 95 ms" in page.inner_text("#info") and "历史巅峰" in page.inner_text("#info")
+    assert "0.95" in page.inner_text("#info") and "Bonus" in page.inner_text("#info")
     e2e.mobile(page)
     page.click("#info [data-close]")
     page.click("#theme")
@@ -352,6 +421,7 @@ def recommendations(ctx, server):
         # Exercise the IndexedDB-only fallback here and Web Locks on Pages.
         page.add_init_script("Object.defineProperty(navigator, 'locks', {value:undefined})")
     first = pp_link(page)
+    nm_estimate_ms = estimate_ms(page)
     assert migration_snapshot(page) == snapshot
     assert current in page.inner_text("#pp-level")
     top = page.locator(CARDS).first
@@ -365,29 +435,76 @@ def recommendations(ctx, server):
         capture(page, "web/pp-desktop-dark.png", through=page.locator(CARDS).nth(4))
         page.set_viewport_size(MOBILE)
         capture(page, "web/pp-mobile-dark.png")
-    e2e.mobile(page)
+    layouts(page)
     metrics = {"peak": payload["peakStarPub"], "current": current,
-               "first_personal_ms": float(first["ms"]), "nm": switch_cost(page, "nm")}
+               "nm_estimate_ms": nm_estimate_ms,
+               "first_personal_ms": float(first["ms"]), "nm": switch_cost(page, "nm", "nm")}
     filters(page)
     verify_curve(page, 1)
     pp_link(page)
-    page.click('button[data-mod="dt"]')
-    results(page, "dt")
-    assert page.locator(CARDS + '[data-mod="dt"]').count() == 30
-    metrics["dt"] = switch_cost(page, "dt")
-    page.click('button[data-mod="all"]')
-    results(page, "all")
-    metrics["all"] = switch_cost(page, "all")
-    e2e.mobile(page)
+    nm = estimate(page)
+    assert nm == metrics["nm"]["pp"]["stable"]
+    # Loading the estimate on its own should leave the current NM page untouched.
+    if server.mount:
+        page.click("#next")
+        results(page, number=2)
+        before_load = page.locator(CARDS).all_inner_texts()
+    started = e2e.now()
+    if server.mount:
+        page.click("#load-rates")
+        page.locator('#pp-estimate[data-scope="all"]').wait_for()
+        results(page, "nm", number=2)
+        assert page.locator(CARDS).all_inner_texts() == before_load
+    else:
+        page.click('button[data-mod="ht"]')
+        results(page, "ht")
+    metrics["load_rates_ms"] = e2e.elapsed(started)
+    metrics["all_estimate_ms"] = estimate_ms(page)
+    full = estimate(page, "all")
+    assert full > nm, (full, nm)
+    metrics["full_summary"] = " ".join(page.inner_text("#pp-estimate").split())
+    for mod in ("ht", "dt", "all"):
+        if page.get_attribute("#results", "data-mod") != mod:
+            page.click(f'button[data-mod="{mod}"]')
+            results(page, mod)
+            assert estimate_ms(page) == 0
+        if mod != "all":
+            assert page.locator(CARDS + f'[data-mod="{mod}"]').count() == 30
+        assert estimate(page, "all") == full
+        metrics[mod] = switch_cost(page, mod)
+        assert metrics[mod]["pp"] == metrics["ht"]["pp"]
+    page.click("button[data-basis=peak]")
+    assert results(page, "all")["basis"] == "peak"
+    metrics["peak_pp"] = estimate(page, "all", "按历史巅峰")
+    assert metrics["peak_pp"] > full
+    layouts(page)
+    page.click("button[data-basis=current]")
+    assert results(page, "all")["basis"] == "current"
+    assert estimate(page, "all") == full and estimate_ms(page) == 0
     page.fill("#query", "no-such-song-999999999")
     page.locator("#empty").wait_for()
-    assert not page.locator(CARDS).count()
+    assert not page.locator(CARDS).count() and estimate(page, "all") == full
     page.click("#retry")
     results(page, "all")
-    page.click('button[data-mod="dt"]')
-    results(page, "dt")
+    page.click('button[data-mod="nm"]')
+    results(page)
+    assert estimate(page, "all") == full and estimate_ms(page) == 0
+    filters(page)
     shards = [p for p in e2e.paths(log) if SHARD in p]
     assert sorted(shards) == [SHARD + c + ".bin.gz" for c in "0123456789abcdef"], shards
+    page.click('button[data-mod="ht"]')
+    results(page, "ht")
+    page.click("#theme")
+    layouts(page)
+    if screenshots:
+        capture(page, "web/pp-ht-desktop-light.png", through=page.locator(CARDS).nth(4))
+        page.set_viewport_size(MOBILE)
+        capture(page, "web/pp-ht-mobile-light.png")
+    verify_curve(page, .75)
+    pp_link(page)
+    page.click('button[data-mod="dt"]')
+    results(page, "dt")
+    assert estimate(page, "all") == full
     verify_curve(page, 1.5)
     print(base, json.dumps(metrics, ensure_ascii=False), flush=True)
     return payload, current
@@ -431,7 +548,7 @@ def main():
             with patch.object(e2e, "DOCS", TOSU), e2e.site("/osu-star-web/osu-star-tosu") as server:
                 with context(browser, server) as ctx:
                     setup(ctx, server.base, payload, current)
-    print("PASS 3/3 | local, Pages, tosu | 0 HTTP errors | 4 screenshots", flush=True)
+    print("PASS 3/3 | local, Pages, tosu | 0 HTTP errors | 6 screenshots", flush=True)
 
 
 if __name__ == "__main__":

@@ -2,10 +2,11 @@ import {$, el, icon, setup, signed, starTier} from '../js/v5/ui.js';
 import {AXES, historicalPeak, impactLabel, JACK_DESCRIPTION, profileAtPeak, publicLevel} from '../js/v5/personal-predictor.js';
 import {pendingUnranked, shouldRemindUnranked} from '../js/v5/unranked-reminder.js';
 
-let worker, state, pendingState, generation = 0, frame, dtReady = false;
+let worker, state, pendingState, generation = 0, frame, ratesReady = false, loadRates = false;
 let mod = 'nm', client = 'stable', page = 1, basis = 'current', peak;
 const results = $('results'), empty = $('empty'), pager = document.querySelector('.pagination');
 const count = n => n.toLocaleString('en-US');
+const ppDetail = new Intl.NumberFormat('en-US', {maximumFractionDigits:2});
 const template = $('card').content.firstElementChild;
 template.querySelector('.curve').insertAdjacentHTML('afterbegin', icon('pulse'));
 $('pp-jack').textContent = JACK_DESCRIPTION;
@@ -48,12 +49,13 @@ function card(row) {
   write('.expected b', (row.acc * 100).toFixed(2) + '%');
   find('.official').href = 'https://osu.ppy.sh/beatmaps/' + row.bid;
   find('.official').title = '在 osu! 官网查看或下载谱面';
-  find('.curve').href = '../#b=' + row.bid + (row.mod === 'dt' ? '&mod=DT' : '');
-  find('.curve').title = '在四轨星图查看' + row.mod.toUpperCase() + ' 曲线';
+  find('.curve').href = '../#b=' + row.bid + (row.mod === 'nm' ? '' : '&mod=' + row.mod.toUpperCase());
+  find('.curve').title = '在四轨星图查看 ' + row.mod.toUpperCase() + ' 曲线';
   return node;
 }
 
 function failure(message) {
+  $('pp-estimate').hidden = true;
   results.replaceChildren();
   results.setAttribute('aria-busy','false');
   pager.hidden = true;
@@ -62,13 +64,44 @@ function failure(message) {
   empty.hidden = false;
   empty.querySelector('p').textContent = message;
   $('retry').textContent = '重试';
-  $('retry').onclick = () => request();
+  const retryRates = loadRates;
+  loadRates = false;
+  $('retry').onclick = () => { loadRates = retryRates; request(); };
+}
+
+function renderEstimate({scope, estimate, estimateMs}) {
+  const panel = $('pp-estimate');
+  const {total, weighted, bonus, top1, top100, modCounts} = estimate;
+  ratesReady = scope === 'all';
+  loadRates = false;
+  panel.dataset.scope = scope;
+  panel.dataset.ms = estimateMs;
+  $('estimate-scope').textContent = ratesReady ? '全 Mod 估算（同图取最高）' : '仅 NM 估算';
+  const level = !state.profile ? '按试看水平' : basis === 'peak' ? '按历史巅峰' : '按当前水平';
+  $('estimate-basis').textContent = level + ' · ' + client;
+  const value = count(Math.round(total));
+  if ($('estimate-total').textContent !== value) $('estimate-total').textContent = value;
+  $('weighted').textContent = ppDetail.format(weighted);
+  $('bonus').textContent = ppDetail.format(bonus);
+  $('bp1').textContent = top1 ? 'BP1 ' + Math.round(top1.pp) + ' pp (' + top1.mod.toUpperCase() + ')' : '';
+  $('bp1').title = top1 ? top1.title + ' · ' + (top1.acc * 100).toFixed(2) + '%' : '';
+  $('bp100').textContent = top100?.rank > 1 ? 'BP' + top100.rank + ' ' + Math.round(top100.pp) + ' pp' : '';
+  $('load-rates').hidden = ratesReady;
+  $('load-rates').disabled = false;
+  $('mod-mix').hidden = !ratesReady || !top100;
+  if (!$('mod-mix').hidden) {
+    $('mix-label').textContent = '前 ' + top100.rank + ' 张';
+    const {ht, nm, dt} = modCounts;
+    $('mix-counts').textContent = `HT ${ht} / NM ${nm} / DT ${dt}`;
+    for (const [name, n] of Object.entries(modCounts)) $('mix-' + name).style.flexGrow = n;
+  }
+  panel.hidden = false;
 }
 
 function render(data) {
   if (data.id !== generation) return;
   if (data.error) return failure(data.error);
-  if (mod !== 'nm') dtReady = true;
+  renderEstimate(data);
   $('sr-version').textContent = data.officialSrVersion;
   $('cutoff').textContent = data.sourceCutoff;
   $('progress').textContent = '按预期 PP 从高到低 ↓';
@@ -99,8 +132,10 @@ function request(number = 1) {
   const id = ++generation;
   results.setAttribute('aria-busy','true');
   empty.hidden = true;
-  if (!dtReady && mod !== 'nm') $('progress').textContent = '正在加载 DT 谱面数据（约 6.90 MB）…';
-  else if (!results.children.length) $('progress').textContent = '正在加载 NM 目录…';
+  if (!ratesReady && (mod !== 'nm' || loadRates)) {
+    $('load-rates').disabled = true;
+    $('progress').textContent = '正在加载变速谱面数据（约 6.90 MB）…';
+  } else if (!results.children.length) $('progress').textContent = '正在加载 NM 目录…';
   cancelAnimationFrame(frame);
   frame = requestAnimationFrame(() => {
     if (!state) return;
@@ -110,11 +145,13 @@ function request(number = 1) {
       worker.onerror = () => {
         worker.terminate();
         worker = null;
+        loadRates ||= ratesReady;
+        ratesReady = false;
         pendingState = state;
         failure('PP 推荐模块加载失败，请检查网络后点重试。');
       };
     }
-    const options = {client, mod, page:number, minAcc:Number($('min-acc').value),
+    const options = {client, mod, loadRates, page:number, minAcc:Number($('min-acc').value),
       boost:$('boost').checked, excludePlayed:$('exclude-played').checked,
       peakLevel:basis === 'peak' ? peak.level : null,
       target:$('target').valueAsNumber, query:$('query').value};
@@ -182,6 +219,7 @@ function onState({profile, params, plays, matched, demo}) {
     if (input.disabled) input.checked = false;
   }
   results.replaceChildren();
+  $('pp-estimate').hidden = true;
   request();
 }
 
@@ -203,6 +241,7 @@ for (const group of document.querySelectorAll('.segments')) {
 $('target').oninput = () => { showTarget(); request(); };
 for (const id of ['query', 'min-acc', 'boost', 'exclude-played']) $(id).oninput = () => request();
 $('help').onclick = () => $('info').showModal();
+$('load-rates').onclick = () => { loadRates = true; request(page); };
 function turn(step) {
   if (results.getAttribute('aria-busy') === 'true') return;
   request(page + step);

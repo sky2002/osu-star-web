@@ -543,7 +543,8 @@ async function followLink() {
     });
     if (rev !== series) return;
     if (hit?.beatmapId !== Number(bid)) throw Error('V5 目录中没有这张谱面。');
-    await selectChart(hit, query.get('mod') === 'DT' ? 1.5 : 1);
+    const mod = query.get('mod');
+    await selectChart(hit, mod === 'HT' ? .75 : mod === 'DT' ? 1.5 : 1);
   } catch (err) { if (err.name !== 'AbortError') notice(err.message,true); }
 }
 window.addEventListener('hashchange', followLink);
