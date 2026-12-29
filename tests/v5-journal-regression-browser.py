@@ -44,10 +44,11 @@ def snapshot(page, strip=False):
                 tx.oncomplete = ok; tx.onabort = () => fail(tx.error);
             });
             const plays = tx.objectStore('plays'), ratings = tx.objectStore('ratings');
-            const [[profile], [record], [rating], [key]] = await Promise.all([
+            const [[slot], [record], [rating], [key]] = await Promise.all([
                 read(tx.objectStore('profiles').getAll()), read(plays.getAll()),
                 read(ratings.getAll()), read(ratings.getAllKeys())
             ]);
+            const profile = slot?.__v5ProfileSlot === 1 ? slot.profile : slot;
             if (strip) {
                 delete record.play.version;
                 delete rating.version;

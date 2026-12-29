@@ -1,7 +1,7 @@
 import { paintSky } from './skyline.js';
 import { V5WorkerClient } from './worker-client.js';
 import { openProfileStore } from './profile-store.js';
-import { AXES, DEFAULT_PARAMS, needsSolverUpgrade, normalizeParams } from './personal-predictor.js';
+import { AXES, DEFAULT_PARAMS, needsSolverUpgrade, normalizeParams, SOLVER_VERSION } from './personal-predictor.js';
 import { fetchCachedBytes } from './wasm-loader.js';
 
 export const $ = id => document.getElementById(id);
@@ -202,9 +202,14 @@ export async function setup({journal = false, pp = false, onState, onDrop, getCh
     return latestRefresh;
   }
   async function readState(rev) {
-    const [player, profile, plays] = await Promise.all([store.getPlayer(), store.getProfile(), store.listPlays()]);
+    // Use the very rows that validated the slot. Cached stores expose only
+    // the two separate reads.
+    const history = store.getSnapshot ? store.getSnapshot() :
+      Promise.all([store.getProfile(), store.listPlays()]).then(([profile, plays]) => ({profile, plays}));
+    const [player, {profile, plays}] = await Promise.all([store.getPlayer(), history]);
     if (rev !== revision) return latestRefresh;
-    const upgrade = needsSolverUpgrade(profile);
+    const upgrade = store.solverIsolation === SOLVER_VERSION &&
+      (profile?.solverVersion === 'stale-plays' || needsSolverUpgrade(profile, {isolated:true}));
     // Older previews could fit imported plays without an object count. Check
     // their cached counts locally before displaying or exporting that fit.
     if ((rev === 1 || upgrade) && plays.some(p => p.source !== 'manual' && p.rating && !p.verifiedTotal)) {

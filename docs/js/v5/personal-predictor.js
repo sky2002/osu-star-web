@@ -2,9 +2,19 @@
 // fractions. A positive gap or contribution means an advantage to the player.
 import r1 from './predictor-r1.js'
 
-export const SOLVER_VERSION = 'ou730-n30-13'
+export const SOLVER_VERSION = 'ou730-n30-13-l2'
+const L0_SOLVER_VERSION = 'ou730-n30-13'
 const OU_MIN_PLAYS = 30
-export const needsSolverUpgrade = profile => profile?.count >= OU_MIN_PLAYS && profile.solverVersion !== SOLVER_VERSION
+const L2_MIN_HISTORY = 3
+const L2_MAX_STAR = 6
+const L2_MAX_Y = 0.98
+const L2_MIN_MU = 0.99
+const L2_EPS = 0.005
+// Cached callers share one profile key with older tabs. Accept both OU
+// versions there so a save notification cannot start a refit loop.
+export const needsSolverUpgrade = (profile, {isolated = false} = {}) => isolated
+  ? profile?.count >= L2_MIN_HISTORY && profile.solverVersion !== SOLVER_VERSION
+  : profile?.count >= OU_MIN_PLAYS && profile.solverVersion !== L0_SOLVER_VERSION && profile.solverVersion !== SOLVER_VERSION
 
 export const AXES = Object.freeze(['长条', '常规多押叠', '四连振指', '技巧'])
 export const JACK_DESCRIPTION = '四连振指：单轨连续 4 个以上的极速纵连（相邻间隔 ≤ 95 ms，约等于 158 BPM 以上的 1/4 纵连，即单指每秒 ≥ 10.5 下；常见于高速四连锚和振指段）。'
@@ -271,7 +281,17 @@ function factor(matrix) {
 const zeros = n => new Float64Array(n)
 const matrix = (n, m) => Array.from({length: n}, () => zeros(m))
 
-function iterate({rows, days}, p, theta, personal, k, step) {
+// L2-OneSidedQBin uses the same positive multiplier for the score and
+// Fisher information, including the covariance pass at the fitted point.
+function l2Weight(h, y, mu, p) {
+  if (mu <= L2_MIN_MU || y >= L2_MAX_Y || publicLevel(h, p) >= L2_MAX_STAR) return 1
+  const ce = -y * Math.log(Math.max(EPS, mu)) - (1 - y) * Math.log(Math.max(EPS, 1 - mu))
+  const base = -y * Math.log(L2_MIN_MU) - (1 - y) * Math.log(1 - L2_MIN_MU)
+  const t = (ce - base) / L2_EPS
+  return 1 / (1 + t * t)
+}
+
+function iterate({rows, days}, p, theta, personal, k, step, useL2) {
   const n = days.length
   const d = zeros(n), b = zeros(n), edge = zeros(n), cross = matrix(n, k)
   const A = matrix(k + 1, k + 1), r = zeros(k + 1)
@@ -294,8 +314,9 @@ function iterate({rows, days}, p, theta, personal, k, step) {
     const sc = s * eb
     const [mu, derivative] = link(sc * z + p.gamma * fam, p.m1)
     const ratio = derivative / Math.max(EPS, mu * (1 - mu))
-    const gradient = sc * ((y - mu) * ratio)
-    const weight = derivative * ratio * sc * sc
+    const l2w = useL2 && k > 0 ? l2Weight(h, y, mu, p) : 1
+    const gradient = sc * ((y - mu) * ratio * l2w)
+    const weight = derivative * ratio * l2w * sc * sc
     d[node] += weight
     b[node] += gradient
     for (let i = 0; i < k; i++) {
@@ -511,8 +532,9 @@ function prepareCurve(m) {
 
 // Keep the observation pass independent of the state-space factorization.
 // There are four style coordinates and one beta at any given observation.
-function accumulate(work, theta, u, gamma, curve, joint) {
+function accumulate(work, theta, u, p, curve, joint, useL2) {
   const {packed, k, d, g, scratch} = work
+  const {gamma} = p
   const {x,end,bins,scale,coef,y0,y1,left,right} = curve
   const beta = k - 1, eb = Math.exp(u[beta])
   for (let pos = 0; pos < packed.length; pos += 10) {
@@ -539,7 +561,9 @@ function accumulate(work, theta, u, gamma, curve, joint) {
       deriv = (3*a0*t+2*a1)*t+a2
     }
     const h = deriv / Math.max(EPS, mu * (1 - mu))
-    const grad = sc * ((packed[pos+4] - mu) * h), w = deriv * h * sc * sc
+    const y = packed[pos+4]
+    const l2w = useL2 && joint ? l2Weight(packed[pos+2], y, mu, p) : 1
+    const grad = sc * ((y - mu) * h * l2w), w = deriv * h * l2w * sc * sc
     d[j] += w
     g[j] += grad
     scratch[pos] = z
@@ -630,7 +654,7 @@ function backward({k,d,g,edge,t,b},theta,joint) {
   }
 }
 
-function fitOU(data, p, theta, personal) {
+function fitOU(data, p, theta, personal, useL2) {
   const work = data.work ?? packOU(data.rows, data.days, p)
   const {rho, edge, k, d, g, t, raw, B, b} = work
   const n = theta.length, beta = k - 1, u = zeros(k)
@@ -654,7 +678,7 @@ function fitOU(data, p, theta, personal) {
       B.fill(0)
       b.fill(0)
     }
-    accumulate(work,theta,u,p.gamma,curve,joint)
+    accumulate(work,theta,u,p,curve,joint,useL2)
     if (joint) raw.set(t)
     const end = final ? n - 1 : n
     forward(work,end,joint)
@@ -700,7 +724,9 @@ function fitOU(data, p, theta, personal) {
  * Acc is a fraction, or a percentage when > 1. cov6 is row-major.
  * {history:true} includes the fitted node levels for local trend plots only.
  */
-export function fitProfile(plays, params = DEFAULT_PARAMS, {history: includeHistory = false} = {}) {
+export function fitProfile(plays, params = DEFAULT_PARAMS, {history: includeHistory = false, loss = 'L2'} = {}) {
+  check(loss === 'L0' || loss === 'L2', 'loss')
+  const useL2 = loss === 'L2' && plays.length >= L2_MIN_HISTORY
   const p = normalizeParams(params)
   const data = orderedProfile(plays, p) ?? history(plays, p)
   const n = data.days.length
@@ -708,18 +734,19 @@ export function fitProfile(plays, params = DEFAULT_PARAMS, {history: includeHist
   let cov6
   const bucket = row => Math.floor(Math.floor(row.time) / 90)
   if (data.work || (data.rows.length >= OU_MIN_PLAYS && bucket(data.rows[0]) !== bucket(data.rows[data.rows.length - 1]))) {
-    cov6 = fitOU(data, p, theta, personal)
+    cov6 = fitOU(data, p, theta, personal, useL2)
   } else if (n) {
-    for (let i = 0; i < 4; i++) iterate(data, p, theta, personal, 0, 0.70)
+    for (let i = 0; i < 4; i++) iterate(data, p, theta, personal, 0, 0.70, useL2)
     // Round 14 evaluates the Hessian at the final point with a zero step.
-    for (let i = 0; i < 14; i++) cov6 = iterate(data, p, theta, personal, 5, i === 13 ? 0 : 0.55)
+    for (let i = 0; i < 14; i++) cov6 = iterate(data, p, theta, personal, 5, i === 13 ? 0 : 0.55, useL2)
   } else {
     cov6 = Array(36).fill(0)
     cov6[0] = p.phi / p.d0
     p.lam.forEach((lambda, i) => { cov6[7 * (i + 1)] = 1 / lambda })
   }
   const profile = {
-    solverVersion: SOLVER_VERSION, paramsVersion: p.version, count: plays.length, nodeCount: n,
+    solverVersion: loss === 'L0' ? L0_SOLVER_VERSION : SOLVER_VERSION,
+    paramsVersion: p.version, count: plays.length, nodeCount: n,
     level: theta[n - 1] ?? p.prior_mean, u: personal.slice(0, 4), beta: personal[4], cov6
   }
   if (includeHistory) {
@@ -771,7 +798,8 @@ export function createPriorScorer(profile, params = DEFAULT_PARAMS) {
  * exposes the population prior on an empty history for numerical audits.
  * Use predictAccuracy for the user-facing no-history and confidence rules.
  */
-export function createPlugin(params = DEFAULT_PARAMS) {
+export function createPlugin(params = DEFAULT_PARAMS, {loss = 'L2'} = {}) {
+  check(loss === 'L0' || loss === 'L2', 'loss')
   const p = normalizeParams(params)
   return {
     m1: eta => evaluateM1(eta, p),
@@ -783,7 +811,7 @@ export function createPlugin(params = DEFAULT_PARAMS) {
           && Number.isSafeInteger(prior_cnt) && prior_cnt >= 0, 'out11, acc, prior_cnt')
         lastTs = ts
       }
-      const {level, u, beta, cov6, nodeCount} = fitProfile(rows, p)
+      const {level, u, beta, cov6, nodeCount} = fitProfile(rows, p, {loss})
       return {
         state: {theta_last: level, u: [...u], beta, cov6: [...cov6], n_nodes: nodeCount},
         predict(out11, ts) {

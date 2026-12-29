@@ -20,7 +20,7 @@ const play = (id, acc, day = 0) => ({chartId: String(id), rating: charts[id], ac
 const sample = [play(0, .93), play(1, .90, 13), play(0, .975, 14), play(2, .95, 15), play(4, .989, 42), play(0, .96, 56)]
 const gh = {method: 'P2_prior_gh'}
 function anonymousFields({solverVersion, ...rest}) {
-  assert.equal(solverVersion, 'ou730-n30-13')
+  assert.equal(solverVersion, 'ou730-n30-13-l2')
   return rest
 }
 
@@ -204,6 +204,10 @@ test('anonymous profile JSON has no score, map or account data and validates the
 })
 
 test('invalid inputs and incompatible parameter versions fail explicitly', () => {
+  for (const loss of ['L1', 'l2', '', null, 0, false]) {
+    assert.throws(() => fitProfile([], DEFAULT_PARAMS, {loss}), TypeError)
+    assert.throws(() => createPlugin(DEFAULT_PARAMS, {loss}), TypeError)
+  }
   assert.throws(() => fitProfile([play(0, NaN)]))
   assert.throws(() => fitProfile([{star_hm: 4, s: 0, acc: .91}]))
   assert.throws(() => fitProfile([{star_hm: 4, v: [1, 2], acc: .91}]))

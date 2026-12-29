@@ -334,8 +334,10 @@ if (root) {
       md5: s.beatmapMd5, rate: s.rate, at: s.dateUtcMs, acc: s.accuracyV1,
       rating: await catalog.lookup(s.beatmapMd5, s.rate),
     })));
+    near(level(fitProfile(rows, params, {loss:'L0'})), 3.351164169483115);
     const base = fitProfile(rows, params, {history: true});
-    near(level(base), 3.351164169483115);
+    // Independent NumPy L2 solve of the three SDK rows and catalog ratings.
+    near(level(base), 3.351168397955272);
     assert.deepEqual(base.u.map(x => x.toFixed(3)), ['0.002', '0.002', '0.055', '0.020']);
     const db = await fixture('standard', 'standard.realm');
     for (const input of [db, await fixture('standard22'), await fixture('standard23', 'client_53.realm')]) {

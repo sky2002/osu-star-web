@@ -33,6 +33,7 @@ SHARD = "/js/v5/model/catalog/by-md5/"
 PP_INDEX = "/catalog/v4/pp-index.json.gz"
 CARDS = "#results .pp-card"
 SCANNED = {"ht": 18664, "nm": 18660, "dt": 18664, "all": 55988}
+SOLVER = "ou730-n30-13-l2"
 
 
 def fixture():
@@ -336,7 +337,7 @@ def filters(page):
 
 
 def stored_profiles(page):
-    return page.evaluate("""async () => {
+    records = page.evaluate("""async () => {
         const read = req => new Promise((ok, fail) => {
             req.onsuccess = () => ok(req.result); req.onerror = () => fail(req.error);
         });
@@ -345,11 +346,16 @@ def stored_profiles(page):
             return await read(db.transaction("profiles").objectStore("profiles").getAll());
         } finally { db.close(); }
     }""")
+    # Keep both raw records in the comparison when switching prediction modes.
+    assert len(records) == 2
+    slot, = [row for row in records if row.get("__v5ProfileSlot") == 1]
+    assert slot["profile"]["calibration"]
+    return records
 
 
 def migration_snapshot(page, *, seed=False, strip_pairs=False):
     """Simulate the previous release in this test's private IndexedDB before navigating to PP."""
-    return page.evaluate("""async ([seed, stripPairs]) => {
+    snapshot = page.evaluate("""async ([seed, stripPairs, solver]) => {
         const read = req => new Promise((ok, fail) => {
             req.onsuccess = () => ok(req.result); req.onerror = () => fail(req.error);
         });
@@ -362,15 +368,22 @@ def migration_snapshot(page, *, seed=False, strip_pairs=False):
             const profiles = tx.objectStore("profiles"), ratings = tx.objectStore("ratings");
             const key = "v5-s17:" + "f".repeat(32) + ":1.17";
             if (seed) ratings.put({source:"unranked", screened:true, star_pub:5.75}, key);
-            const [[profile], [version], plays, cached] = await Promise.all([
-                read(profiles.getAll()), read(profiles.getAllKeys()),
+            const [plays, cached] = await Promise.all([
                 read(tx.objectStore("plays").getAll()), read(ratings.get(key))
             ]);
+            const version = plays[0].modelVersion, profileKey = [version, solver];
+            const [slot, bare] = await Promise.all([read(profiles.get(profileKey)), read(profiles.get(version))]);
+            const profile = slot?.profile;
+            const isolated = slot == null ? bare == null : slot.__v5ProfileSlot === 1 &&
+                slot.legacy === (bare == null ? null : JSON.stringify(bare));
+            let legacy = bare ?? null;
             if (seed) {
-                // No application notification. PP must detect this on its first refresh.
-                const {solverVersion, ...old} = profile;
-                profiles.put({...old, level:old.level + 1, u:[0,0,0,0],
-                    calibration:{...old.calibration, baseLevel:old.calibration.baseLevel + 1}}, version);
+                // Leave only the old release's model key. Its deliberately stale
+                // fit must be recomputed on the first PP refresh without a signal.
+                profiles.delete(profileKey);
+                legacy = {...profile, solverVersion:"ou730-n30-13", level:profile.level + 1, u:[0,0,0,0],
+                    calibration:{...profile.calibration, baseLevel:profile.calibration.baseLevel + 1}};
+                profiles.put(legacy, version);
             }
             if (stripPairs) {
                 for (const {modelVersion, play} of plays) {
@@ -378,10 +391,18 @@ def migration_snapshot(page, *, seed=False, strip_pairs=False):
                     tx.objectStore("plays").put({modelVersion, play:legacy}, [modelVersion, play.id]);
                 }
             }
+            const keys = await read(profiles.getAllKeys());
             await done;
-            return {profile, plays, cached};
+            return {profile, legacy, plays, cached, isolated, keys};
         } finally { db.close(); }
-    }""", [seed, strip_pairs])
+    }""", [seed, strip_pairs, SOLVER])
+    assert snapshot.pop("isolated")
+    version = snapshot["plays"][0]["modelVersion"]
+    keys = [version] if snapshot["legacy"] else []
+    if not seed and snapshot.get("profile"):
+        keys.append([version, SOLVER])
+    assert snapshot.pop("keys") == keys
+    return snapshot
 
 
 def verify_backfill(ctx, server, client):
@@ -471,7 +492,6 @@ def verify_curve(page, rate):
     assert "相邻间隔 ≤ 95 ms" in page.text_content("#acc-info")
     assert "相邻间隔 ≤ 95 ms" in page.locator("#impacts .impact span").nth(2).get_attribute("title")
     before = stored_profiles(page)
-    assert len(before) == 1 and before[0]["calibration"]
     readings = lambda: [page.inner_text(s) for s in ("#prediction", "#gap", "#impacts", "#net-acc", "#star", "#dan")]
     current = readings()
     page.click("#acc-peak")
@@ -584,7 +604,6 @@ def verify_pp_basis(page, payload, current):
     assert page.is_hidden("#unranked-reminder")
     assert "当前 96% 水平" in page.inner_text("#level-label")
     before = stored_profiles(page)
-    assert len(before) == 1 and before[0]["calibration"]
     cards = page.locator(CARDS)
     initial = cards.all_inner_texts()
     nm = estimate(page)
@@ -666,7 +685,8 @@ def recommendations(ctx, server):
     payload, current = journal(page, base, screenshots)
     snapshot = migration_snapshot(page, seed=True)
     assert len(snapshot["plays"]) == 224 and snapshot["cached"]["star_pub"] == 5.75
-    assert snapshot["profile"]["solverVersion"] == "ou730-n30-13"
+    assert snapshot["profile"]["solverVersion"] == SOLVER
+    assert snapshot["legacy"]["solverVersion"] == "ou730-n30-13"
     assert snapshot["profile"]["calibration"]["delta"] == -.3
     if not server.mount:
         # Exercise the IndexedDB-only fallback here and Web Locks on Pages.

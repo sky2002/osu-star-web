@@ -96,7 +96,7 @@ const modelDir = new URL('../docs/js/v5/model/', import.meta.url)
 const payload = readFileSync(new URL('frozen_v5_plugin_params.json', modelDir), 'utf8')
 const frozen = JSON.parse(payload)
 const params = normalizeParams(frozen)
-const plugin = createPlugin(frozen)
+const solvers = [{loss: 'L0'}, {}].map(options => ({options, plugin: createPlugin(frozen, options)}))
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 
 test('W4 frozen parameters, s17 weights and synthetic vectors match the sealed release', () => {
@@ -133,15 +133,17 @@ function compare(actual, expected, field) {
 
 test('W4 frozen M1 endpoints, internal knots, 96% center and both exponential tails', () => {
   assert.equal(gold.m1.length, 6)
-  for (const {eta, probability} of gold.m1) compare(plugin.m1(eta), probability, 'M1(' + eta + ')')
+  for (const {plugin} of solvers) {
+    for (const {eta, probability} of gold.m1) compare(plugin.m1(eta), probability, 'M1(' + eta + ')')
+  }
 })
 
 function web([star_pub, star_hm, star_nat, z_dan, z_dan_pub, ...tail]) {
   return {star_pub, star_hm, star_nat, z_dan, z_dan_pub, v: tail.slice(0, 4), s: tail[4], g: tail[5]}
 }
 
-for (const c of gold.cases) {
-  test('W4 ' + c.id + ' — state, covariance, η, ση, P1, P2 and anonymous web round trip', () => {
+for (const c of gold.cases) for (const {options, plugin} of solvers) {
+  test(`W4 ${options.loss ?? 'default L2'} ${c.id} — state, covariance, η, ση, P1, P2 and anonymous web round trip`, () => {
     assert.equal(c.history.length, c.k)
     const player = plugin.solve(c.history)
     compare(player.state, c.state, c.id)
@@ -151,12 +153,14 @@ for (const c of gold.cases) {
     const rows = c.history.map(({ts, acc, prior_cnt, out11}) => ({
       timestamp: ts * 1000, acc, prior_cnt, rating: web(out11)
     }))
-    const local = fitProfile(rows, params, {history: true})
+    const local = fitProfile(rows, params, {history: true, ...options})
     const profile = importAnonymousProfile(JSON.stringify(exportAnonymousProfile(local)))
     assert.equal(profile.paramsVersion, frozen.version)
     assert.equal(profile.count, c.k)
     assert.equal(profile.history, undefined)
-    assert.deepEqual(profile.cov6, player.state.cov6)
+    const {level, u, beta, cov6, nodeCount} = profile
+    assert.deepEqual(player.state, {theta_last: level, u, beta, cov6, n_nodes: nodeCount})
+
     for (const {name, out11, expected} of c.targets) {
       const result = player.predict(Float64Array.from(out11), c.target_ts)
       compare(result, expected, c.id + '.' + name)

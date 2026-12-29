@@ -93,7 +93,7 @@ export async function saveCalibration({store, profile, params}, input) {
     const next = input === null ? restoreProfile(saved) : Array.isArray(input)
       ? recalibrate(saved, input, params) : offsetProfile(saved, input, params);
     if (next.calibration) next.calibration.calibratedAt = Date.now();
-    await store.saveProfile(next);
+    await store.saveProfile(next, {expected:saved});
     return next;
   });
 }

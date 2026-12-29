@@ -8,6 +8,7 @@ const noop = () => {};
 const key = ({md5, rate}) => md5 + '@' + Math.round(rate * 100);
 const complete = r => r?.v?.length === 4 && r.v.every(Number.isFinite) && Number.isFinite(r.s) && r.s > 0;
 const usable = r => Number.isFinite(r?.star_pub) && r.star_pub >= 0;
+const matchedPlay = p => !p.incomplete && !p.excluded && !p.needsReplay && usable(p.rating);
 const needsMap = (p, needsScan) => p.source !== 'manual' && !p.incomplete &&
   (!complete(p.rating) || p.sourceKind === 'lazer-counts' ||
     (needsScan ? needsScan(p) : p.ratingSource !== 'catalog' &&
@@ -37,7 +38,7 @@ function fitRow(p) {
 }
 
 function solve(plays, params, calibration, {sync = false} = {}) {
-  const rows = plays.filter(p => usable(p.rating)).map(fitRow);
+  const rows = plays.filter(matchedPlay).map(fitRow);
   if (!rows.length) return null;
   function finish(workerFit) {
     // A worker may still be serving the previous release during an upgrade.
@@ -54,7 +55,7 @@ function solve(plays, params, calibration, {sync = false} = {}) {
 }
 
 function summary(plays, player, profile, warnings, importedCharts = [], demo = false) {
-  const matched = plays.filter(p => usable(p.rating)).length;
+  const matched = plays.filter(matchedPlay).length;
   const incomplete = plays.filter(p => p.incomplete).length;
   const pending = plays.length - matched - incomplete;
   if (pending) {
@@ -135,11 +136,15 @@ async function selectPlayer(scores, owner, previous, choosePlayer, warnings) {
 const sessions = new WeakMap();
 function sessionFor(store) {
   if (!sessions.has(store)) {
-    const files = new Map(), excluded = new Set();
+    const session = {files:new Map(), excluded:new Set(), epoch:0};
     store.subscribe(({type}) => {
-      if (type === 'clear') { files.clear(); excluded.clear(); }
+      if (type === 'clear') {
+        session.epoch++;
+        session.files.clear();
+        session.excluded.clear();
+      }
     });
-    sessions.set(store, {files, excluded});
+    sessions.set(store, session);
   }
   return sessions.get(store);
 }
@@ -153,9 +158,10 @@ function applyRejudge(row, {acc, total, accV2}) {
   return row;
 }
 
-async function rejudge(rows, charts, {client, onProgress = noop, player, checkpoint}, warnings, files) {
+async function rejudge(rows, charts, {client, onProgress = noop, player, checkpoint}, warnings, files, retries) {
   const groups = new Map();
   const changed = new Set();
+  let done = 0, failed = 0;
   for (const row of rows) {
     if (row.sourceKind !== 'lazer-counts' || row.incomplete) continue;
     const chart = charts.get(row.md5);
@@ -165,10 +171,24 @@ async function rejudge(rows, charts, {client, onProgress = noop, player, checkpo
     // turn a partial play into what looks like a full run.
     if (expected(chart, row) !== row.total) continue;
     row.replayFile ??= linked ?? files.get(row.id);
+    // A commit conflict can retry this merge. Reuse only a judgement for the
+    // same file and play, never keep the replay bytes from the worker batch.
+    if (retries) {
+      const identity = JSON.stringify([row.md5, row.at, row.rate, row.acc, row.total,
+        row.replayFileHash, row.mirror, row.od]);
+      const prior = retries.get(row.id);
+      if (prior?.file === row.replayFile && prior.identity === identity) {
+        if (prior.result) {
+          applyRejudge(row, prior.result);
+          changed.add(row.id);
+        } else failed++;
+        continue;
+      }
+      retries.set(row.id, {file:row.replayFile, identity});
+    }
     if (!groups.has(row.md5)) groups.set(row.md5, []);
     groups.get(row.md5).push(row);
   }
-  let done = 0, failed = 0;
   // The directory pool can already have four charts in flight.
   const width = checkpoint ? 1 : 4;
   for (const [md5, group] of groups) {
@@ -187,6 +207,7 @@ async function rejudge(rows, charts, {client, onProgress = noop, player, checkpo
           const result = results[j];
           if (!Number.isFinite(result?.acc) || result.acc < 0 || result.acc > 100 ||
               result.total !== chart.n_obj) { failed++; continue; }
+          if (retries) retries.get(row.id).result = result;
           applyRejudge(row, result);
           changed.add(row.id);
         }
@@ -447,15 +468,21 @@ export function withProfileLock(store, update) {
   return store.withProfileLock ? store.withProfileLock(update) : update();
 }
 
+// A stale slot can still report fewer than three plays after concurrent
+// appends. Its history needs repair regardless of the solver threshold.
+const needsRefit = profile => profile?.solverVersion === 'stale-plays' ||
+  needsSolverUpgrade(profile, {isolated:true});
+
 // Re-read under the same lock as imports and calibration. A solver change
 // needs only the matched rows, never a catalog rescan or a write to plays.
 export function upgradeProfile({store, params}) {
-  return store.refitIfNeeded(needsSolverUpgrade, (saved, plays, options) => {
+  if (store.solverIsolation !== SOLVER_VERSION) return false;
+  return store.refitIfNeeded(needsRefit, (saved, plays, options) => {
     const matched = plays.filter(p =>
       !p.incomplete && !p.excluded && !p.needsReplay &&
       (p.source === 'manual' || p.verifiedTotal) &&
       Number.isFinite(p.at) && Number.isFinite(p.acc) && p.acc >= 0 && p.acc <= 100);
-    return solve(matched, params, saved.calibration, options);
+    return solve(matched, params, saved.solverVersion === 'stale-plays' ? null : saved.calibration, options);
   });
 }
 
@@ -552,11 +579,35 @@ async function previousSources(plays, store) {
   return sources;
 }
 
-async function merge(parsed, options) {
+function mergeHistory(parsed, options, startEpoch = sessionFor(options.store).epoch) {
+  const session = sessionFor(options.store);
+  const clearedError = new DOMException('档案已清除，导入已取消。', 'AbortError');
+  const checkClear = () => { if (session.epoch !== startEpoch) throw clearedError; };
+  // Keep parsed scores and registered charts across retries. Only the merge
+  // against the current shared history and the fit need to run again.
+  const batch = {checkClear, clearedError, files:new Set(), charts:[], skipped:0, replays:new Map()};
+  return withProfileLock(options.store, async () => {
+    for (let attempt = 0; ; attempt++) {
+      checkClear();
+      try { return await merge(parsed, options, batch); }
+      catch (error) {
+        checkClear();
+        if (error.code !== 'V5_PLAYS_CONFLICT' || attempt >= 3) throw error;
+      }
+    }
+  });
+}
+
+async function merge(parsed, options, batch) {
   const {store, client, choosePlayer, onProgress = noop, params} = options;
-  const {scores = [], chartFiles = [], deferred = [], warnings = [], manual = []} = parsed;
-  const previous = await store.listPlays();
-  const owner = await store.getPlayer();
+  const {deferred = [], manual = []} = parsed;
+  // Account selection, duplicate resolution and rejudging can mutate rows.
+  const scores = (parsed.scores ?? []).map(p => ({...p}));
+  const chartFiles = [...(parsed.chartFiles ?? [])], warnings = [...(parsed.warnings ?? [])];
+  const [previous, owner] = await Promise.all([store.listPlays(), store.getPlayer()]);
+  batch.checkClear();
+  const expect = store.playsSummary && {owner, hadPlays:previous.length > 0,
+    playsDigest:store.playsSummary(previous).playsDigest, clearedError:batch.clearedError};
   if (parsed.realm && !scores.length && !chartFiles.length && !deferred.length) {
     return summary(previous, owner, await store.getProfile(), warnings);
   }
@@ -568,17 +619,20 @@ async function merge(parsed, options) {
     if (!chart.historyFile) charts.set(chart.md5, chart);
     else if (wanted.has(chart.md5)) chartFiles.push(chart.historyFile);
   }
-  if (chartFiles.length) {
+  const pendingFiles = chartFiles.filter(file => !batch.files.has(file));
+  if (pendingFiles.length) {
     if (!client) throw Error('导入谱面需要本地计算线程。');
-    const result = await client.importFiles(chartFiles, {replace: false, scope: 'history',
+    const result = await client.importFiles(pendingFiles, {replace: false, scope: 'history',
       onProgress: ({processed}) => onProgress(`已读取 ${processed} 张谱面…`)});
-    for (const chart of result.charts) {
-      const entry = {...chart, screened:true};
-      importedCharts.push(entry);
-      charts.set(chart.md5, entry);
-    }
-    if (result.skipped) warnings.push(`已跳过 ${result.skipped} 张重复或不适用的谱面。`);
+    for (const file of pendingFiles) batch.files.add(file);
+    for (const chart of result.charts) batch.charts.push({...chart, screened:true});
+    batch.skipped += result.skipped || 0;
   }
+  for (const chart of batch.charts) {
+    importedCharts.push(chart);
+    charts.set(chart.md5, chart);
+  }
+  if (batch.skipped) warnings.push(`已跳过 ${batch.skipped} 张重复或不适用的谱面。`);
   const savedRows = new Map(previous.map(p => [p.id, p]));
   // Rejudging mutates ACC in place. Keep the original for fit comparisons.
   const rows = new Map();
@@ -590,7 +644,7 @@ async function merge(parsed, options) {
   for (const md5 of parsed.excluded ?? []) excluded.add(md5);
   for (const play of previous) if (play.excluded) excluded.add(play.md5);
   await screenCharts(rows, charts, client, excluded, warnings);
-  const dirty = await rejudge(rows.values(), charts, options, warnings, files);
+  const dirty = await rejudge(rows.values(), charts, options, warnings, files, batch.replays);
   for (const [id, {before, acc, accV2, total}] of options.rejudged ?? []) {
     const p = rows.get(id);
     if (p?.sourceKind !== 'lazer-counts' || p.incomplete || excluded.has(p.md5) ||
@@ -662,28 +716,32 @@ async function merge(parsed, options) {
   if (partial) warnings.push(`${partial} 局判定数与整谱不符，已跳过。`);
   if (selected.some(p => p.od != null)) warnings.push('DA 回放按原谱 OD 重判。仅换算六档时，仍会保留自定义判定窗的影响。');
   const saved = await store.getProfile();
-  const upgrade = needsSolverUpgrade(saved);
-  if (!updates.length && ((!upgrade && saved?.history) || !plays.some(p => usable(p.rating)))) {
+  batch.checkClear();
+  const upgrade = store.solverIsolation === SOLVER_VERSION && needsRefit(saved);
+  if (!updates.length && ((!upgrade && saved?.history) || !plays.some(matchedPlay))) {
     return summary(plays, player, saved, warnings, importedCharts);
   }
   // Importing an unrelated pending play or an identical score must not
   // discard calibration. A changed fit needs a new historical baseline.
   // The pre-upgrade check of old preview rows is part of the migration.
-  const fitChanged = updates.some(play => {
+  const fitPlaysDigest = store.playsSummary?.(plays).playsDigest;
+  const fitChanged = expect ? expect.playsDigest !== fitPlaysDigest : updates.some(play => {
     const old = savedRows.get(play.id);
     if (!usable(old?.rating)) return usable(play.rating);
     if ((old.rating === play.rating || enriched.has(play.id)) && old.acc === play.acc && old.at === play.at &&
         old.md5 === play.md5 && old.rate === play.rate) return false;
     return !usable(play.rating) || JSON.stringify(fitRow(old)) !== JSON.stringify(fitRow(play));
   });
-  const keepCalibration = saved?.calibration && ((upgrade && options.verifyCounts) || !fitChanged);
+  const keepCalibration = saved?.calibration && saved.solverVersion !== 'stale-plays' &&
+    ((upgrade && options.verifyCounts) || !fitChanged);
   // Metadata-only changes, including ratio backfills, need a plays write
   // without running the solver or rewriting the saved profile.
   const reuse = saved && !upgrade && !fitChanged && (updates.length > 0 || !!saved.calibration);
   const profile = reuse ? saved
     : await solve(plays, params, keepCalibration && saved.calibration);
   if (saved?.calibration && !keepCalibration) warnings.push('有效成绩已变化，已退出水平校准并按历史成绩重新拟合。');
-  await store.saveSnapshot({player, plays: updates, profile: reuse ? undefined : profile});
+  batch.checkClear();
+  await store.saveSnapshot({player, plays: updates, profile: reuse ? undefined : profile, expect, fitPlaysDigest});
   // Keep a bounded working set for subsequent drops. Never retain rejected,
   // rejudged or cross-account replays, even for the current tab.
   let retained = 0;
@@ -704,9 +762,8 @@ export async function importHistory(files, options) {
   const progress = options.onProgress ?? noop;
   progress('正在读取本地成绩…');
   const input = Array.from(files);
-  let cleared = false;
-  const unsubscribe = options.store.subscribe(({type}) => { if (type === 'clear') cleared = true; });
-  try {
+  const startEpoch = sessionFor(options.store).epoch;
+  async function read() {
     const readOptions = {};
     if (input.some(f => /\.osb$/i.test(f.name))) {
       const {storyboardIndices} = await import('./v5-import-reader.js');
@@ -726,19 +783,16 @@ export async function importHistory(files, options) {
       }
       readOptions.pending = plays.filter(p => needsMap(p, needsScan)).map(p => p.md5);
     }
-    const parsed = typeof Worker === 'undefined'
-      ? await (await import('./v5-import-reader.js')).readHistory(input, progress, readOptions)
-      : await offload({job: 'read', files: input, options:readOptions}, progress);
-    return await withProfileLock(options.store, () => {
-      if (cleared) throw new DOMException('档案已清除，导入已取消。', 'AbortError');
-      return merge(parsed, options);
-    });
-  } finally { unsubscribe(); }
+    return typeof Worker === 'undefined'
+      ? (await import('./v5-import-reader.js')).readHistory(input, progress, readOptions)
+      : offload({job: 'read', files: input, options:readOptions}, progress);
+  }
+  return mergeHistory(await read(), options, startEpoch);
 }
 
 /** Revisit pending plays whenever the user adds charts or a catalog appears. */
 export function refreshHistory(options) {
-  return withProfileLock(options.store, () => merge({excluded:options.excluded}, options));
+  return mergeHistory({excluded:options.excluded}, options);
 }
 
 /** rows = [{rating, acc: 96.5, rate?, md5?, title?, version?, at?}], one to five. */
@@ -755,7 +809,7 @@ export async function addManualPlays(rows, {store, params}) {
     return {id, md5: md5 || id, title, version,
       at, rate, acc, source: 'manual', rating: compact(rating)};
   });
-  return withProfileLock(store, () => merge({manual: added}, {store, params}));
+  return mergeHistory({manual: added}, {store, params});
 }
 
 /** Explicit sample action only. Does not accept a store or touch resident maps. */

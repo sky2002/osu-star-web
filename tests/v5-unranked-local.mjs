@@ -7,7 +7,7 @@ import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {createV5Catalog} from '../docs/js/v5/catalog.js';
 import {exampleBytes} from '../docs/js/v5/example.js';
-import {importAnonymousProfile, normalizeParams, publicLevel} from '../docs/js/v5/personal-predictor.js';
+import {fitProfile, importAnonymousProfile, normalizeParams, publicLevel} from '../docs/js/v5/personal-predictor.js';
 import {openProfileStore} from '../docs/js/v5/profile-store.js';
 import {createV5Runtime} from '../docs/js/v5/wasm-loader.js';
 import {V5WorkerClient} from '../docs/js/v5/worker-client.js';
@@ -374,9 +374,25 @@ if (existsSync(gold) && existsSync(baseline)) test('Golden20 out11 + W8 score â†
   assert.equal(profile.calibration, undefined);
   assert.equal(profile.count, 21);
   assert.equal(profile.history.length, 6);
-  // Frozen P1 fit from archived s17 outputs, independent of the batch cache.
-  near(publicLevel(profile.level, params), 7.199623791546449);
-  [.00874722755, -.00339428597, -.01358779370, -.00062314186].forEach((v, i) => near(profile.u[i], v));
+  // Replay the same 21 live ratings with L0 to retain the original frozen P1 checks.
+  const history = plays.map(({rating, acc, at, md5, rate}) => ({rating, acc:acc / 100, timestamp:at, md5, rate}));
+  const l0 = fitProfile(history, params, {loss:'L0'});
+  near(publicLevel(l0.level, params), 7.199623791546449);
+  [.00874722755, -.00339428597, -.01358779370, -.00062314186].forEach((v, i) => near(l0.u[i], v));
+  assert.deepEqual(profile, fitProfile(history, params, {history:true, loss:'L2'}));
+
+  // Python solver.py, loss=2, eps=.005. The W8 row and Golden20 #16
+  // downweight at the endpoint. Live WASM readings have their own tolerance.
+  const official = plays.find(p => p.ratingSource === 'catalog').rating;
+  const archived = rows.map(({at, statistics:{perfect, miss}}, i) => ({
+    timestamp:at, acc:perfect / (perfect + miss), rating:i ? refs[i-1].s17 : official,
+  }));
+  for (const [fit, tol] of [[fitProfile(archived, params), 1e-12], [profile, 1e-5]]) {
+    near(publicLevel(fit.level, params), 7.633168243825166, tol);
+    near(fit.beta, -.3258794380681526, tol);
+    [.005893351809346741, -.0012526098463036817, -.003244216680965206, .003597392273762892]
+      .forEach((v, i) => near(fit.u[i], v, tol));
+  }
   const shifted = await saveCalibration({...ctx, profile}, .12);
   const warm = await runUnranked(maps, {...ctx, mode:'all'});
   assert.deepEqual([warm.cached, warm.computed, ctx.calls.length], [20, 0, 20]);
