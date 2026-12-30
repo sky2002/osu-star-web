@@ -1,4 +1,4 @@
-// One local owner. Model-dependent data (including the features in plays)
+// One local profile with an ordered account list. Model-dependent data
 // always lives in a separate namespace for each model build.
 import {SOLVER_VERSION} from './personal-predictor.js';
 
@@ -73,13 +73,15 @@ function unwrap(slot, legacy, summary) {
 
 const staleProfile = () => new Error('本机档案已更新，请基于最新档案重新校准。');
 
-function checkBase(expect, owner, plays) {
+function checkBase(expect, owner, plays, accounts) {
   if (!expect) return;
   if ((expect.owner && expect.owner.toLowerCase() !== owner?.toLowerCase()) ||
       (expect.hadPlays && !plays.length)) {
     throw expect.clearedError ?? new DOMException('档案已清除，导入已取消。', 'AbortError');
   }
-  if (expect.playsDigest != null && playsSummary(plays).playsDigest !== expect.playsDigest) {
+  if (('accounts' in expect && (expect.owner !== (owner ?? null) || digest(expect.accounts) !== digest(accounts))) ||
+      (expect.rawCount != null && expect.rawCount !== plays.length) ||
+      (expect.playsDigest != null && playsSummary(plays).playsDigest !== expect.playsDigest)) {
     throw Object.assign(staleProfile(), {code:'V5_PLAYS_CONFLICT'});
   }
 }
@@ -204,7 +206,7 @@ function indexedBackend(db) {
       });
       return written;
     },
-    write(changes, {player, version, expect, fitPlaysDigest, readHistory} = {}) {
+    write(changes, {player, version, expect, fitPlaysDigest, readHistory, replace} = {}) {
       const tables = new Set(changes.map(change => change[0]));
       if (player || expect) tables.add('players');
       if (expect) tables.add('profiles');
@@ -212,6 +214,12 @@ function indexedBackend(db) {
       if (!tables.size) return;
       return execute([...tables], 'readwrite', (tx, fail) => {
         function apply() {
+          // The owner is shared by all model builds. Retire every old fit
+          // and play in this transaction, keeping the chart rating cache.
+          if (replace) {
+            tx.objectStore('plays').clear();
+            tx.objectStore('profiles').clear();
+          }
           for (const [table, key, value] of changes) {
             const store = tx.objectStore(table);
             if (value === null) store.delete(key);
@@ -224,10 +232,11 @@ function indexedBackend(db) {
         // puts. Without Web Locks another tab may have committed during fit.
         const players = tx.objectStore('players');
         const req = players.get('current');
+        const accounts = expect && players.get('accounts');
         const rows = expect && readPlays(tx, version);
         (rows || req).onsuccess = () => {
           try {
-            checkBase(expect, req.result, rows && unpack(rows));
+            checkBase(expect, req.result, rows && unpack(rows), accounts?.result);
             if (player) {
               checkOwner(req.result, player);
               if (!req.result) players.put(player, 'current');
@@ -263,24 +272,28 @@ function memoryBackend(name) {
       tables.profiles.set(JSON.stringify(profileKey), copy(slot));
       return true;
     },
-    write(changes, {player, version, expect, fitPlaysDigest, readHistory} = {}) {
+    write(changes, {player, version, expect, fitPlaysDigest, readHistory, replace} = {}) {
       const entries = copy(changes);
       const ownerKey = JSON.stringify('current');
       const current = tables.players.get(ownerKey);
       const existing = expect && rows(version);
-      checkBase(expect, current, existing);
+      checkBase(expect, current, existing, tables.players.get(JSON.stringify('accounts')));
       if (player) checkOwner(current, player);
       // Validate before changing either the owner or the stored rows.
       for (const entry of entries) {
         const [table, key, profile] = entry;
         if (table !== 'profiles' || profile === null) continue;
         if (readHistory) {
-          const next = new Map((existing ?? rows(version)).map(p => [p.id.trim(), p]));
+          const next = new Map(replace ? [] : (existing ?? rows(version)).map(p => [p.id.trim(), p]));
           for (const [name, id, value] of entries) if (name === 'plays') next.set(id[1], value.play);
           if (!next.size && profile.count > 0) throw staleProfile();
           fitPlaysDigest ??= playsSummary([...next.values()]).playsDigest;
         }
-        entry[2] = wrap(profile, legacy(key[0]), fitPlaysDigest ?? null);
+        entry[2] = wrap(profile, replace ? null : legacy(key[0]), fitPlaysDigest ?? null);
+      }
+      if (replace) {
+        tables.plays.clear();
+        tables.profiles.clear();
       }
       if (player && !current) tables.players.set(ownerKey, player);
       for (const [table, key, value] of entries) {
@@ -312,8 +325,8 @@ function changeBus(name, persistent) {
   const legacy = persistent && !channel && globalThis.addEventListener;
   const signalKey = name + ':changed';
   function onStorage({key, newValue}) {
-    if (key === signalKey && (newValue === 'clear' || newValue === 'save'))
-      publish({type: newValue});
+    if (key === signalKey && (newValue === 'clear' || newValue === 'save' || newValue === 'replace'))
+      publish(newValue === 'replace' ? {type:'save', replaced:true} : {type:newValue});
   }
   if (legacy) globalThis.addEventListener('storage', onStorage);
   const bus = {
@@ -332,7 +345,7 @@ function changeBus(name, persistent) {
       try {
         if (channel) channel.postMessage(event);
         else if (legacy) {
-          globalThis.localStorage.setItem(signalKey, event.type);
+          globalThis.localStorage.setItem(signalKey, event.replaced ? 'replace' : event.type);
           globalThis.localStorage.removeItem(signalKey);
         }
       } catch { /* Notifications must never turn a committed write into an error. */ }
@@ -375,13 +388,20 @@ export async function openProfileStore(options = {}) {
     guard();
     return (await backend.read(table, [key]))[0];
   }
-  async function saveSnapshot({player, plays = [], profile, expect, fitPlaysDigest}) {
+  async function saveSnapshot({player, accounts, replace = false, plays = [], profile, expect, fitPlaysDigest}) {
     guard();
     if (profile !== undefined) bus.profileEpoch++;
     const owner = player?.trim();
     const changes = plays.map(play => [
       'plays', [modelVersion, nonempty(play.id, '成绩编号')], {modelVersion, play},
     ]);
+    // Only an import bound to the observed owner and account list may
+    // change the display name. Plain setPlayer/saveSnapshot stay strict.
+    if (accounts || replace) {
+      if (!owner || !accounts?.length || !expect || !('accounts' in expect) ||
+          (replace && (!plays.length || profile === undefined))) throw staleProfile();
+      changes.push(['players', 'current', owner], ['players', 'accounts', accounts]);
+    }
     if (profile === null) {
       changes.push(['profiles', profileKey, null], ['profiles', modelVersion, null]);
     } else if (profile !== undefined) {
@@ -392,8 +412,9 @@ export async function openProfileStore(options = {}) {
     const readHistory = profile != null && (
       (fitPlaysDigest == null && (plays.length > 0 || profile.count != null)) ||
       (profile.count > 0 && !plays.length && !expect?.hadPlays));
-    await backend.write(changes, {player:owner, version:modelVersion, expect, fitPlaysDigest, readHistory});
-    bus.emit({type: 'save', modelVersion});
+    await backend.write(changes, {player:accounts ? undefined : owner, version:modelVersion, expect,
+      fitPlaysDigest, readHistory, replace});
+    bus.emit({type:'save', modelVersion, ...(replace ? {replaced:true} : {})});
   }
   async function putRatings(entries) {
     guard();
@@ -433,6 +454,7 @@ export async function openProfileStore(options = {}) {
     withProfileLock:bus.withProfileLock,
     playsSummary,
     getPlayer: () => readOne('players', 'current'),
+    getAccounts: () => readOne('players', 'accounts'),
     setPlayer: player => saveSnapshot({player}),
     getProfile, getSnapshot,
     async saveProfile(profile, options) {

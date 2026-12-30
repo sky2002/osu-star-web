@@ -183,16 +183,24 @@
       <div id="dbPanel" hidden>
         <div id="dbDrop">
           <strong>导入本地成绩库</strong>
-          <p>拖入一个文件，选库内玩家名后应用即可。</p>
+          <p>拖入或选一个成绩库，勾上自己的号就行。官服、私服，或者同名多号可以合到一起算。</p>
           <div class="actions">
             <button type="button" class="primary-action" id="dbPick">选择成绩库</button>
             <input type="file" id="dbFile" accept=".db,.realm" hidden>
             <button type="button" id="dbReload" hidden>重新读取上次的文件</button>
           </div>
         </div>
-        <div class="actions" id="dbChoose" hidden>
-          <select id="dbAccount" aria-label="库内玩家和匹配局数"></select>
-          <button id="dbApply" class="primary-action">应用到当前账号</button>
+        <div id="dbChoose" hidden>
+          <details id="dbMerge" hidden>
+            <summary>勾选多个账号合并</summary>
+            <p>请只勾你自己的号，别把别人的成绩混进来。勾上的号会算到一起估算水平，缺少的谱面也会一并补算。</p>
+            <fieldset id="dbChecks" aria-label="选择要合并的库内账号"></fieldset>
+          </details>
+          <div class="actions">
+            <select id="dbAccount" aria-label="库内玩家和匹配局数"></select>
+            <strong id="dbCombined" hidden></strong>
+            <button id="dbApply" class="primary-action">应用到当前账号</button>
+          </div>
         </div>
         <p role="status" id="dbStatus"></p>
         <p id="dbSummary"></p>
@@ -226,7 +234,7 @@
         <p>离线匹配 Ranked / Loved 谱面；所有成绩只在本地处理，不上传。</p>
         <details>
           <summary>离线匹配与缓存细节</summary>
-          <p>原速使用完整模型输出，其他倍速按 0.50×–2.00× 的 7 档星数插值估算，沿用原速四轴特征和谱面斜率。成绩库可记住文件授权，谱面目录每次单独授权；补算缓存只存谱面 MD5、倍速和星数结果，不存原谱。</p>
+          <p>原速直接用完整星数读数，0.50×–2.00× 的其他倍速先按 7 档星数估算（补算原谱后会换成实算值）。成绩库可记住上次选的文件，谱面目录每次单独选择；补算缓存只存谱面 MD5、倍速和星数结果，不存原谱。</p>
         </details>
       </div>
     </section>

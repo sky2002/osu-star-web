@@ -1,4 +1,5 @@
 import { useDatabase } from './profiles.js';
+import { accountSummary } from './local-db.js';
 import { createUnrankedPanel } from './unranked-panel.js';
 
 // One revocable handle per signed-in player. Never persist a File, the
@@ -27,14 +28,21 @@ export function createDbPanel({ store, refresh }) {
   const $ = id => document.getElementById(id);
   const pick = $('dbPick'), input = $('dbFile'), reload = $('dbReload'), drop = $('dbDrop');
   const choose = $('dbChoose'), account = $('dbAccount'), apply = $('dbApply');
+  const merge = $('dbMerge'), checks = $('dbChecks'), combined = $('dbCombined');
   let owner = '', worker, previous, fitting, nativeTicket, ticket = 0;
-  let library, selected, applied, scanning = false;
+  let library, selected, names, applied, scanning = false, submitted = false;
+  const stopping = new Map();
   let picker = typeof globalThis.showOpenFilePicker === 'function';
   const scan = createUnrankedPanel({
-    send: data => worker.postMessage(data), message,
+    send(data) {
+      worker.postMessage(data.type === 'scan' ? { ...data, names } : data);
+      if (data.type === 'scan') submitted = true;
+    },
+    message,
     busy(active) {
       scanning = active;
-      pick.disabled = reload.disabled = account.disabled = active;
+      if (!active) submitted = false;
+      pick.disabled = reload.disabled = account.disabled = checks.disabled = active;
       apply.disabled = active || !selected?.count;
     },
   });
@@ -44,18 +52,24 @@ export function createDbPanel({ store, refresh }) {
     $('dbStatus').classList.toggle('error', error);
   }
 
+  function clearChoices() {
+    choose.hidden = true;
+    merge.open = false;
+    account.replaceChildren();
+    checks.replaceChildren();
+  }
+
   function cancel() {
     ticket++;
     worker?.terminate();
     worker = fitting = null;
-    library = selected = applied = null;
-    scanning = false;
+    library = selected = names = applied = null;
+    scanning = submitted = false;
     scan.reset();
     pick.disabled = reload.disabled = !owner;
     drop.classList.remove('over');
     input.value = '';
-    choose.hidden = true;
-    account.replaceChildren();
+    clearChoices();
     message('');
   }
 
@@ -64,13 +78,45 @@ export function createDbPanel({ store, refresh }) {
     message(text, true);
   }
 
-  function selectPlayer() {
+  // On play or an account switch, stop inference immediately. Let the
+  // database worker finish accepted cache writes and fit only the old owner.
+  function stopImport() {
+    const task = worker, target = owner, key = owner.trim().toLowerCase();
+    const refit = applied === selected.name;
+    worker = null;
+    function finish() {
+      if (stopping.get(key) !== finish) return;
+      clearTimeout(timer);
+      stopping.delete(key);
+      task.terminate();
+    }
+    const timer = setTimeout(finish, 10000);
+    stopping.set(key, finish);
+    task.onerror = task.onmessageerror = finish;
+    task.onmessage = ({ data }) => {
+      if (data.type === 'progress' || stopping.get(key) !== finish) return;
+      finish();
+      if (data.type !== 'done' || !data.fit || !data.stats.resolved) return;
+      try { useDatabase(store, target, data.fit.profile, data.fit.summary, { refit }); }
+      catch { return; }
+      if (owner === target) refresh();
+    };
+    try { task.postMessage({ type: 'stop' }); }
+    catch { finish(); }
+  }
+
+  function selectPlayers(items) {
     scan.reset();
-    selected = library.accounts.find(item => item.name === account.value);
+    selected = accountSummary(items);
+    names = items.map(item => item.name);
+    account.hidden = names.length > 1;
+    account.value = names[0] ?? '';
+    combined.hidden = !account.hidden;
+    combined.textContent = account.hidden ? '已选 ' + names.length + ' 个账号 · ' + selected.count + ' 局' : '';
     scan.show(selected, library.kind, library.cacheFailed);
     apply.disabled = !selected?.count;
-    const action = account.value ? '将「' + account.value + '」的成绩用于当前账号「' + owner + '」。'
-      : '请选择自己的库内玩家名，再应用到「' + owner + '」。';
+    const action = selected ? '会把「' + selected.name + '」的成绩算进当前账号「' + owner + '」。'
+      : '请先勾上你自己的库内账号，再应用到「' + owner + '」。';
     message([...(library.warnings ?? []), action].join(' '));
   }
 
@@ -79,12 +125,10 @@ export function createDbPanel({ store, refresh }) {
     catch (error) { return fail(error.message); }
     applied = fit.name;
     fitting = null;
-    choose.hidden = true;
-    account.replaceChildren();
+    clearChoices();
     library.accounts = [selected];
     scan.show(selected, library.kind, library.cacheFailed);
-    // Keep only an actionable import open for directory retries. Closing the
-    // panel, changing player or starting a song terminates the entire tree.
+    // Keep only an actionable import open for directory retries.
     if ($('unranked').hidden) cancel();
     message('已更新「' + owner + '」的个人预测，档案不含原始成绩。');
     refresh();
@@ -92,12 +136,13 @@ export function createDbPanel({ store, refresh }) {
 
   function read(file, id, handle) {
     if (!owner || ticket !== id || !file) return;
-    message('正在本机解析成绩并匹配 4K 谱面…');
+    stopping.get(owner.trim().toLowerCase())?.();
+    message('正在本机读取成绩并匹配 4K 谱面…');
     try {
       const task = new Worker(new URL('./db-worker.js', import.meta.url), { type: 'module' });
       worker = task;
       task.onerror = task.onmessageerror = () => {
-        if (worker === task) fail('无法加载本地成绩解析模块，请检查插件文件。');
+        if (worker === task) fail('本地成绩读取模块没加载出来，请检查插件文件是否完整。');
       };
       task.onmessage = ({ data }) => {
         if (worker !== task) return;
@@ -108,7 +153,7 @@ export function createDbPanel({ store, refresh }) {
         }
         if (data.type === 'error') return fail(data.message);
         if (data.type === 'accounts') {
-          if (!data.accounts.length) return fail('未匹配到可用的 4K 成绩，请核对成绩库与模组。');
+          if (!data.accounts.length) return fail('没找到能用的 4K 成绩，确认一下没选错成绩库，且打的是常规 Mod。');
           library = data;
           if (handle?.kind === 'file' && picker) {
             previous = handle;
@@ -117,17 +162,27 @@ export function createDbPanel({ store, refresh }) {
             lastHandle(owner, handle).catch(() => {});
           }
           const match = data.accounts.find(a => a.name.toLowerCase() === owner.toLowerCase());
-          const selected = match ?? (data.accounts.length === 1 ? data.accounts[0] : null);
+          const initial = match ?? (data.accounts.length === 1 ? data.accounts[0] : null);
           const options = document.createDocumentFragment();
-          if (!selected) options.append(new Option('选择库内玩家', ''));
+          const boxes = document.createDocumentFragment();
+          merge.hidden = data.accounts.length === 1;
+          if (!initial) options.append(new Option('选择库内玩家', ''));
           for (const { name, count, missing } of data.accounts) {
             const extra = missing ? ' · 待补算 ' + missing + ' 局' : '';
-            options.append(new Option(name + ' · ' + count + ' 局' + extra, name));
+            const text = name + ' · ' + count + ' 局' + extra;
+            options.append(new Option(text, name));
+            if (merge.hidden) continue;
+            const label = document.createElement('label'), box = document.createElement('input');
+            box.type = 'checkbox';
+            box.value = name;
+            box.checked = name === initial?.name;
+            label.append(box, text);
+            boxes.append(label);
           }
           account.replaceChildren(options);
-          account.value = selected?.name ?? '';
-          account.disabled = choose.hidden = false;
-          selectPlayer();
+          checks.replaceChildren(boxes);
+          account.disabled = checks.disabled = choose.hidden = false;
+          selectPlayers(initial ? [initial] : []);
         } else if (data.type === 'fit' && fitting && data.name === fitting) {
           save(data);
         } else if (data.type === 'progress') {
@@ -136,23 +191,31 @@ export function createDbPanel({ store, refresh }) {
           Object.assign(selected, data.item);
           scan.progress(data.stats, true);
           if (data.fit) save(data.fit);
-          else message('未找到可采用的 4K 成绩，原档案已保留。请核对目录与谱面版本。', true);
+          else message('目录里没找到能用的 4K 谱，原档案没动。确认一下是不是选对了目录，或谱面版本对不对。', true);
           if (data.fit && !data.stats.resolved && (selected.missing || selected.custom)) {
-            message('没有新增可用成绩，已按现有样本拟合。' + (data.stats.stopped ? '' : '请核对目录与谱面版本。'));
+            message('这次没多算出新成绩，已按现有成绩重新估算。' + (data.stats.stopped ? '' : '可以核对一下谱面目录和版本。'));
           }
         }
       };
-    } catch { fail('无法启动本地成绩解析，请检查浏览器权限。'); }
+    } catch { fail('没法在本地读成绩，检查一下浏览器权限或刷新重试。'); }
   }
 
-  account.onchange = selectPlayer;
+  account.onchange = () => {
+    if (choose.hidden || !library || scanning || fitting) return;
+    for (const box of checks.elements) box.checked = box.value === account.value;
+    selectPlayers(library.accounts.filter(item => item.name === account.value));
+  };
+  checks.onchange = () => {
+    if (choose.hidden || merge.hidden || !library || scanning || fitting) return;
+    selectPlayers(library.accounts.filter((item, i) => checks.elements[i].checked));
+  };
   apply.onclick = () => {
     if (!worker || fitting || scanning || !selected?.count) return;
-    fitting = account.value;
+    fitting = selected.name;
     $('scanPick').disabled = $('scanOptions').disabled = true;
-    apply.disabled = account.disabled = true;
+    apply.disabled = account.disabled = checks.disabled = true;
     message('正在估算个人水平与四轴偏科…');
-    worker.postMessage({ type: 'fit', name: fitting });
+    worker.postMessage({ type: 'fit', name: fitting, names });
   };
 
   async function chooseFile(reuse) {
@@ -176,7 +239,7 @@ export function createDbPanel({ store, refresh }) {
         // Keep the next direct click usable even if user activation expired.
         if (!reuse) picker = false;
         reload.hidden = true;
-        message('文件授权不可用，请重新选择或拖入成绩库。');
+        message('没法直接重读上次的文件，请重新选一次或拖进来。');
       }
     }
     nativeTicket = id;
@@ -212,7 +275,9 @@ export function createDbPanel({ store, refresh }) {
     read(file, id, handle);
   };
 
-  function close() {
+  function close(keepResults = false) {
+    if (keepResults && submitted) stopImport();
+    if (!keepResults) for (const finish of stopping.values()) finish();
     cancel();
     owner = '';
     previous = null;
@@ -223,7 +288,7 @@ export function createDbPanel({ store, refresh }) {
     $('dbPanel').hidden = !enabled;
     const next = enabled && !playing ? name : '';
     if (next !== owner) {
-      close();
+      close(enabled);
       owner = next;
       // Restore only the handle. Permission and file contents are never
       // requested on page load, on reconnect or on a change of account.

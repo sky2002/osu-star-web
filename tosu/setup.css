@@ -289,6 +289,19 @@ details a { display: inline; color: var(--accent); text-decoration: underline; t
   border: 1px solid var(--line);
 }
 #dbAccount { flex: 1 1 160px; max-width: 100%; min-height: 35px; }
+#dbCombined { flex: 1 1 auto; font-size: 14px; }
+#dbChecks { border: 0; margin: 8px 0 0; padding: 0; min-width: 0; max-height: 210px; overflow: auto; }
+#dbChecks label {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 6px 4px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+#dbChecks input { margin: 0; flex: none; accent-color: var(--accent); }
+#dbChecks label:has(:checked) { color: var(--accent); }
 #unranked {
   margin-top: 15px;
   padding: 14px 16px;

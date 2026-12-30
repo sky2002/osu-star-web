@@ -281,6 +281,24 @@ test('Pause holds the next job at an async checkpoint, then resumes from the com
   assert.deepEqual([result.phase, result.computed, ctx.calls.length], ['done', 3, 3]);
 });
 
+test('replacing an account cancels its pending scan before an old .osb can exclude the new player’s play', async t => {
+  const ctx = await setup(t), map = chart('Shared');
+  const play = row(hash(map), 0);
+  await importHistory([scores([play])], ctx);
+  const paused = Promise.withResolvers(), resume = Promise.withResolvers();
+  const job = runUnranked([file('Songs/old/a.osu', map), file('Songs/old/a.osb', 'fx')], {
+    ...ctx, checkpoint() { paused.resolve(); return resume.promise; },
+  });
+  await paused.promise;
+  const next = await importHistory([scores([{...play, player:'New'}])], {
+    ...ctx, choosePlayer:() => ({players:['New'], mode:'replace'}),
+  });
+  resume.resolve();
+  const result = await job;
+  assert.deepEqual(await ctx.store.listPlays(), next.plays);
+  assert.equal(result.phase, 'stopped');
+});
+
 test('Stop commits finished work, refits immediately, closes workers and resumes without re-computation', async t => {
   const ctx = await setup(t), stop = new AbortController();
   const maps = Array.from({length:5}, (_, i) => chart('Track ' + i));

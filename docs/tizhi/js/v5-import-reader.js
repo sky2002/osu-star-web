@@ -155,7 +155,7 @@ export function storyboardIndices(files) {
 }
 
 export async function readHistory(files, progress = () => {}, {
-  storyboards = storyboardIndices(files), pending = [], deferAccounts = false,
+  storyboards = storyboardIndices(files), pending = [], deferAccounts = false, folderDb = false,
 } = {}) {
   const objects = [], maps = [], scores = [], warnings = [], excluded = new Set();
   const databases = files.filter(f => database(f.name));
@@ -202,7 +202,7 @@ export async function readHistory(files, progress = () => {}, {
           const entries = await api.openCollectorZip(file, progress);
           for (const entry of entries) objects.push({file:entry, kind:entry.name.slice(-3)});
         } catch (error) {
-          if ((!scores.length && !deferAccounts) || error.name === 'AbortError') throw error;
+          if ((!folderDb && !deferAccounts) || error.name === 'AbortError') throw error;
           warn('未导入附带文件。' + error.message);
         }
       } else if (kind) objects.push({file, kind, storyboard:storyboards.has(i+j)});

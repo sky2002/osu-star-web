@@ -111,8 +111,8 @@ export function controls(context) {
     resume();
     paint(active.stats);
   };
-  context.store.subscribe(({type}) => {
-    if (type !== 'clear') return;
+  context.store.subscribe(({type, replaced}) => {
+    if (type !== 'clear' && !replaced) return;
     if (active) {
       active.cleared = true;
       active.controller.abort();

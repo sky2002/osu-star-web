@@ -24,6 +24,7 @@ import { LOOKUP_MANIFEST, loadLookup, openLookup } from '../dist/osu-star-tosu/l
 
 import { fitAccount, matchScores, parseScoresDb, parseLocalDb, parseRealmScores, loadRealmReader } from '../dist/osu-star-tosu/local-db.js';
 import { createDbHandler } from '../dist/osu-star-tosu/db-worker.js';
+import { createDbPanel } from '../dist/osu-star-tosu/db-panel.js';
 import { scanBeatmaps } from '../dist/osu-star-tosu/unranked-scan.js';
 import { packRating, ratingKey } from '../dist/osu-star-tosu/unranked-cache.js';
 import { activeProfile, addScore, recordResult, configure, settings, parseProfile, directoryProfile, downloadText,
@@ -1049,6 +1050,18 @@ test('real s17 FP32 SIMD128 and scalar: rate endpoints, recovery after an ABI er
         return point;
       });
       for (const p of points) near(p.star_pub, Math.max(0, p.star_hm * 1.539439 - 2.184606));
+      const sent = [];
+      const handle = createWorkerHandler({ createEngine: () => engine, post: msg => sent.push(msg) });
+      const le = Buffer.from(osu, 'utf16le');
+      for (const data of [le, Buffer.from(le).swap16()]) {
+        const file = new File([data], 'test.osu');
+        const [chart] = await Array.fromAsync(scanFixture([file], 'stable', new Map(), true));
+        assert.equal(chart.md5, digest(data));
+        await handle({ id: 1, bytes: chart.bytes, checksum: md5, rate: 1 });
+        assert.equal(sent.pop().code, 'md5');
+        await handle({ id: 2, bytes: chart.bytes, checksum: chart.md5, rate: 1 });
+        assert.deepEqual(sent.pop(), { id: 2, objectCount: 4, result: points[1] });
+      }
       assert.throws(() => engine.infer(new Uint8Array([1]), 1));
       assert.throws(() => engine.infer(new Uint8Array([1]), 1, { detail: true }));
       engine.shrink();
@@ -1469,7 +1482,7 @@ test('tosu splits conflicting IDs before dedupe and sends the choice and warning
       assert.deepEqual(Object.fromEntries(matched.accounts.map(a => [a.name, a.count])), expected);
       assert.deepEqual(matched.groups.get('alice (#2)').map(r => r.acc), [100]);
       assert.ok(matched.groups.get('alice (#9876)').some(r => r.acc < 90));
-      assert.throws(() => fitAccount(matched, 'Alice'), /没有可用于拟合/);
+      assert.throws(() => fitAccount(matched, 'Alice'), /没有可用于估算/);
       const messages = [];
       const worker = createDbHandler({ post: m => messages.push(m), catalogue: lookup, cache: memoryRatings() });
       await worker({ type: 'open', file });
@@ -2488,7 +2501,7 @@ test('authorized Songs handles and lists skip media, sniff non-4K and exclude SV
     '0,500,4,2,0,70,1,0\n1150,-100,4,2,0,70,0,0\n[HitObjects]');
   for (const handles of [true, false]) {
     const media = ['music.mp3', 'video.mp4', 'bg.png', 'other.osu.bak'].map(f => new ScanFile('Songs/a/' + f, osu));
-    const seven = new ScanFile('Songs/a/7k.osu', osu.replace('Size:4', 'Size:7') + ' '.repeat(131072));
+    const seven = new ScanFile('Songs/a/7k.osu', osu.replace('Size:4', 'Size:7') + ' '.repeat(1024 * 1024));
     const storyboard = new ScanFile('Songs/b/script.OSB', '[Events]');
     const files = [...media, seven, new ScanFile('Songs/a/sv.osu', normal.replace('-100', '-50')),
       new ScanFile('Songs/a/sb.osu', normal.replace('0,0,"bg.png"', 'Sprite,Foreground,Centre,"bg.png"')),
@@ -2546,4 +2559,394 @@ test('lazer sniffs only a short magic header on media when a hash is missing or 
     assert.deepEqual(found.map(f => f.md5).sort(), all ? [digest(osu + '\n'), md5].sort() : [md5]);
     assert.ok(media.touched > 0 && media.touched <= 256);
   }
+});
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('one read through 1 MiB, including long metadata, invalid 7K and precise lazer files', async () => {
+  const limit = 1024 * 1024;
+  const padded = osu.replace('[Difficulty]', '// ' + 'x'.repeat(8192) + '\n[Difficulty]');
+  const bytes = Buffer.alloc(limit, 32);
+  bytes.write(padded);
+  for (const [kind, file, targets] of [
+    ['stable', new ScanFile('Songs/set/a.osu', bytes), new Map()],
+    ['lazer', new ScanFile('files/a.osu', bytes), new Map()],
+    ['lazer', scanBlob(bytes), new Map([[digest(bytes), { hash: digest(bytes, 'sha256') }]])],
+  ]) {
+    let original, reads = 0;
+    file.arrayBuffer = async () => {
+      reads++;
+      return original = await File.prototype.arrayBuffer.call(file);
+    };
+    const found = await Array.fromAsync(scanFixture([file], kind, targets, !targets.size));
+    assert.equal(found.length, 1);
+    assert.equal(found[0].md5, digest(bytes));
+    assert.equal(reads, 1);
+    assert.equal(file.touched, 0, 'no slice before the full read');
+    assert.ok(found[0].bytes === original);
+  }
+  const seven = new ScanFile('Songs/7k.osu', osu.replace('Size:4', 'Size:7') + ' '.repeat(131072));
+  const invalid = [0, 16 * limit + 1].map(size => ({ name: size + '.osu', size }));
+  const stats = { errors: 0, scanned: 0, filtered: 0 };
+  const found = await Array.fromAsync(scanBeatmaps({ source: [...invalid, seven], kind: 'stable', all: true, stats }));
+  assert.deepEqual(found, []);
+  assert.equal(seven.touched, seven.size);
+  assert.deepEqual(stats, { errors: 0, scanned: 1, filtered: 1 });
+});
+
+test('extensionless media use 64 raw bytes and no decoder calls, UTF-8 and both UTF-16 BOMs survive hashing', async () => {
+  const media = ['OggS', 'ID3', '\uFEFFOsu File formAt X', '\u0000osu file format v14', 'osu file format\ufffdv14']
+    .map(s => scanBlob(s + 'x'.repeat(2048)));
+  const decode = TextDecoder.prototype.decode;
+  let calls = 0;
+  try {
+    TextDecoder.prototype.decode = function (...args) { calls++; return decode.apply(this, args); };
+    assert.deepEqual(await Array.fromAsync(scanFixture(media, 'lazer', new Map(), true)), []);
+  } finally { TextDecoder.prototype.decode = decode; }
+  assert.equal(calls, 0);
+  assert.ok(media.every(file => file.touched === 64));
+  const text = osu.replace('osu file format v', '\t \r\nOsU FiLE Format V');
+  const le = Buffer.from(text, 'utf16le');
+  const contents = [Buffer.from(text), le, Buffer.from(le).swap16()];
+  const files = contents.map(data => scanBlob(data));
+  const found = await Array.fromAsync(scanFixture(files, 'lazer', new Map(), true));
+  assert.deepEqual(found.map(f => f.md5).sort(), contents.map(data => digest(data)).sort());
+  assert.ok(files.every(file => file.touched === file.size + 64));
+});
+
+test('walk overlaps bounded subdirectories, honours late .osb siblings and stops before the next sets', async () => {
+  let active = 0, peak = 0, opened = 0;
+  const files = Array.from({ length: 100 }, (_, i) => new ScanFile('Songs/' + i + '/a.osu', osu + (i <= 1 ? '' : i)));
+  const root = scanDirectory([...files, new ScanFile('Songs/0/end.osb', 'story')]);
+  for (const dir of root.children.values()) {
+    const values = dir.values;
+    dir.values = async function* () {
+      opened++;
+      peak = Math.max(peak, ++active);
+      try { await tick(); yield* values(); }
+      finally { active--; }
+    };
+  }
+  const found = await Array.fromAsync(scanFixture(root, 'stable', new Map([[md5, {}]])));
+  assert.deepEqual(found.map(f => f.md5), [md5]);
+  assert.ok(peak >= 2 && peak <= 12);
+  assert.ok(opened < files.length);
+  assert.equal(files[0].touched, 0);
+  assert.equal(files.at(-1).touched, 0);
+  assert.equal(active, 0);
+});
+
+test('precise lookup overlaps bounded handle requests, shares buckets and stops listing at the last hash', async () => {
+  const texts = Array.from({ length: 55 }, (_, i) => osu + '\n//' + i);
+  const files = texts.map(s => scanBlob(s));
+  const targets = new Map(texts.map((s, i) => [digest(s), { hash: files[i].name }]));
+  const map = new Map(files.map(f => [f.name, f]));
+  let active = 0, peak = 0, listed = 0, buckets = 0;
+  const root = {
+    kind: 'directory',
+    async *values() { listed++; },
+    async getDirectoryHandle() { buckets++; return this; },
+    async getFileHandle(name) {
+      peak = Math.max(peak, ++active);
+      await tick();
+      active--;
+      return { name, getFile: () => map.get(name) };
+    },
+  };
+  const found = await Array.fromAsync(scanFixture(root, 'lazer', targets));
+  assert.deepEqual(new Set(found.map(f => f.md5)), new Set(targets.keys()));
+  assert.ok(peak > 1 && peak <= 24);
+  assert.equal(listed, 0);
+  assert.equal(buckets, 2 * new Set(files.map(f => f.name.slice(0, 2))).size);
+  const media = scanBlob('noise');
+  let pastEnd = 0;
+  const source = [media, files[0], ...files, { get name() { pastEnd++; return 'late'; } }];
+  assert.equal((await Array.fromAsync(scanFixture(source, 'lazer', targets))).length, files.length);
+  assert.equal(pastEnd, 0);
+  assert.equal(media.touched, 0);
+  assert.ok(files.every(f => f.touched === f.size * 2));
+});
+
+test('read budget covers both pending reads and ready bytes when the consumer stalls, large reads are exclusive', async () => {
+  const limit = 1024 * 1024;
+  let held = 0, peak = 0, largeOverlap = false;
+  const files = Array.from({ length: 26 }, (_, index) => {
+    const size = index === 13 || index === 14 ? limit + 1 : limit;
+    const header = Buffer.from(osu + '\n//' + index);
+    return {
+      name: index + '.osu', size,
+      slice() { return new Blob([header]); },
+      async arrayBuffer() {
+        if (size > limit && held) largeOverlap = true;
+        held += size;
+        peak = Math.max(peak, held);
+        await tick();
+        const data = new Uint8Array(size);
+        data.set(header);
+        return data.buffer;
+      },
+    };
+  });
+  let count = 0;
+  for await (const { bytes } of scanFixture(files, 'stable', new Map(), true)) {
+    await tick();
+    if (bytes.byteLength > limit && held !== bytes.byteLength) largeOverlap = true;
+    held -= bytes.byteLength;
+    count++;
+  }
+  assert.equal(count, files.length);
+  assert.equal(held, 0);
+  assert.equal(largeOverlap, false);
+  assert.ok(peak >= 4 * limit && peak <= 8 * limit, 'outstanding bytes: ' + peak);
+});
+
+test('abort unblocks stalled reads and directory IPC without late progress, retries or leaked rejections', async () => {
+  for (const phase of ['read', 'walk', 'locate']) {
+    const stop = new AbortController(), gate = Promise.withResolvers(), started = Promise.withResolvers();
+    let calls = 0, progress = 0;
+    const stall = () => { calls++; started.resolve(); return gate.promise; };
+    const source = phase === 'read' ? Array.from({ length: 100 }, () => ({ name: 'a.osu', size: 1024, arrayBuffer: stall })) :
+      { kind: 'directory', async *values() { await stall(); }, getDirectoryHandle: stall };
+    const targets = new Map([[md5, { hash: digest(osu, 'sha256') }]]);
+    const stats = { scanned: 0, filtered: 0, errors: 0, onScan() { progress++; } };
+    const stream = scanBeatmaps({ source, targets, stats, kind: phase === 'locate' ? 'lazer' : 'stable', signal: stop.signal });
+    const pending = stream.next();
+    await started.promise;
+    await tick();
+    stop.abort();
+    const before = [calls, progress, stats.errors];
+    const stopped = await Promise.race([pending, tick().then(() => null)]);
+    gate.reject(Error('late I/O'));
+    await tick();
+    assert.equal(stopped?.done, true, phase);
+    assert.deepEqual([calls, progress, stats.errors], before);
+  }
+});
+
+test('scores.db selection fits one combined history, keeps cold-only accounts on apply and never saves other players', async () => {
+  const extra = osu + '\n//extra';
+  const file = stableDb([
+    { player: 'Anna', at: now - 45 * dayMs }, { player: 'Anna', md5, at: now - dayMs },
+    { player: 'Alt', md5, at: now - 2 * dayMs }, { player: 'Alt', md5, mods: 64 },
+    { player: 'Alt', md5: digest(extra), at: now - 3 * dayMs },
+    { player: 'Other', at: now - 10 }, { player: 'Other', md5 }, { player: 'Other', md5: other },
+  ]);
+  const names = ['Alt', 'Anna', ' ANNA '];
+  const batch = dbBatch();
+  await batch.handler({ type: 'open', file });
+  const parsed = parseScoresDb(file);
+  const matched = matchScores(parsed, await lookup());
+  for (const bad of [[], ['Anna', 'unknown'], [''], [null]]) assert.throws(() => fitAccount(matched, bad));
+  await batch.handler({ type: 'fit', names });
+  assert.equal(batch.sent.at(-1).summary.matched, 1);
+  const source = [new ScanFile('Songs/a.osu', osu), new ScanFile('Songs/b.osu', extra)];
+  await batch.handler({ type: 'scan', source, names });
+  const { fit, item, stats } = batch.sent.at(-1);
+  assert.deepEqual([stats.target, stats.resolved, stats.computed], [3, 3, 3]);
+  assert.deepEqual([item.count, item.unranked, item.missing], [5, 4, 0]);
+  assert.equal(fit.summary.lastPlayUtcMs, now);
+  assert.equal(fit.summary.total, 8);
+  assert.equal(fit.summary.unranked, 4);
+  const plays = parsed.scores.filter(r => r.player !== 'Other' && r.md5 !== w8Hash)
+    .map(r => ({ ...r, star_hm: result.star_hm * r.rate, s: result.s, v: result.v }));
+  assert.deepEqual(fit.profile.player, solvePlayer(P, [...matched.groups.get('anna'), ...plays]));
+  const { store, db } = memory();
+  configure(store, { precisionMode: true });
+  useDatabase(store, 'Current', fit.profile, fit.summary);
+  assert.deepEqual(activeProfile(store, 'Current').player, fit.profile.player);
+  assert.equal(activeProfile(store, 'Alt').player, null);
+  assert.doesNotMatch(JSON.stringify([...db]), /Anna|Alt|Other|"acc"|md5|replay|scores\.db/);
+  assert.doesNotMatch(JSON.stringify(batch.sent), /"acc"|md5|checksum|\.osu|"scores"/);
+  await batch.handler({ type: 'fit', name: 'Other' });
+  assert.equal(batch.sent.at(-1).type, 'error');
+  const warm = dbBatch({ cache: batch.cache });
+  await warm.handler({ type: 'open', file });
+  await warm.handler({ type: 'fit', names: ['Anna', 'Alt'] });
+  assert.deepEqual(warm.sent.at(-1).profile, fit.profile);
+  assert.deepEqual(warm.sent.at(-1).summary, fit.summary);
+});
+
+test('lazer split IDs merge only when checked, share SHA and rate work and replace custom clocks in place', async () => {
+  const target = scanBlob(osu), otherFile = scanBlob(osu + '\n');
+  const rows = [
+    [2, md5, 1], [77, md5, 1], [77, md5, 1.15], [2, w8Hash, 1.15], [77, w8Hash, 1.15],
+    [123, digest(osu + '\n'), 1], [null, md5, 1.5],
+  ].map(([playerOnlineId, beatmapMd5, rate], i) => ({
+    playerName: 'Alice', playerOnlineId, beatmapMd5, passed: true, keys: 4, rate,
+    beatmapFileHash: i === 0 ? null : beatmapMd5 === md5 ? target.name :
+      beatmapMd5 === w8Hash ? 'e'.repeat(64) : otherFile.name,
+    dateUtcMs: now - i * dayMs, accuracyV1: .95, mods: [],
+  }));
+  const open = () => parseRealmScores({ totalScores: rows.length, maniaScores: rows });
+  const names = ['Alice (#2)', 'Alice (#77)'];
+  const cache = memoryRatings();
+  cache.entries.set(ratingKey(w8Hash, 1.15), out);
+  const batch = dbBatch({ open, cache });
+  await batch.handler({ type: 'open' });
+  assert.equal(batch.sent[0].accounts.length, 4);
+  const source = scanDirectory([otherFile, target]);
+  await batch.handler({ type: 'scan', names, source });
+  const { item, stats, fit } = batch.sent.at(-1);
+  assert.equal(source.walks, 0);
+  assert.equal(otherFile.touched, 0);
+  assert.equal(target.touched, target.size);
+  assert.deepEqual(batch.jobs.map(j => j.rate), [1, 1.15]);
+  assert.deepEqual([stats.target, stats.computed, item.missing, item.custom], [2, 2, 0, 0]);
+  assert.deepEqual([fit.profile.player.n, fit.summary.unranked, fit.summary.refined], [5, 3, 2]);
+  assert.doesNotMatch(JSON.stringify([fit.profile, fit.summary]), /Alice|#77|beatmap|"acc"|md5/);
+});
+
+test('abort drains accepted writes, terminates both slots and ignores late results while merging cold-only accounts', async () => {
+  const second = osu + '\n';
+  const file = stableDb([{ player: 'Alice', md5 }, { player: 'Alt', md5: digest(second) }]);
+  const cache = memoryRatings(), write = Promise.withResolvers(), started = Promise.withResolvers();
+  const first = Promise.withResolvers();
+  const put = cache.put;
+  cache.put = async (...args) => { first.resolve(); await write.promise; await put(...args); };
+  let late;
+  const batch = dbBatch({ cache, respond(job, done) {
+    if (job.checksum === md5) done();
+    else { late = done; started.resolve(); }
+  } });
+  await batch.handler({ type: 'open', file });
+  const source = [new ScanFile('Songs/a.osu', osu), new ScanFile('Songs/b.osu', second)];
+  const scan = batch.handler({ type: 'scan', source, names: ['Alice', 'Alt'], threads: 2 });
+  await Promise.all([first.promise, started.promise]);
+  await batch.handler({ type: 'stop' });
+  assert.equal(batch.counts()[1], 2);
+  late();
+  await tick();
+  assert.notEqual(batch.sent.at(-1).type, 'done');
+  write.resolve();
+  await scan;
+  const { fit, stats, item } = batch.sent.at(-1);
+  assert.deepEqual([stats.stopped, stats.computed, item.missing, fit.summary.matched], [true, 1, 1, 1]);
+  assert.deepEqual([...cache.entries.keys()], [ratingKey(md5, 1)]);
+});
+
+test('setup keeps the single-player dropdown in sync, locks the checked accounts and saves interrupted fits only to the original owner', async t => {
+  const html = source('setup.html');
+  const nodes = new Map();
+  const element = () => ({
+    classList: { toggle() {}, remove() {} }, children: [],
+    append(...children) { this.children.push(...children); },
+    replaceChildren(fragment) { this.children = fragment?.children ?? []; },
+    get elements() { return this.children.map(label => label.children[0]); },
+    removeAttribute() {}, click() {},
+  });
+  const ui = id => {
+    if (!nodes.has(id)) {
+      assert.ok(html.includes('id="' + id + '"'), id);
+      nodes.set(id, element());
+    }
+    return nodes.get(id);
+  };
+  const tasks = [];
+  let panel;
+  t.after(() => panel?.close());
+  function install(key, value) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    globalThis[key] = value;
+    t.after(() => original ? Object.defineProperty(globalThis, key, original) : Reflect.deleteProperty(globalThis, key));
+  }
+  install('document', { getElementById: ui, createElement: element, createDocumentFragment: element });
+  install('Option', class { constructor(text, value) { Object.assign(this, { text, value }); } });
+  install('Worker', class {
+    sent = [];
+    constructor() { tasks.push(this); }
+    postMessage(message) { this.sent.push(structuredClone(message)); }
+    emit(data) { this.onmessage({ data }); }
+    terminate() { this.dead = true; }
+  });
+  const { db, store } = memory();
+  configure(store, { precisionMode: true });
+  panel = createDbPanel({ store, refresh() {} });
+  const update = (owner, playing = false) => panel.update({ owner, enabled: true, playing });
+  const open = async rows => {
+    const file = stableDb(rows), batch = dbBatch();
+    await batch.handler({ type: 'open', file });
+    ui('dbFile').files = [file];
+    ui('dbFile').onchange();
+    const task = tasks.at(-1);
+    task.emit({ type: 'ready' });
+    task.emit(batch.sent[0]);
+    return { task, batch };
+  };
+  update('Current');
+  await open([{ player: 'Solo' }]);
+  assert.equal(ui('dbAccount').value, 'Solo');
+  assert.ok(ui('dbMerge').hidden && !ui('dbApply').disabled);
+  await open([{ player: 'Different' }, { player: 'Alt' }]);
+  assert.equal(ui('dbAccount').value, '');
+  assert.ok(ui('dbApply').disabled);
+  const rows = [{ player: 'Current' }, { player: 'Current', md5 }, { player: 'Alt', md5 },
+    { player: 'Third', md5: other }];
+  for (const playing of [false, true]) {
+    const owner = playing ? 'Next' : 'Current';
+    update(owner);
+    const { task, batch } = await open(rows.map(row => row.player === 'Current' ? { ...row, player: owner } : row));
+    const select = ui('dbAccount'), checks = ui('dbChecks');
+    assert.equal(select.value, owner);
+    assert.equal(select.children[0].text, owner + ' · 1 局 · 待补算 1 局');
+    assert.equal(checks.elements[0].checked, true);
+    assert.equal(ui('dbMerge').hidden, false);
+    select.value = 'Alt';
+    select.onchange();
+    assert.deepEqual(checks.elements.filter(box => box.checked).map(box => box.value), ['Alt']);
+    assert.ok(ui('dbApply').disabled && !ui('scanPick').disabled);
+    checks.elements.find(box => box.value === 'Alt').checked = false;
+    checks.onchange();
+    assert.ok(ui('dbApply').disabled && ui('unranked').hidden);
+    for (const box of checks.elements) box.checked = box.value !== 'Third';
+    checks.onchange();
+    assert.match(ui('unrankedCount').textContent, /还有 2 局/);
+    assert.ok(!ui('dbApply').disabled && select.hidden);
+    ui('dbApply').onclick();
+    assert.ok(checks.disabled);
+    assert.deepEqual(task.sent.at(-1).names, [owner, 'Alt']);
+    await batch.handler(task.sent.at(-1));
+    task.emit(batch.sent.at(-1));
+    assert.equal(activeProfile(store, owner).player.n, 1);
+    assert.ok(ui('dbChoose').hidden);
+    ui('scanPick').onclick();
+    ui('scanFiles').files = [new ScanFile('Songs/a.osu', osu)];
+    await ui('scanFiles').onchange();
+    const request = task.sent.at(-1);
+    assert.deepEqual(request.names, [owner, 'Alt']);
+    await batch.handler({ ...request, source: ui('scanFiles').files });
+    update('Next', playing);
+    assert.equal(task.sent.at(-1).type, 'stop');
+    task.emit(batch.sent.at(-1));
+    assert.equal(task.dead, true);
+    assert.equal(activeProfile(store, owner).player.n, 3);
+    if (!playing) assert.equal(activeProfile(store, 'Next').player, null);
+  }
+  assert.doesNotMatch(JSON.stringify([...db.values()]), /Alt|Third|md5|"acc"|\.osu/);
+});
+
+test('mixed lazer targets finish direct lookup before fallback without reopening the known blob', async () => {
+  const a = scanBlob(osu), b = scanBlob(osu + '\n');
+  const media = scanBlob('OggS' + 'x'.repeat(4096));
+  const targets = new Map([[md5, { hash: a.name }], [digest(osu + '\n'), {}]]);
+  const found = await Array.fromAsync(scanFixture(scanDirectory([media, b, a]), 'lazer', targets));
+  assert.deepEqual(found.map(match => match.md5), [...targets.keys()]);
+  assert.deepEqual([a.touched, b.touched, media.touched], [a.size, b.size + 64, 64]);
+});
+
+test('stop preempts unplayed cache lookups without waiting for late IndexedDB errors', async () => {
+  const cache = memoryRatings(), started = Promise.withResolvers(), read = Promise.withResolvers();
+  cache.getMany = () => { started.resolve(); return read.promise; };
+  const batch = dbBatch({ cache });
+  await batch.handler({ type: 'open', file: stableDb([{}]) });
+  const scan = batch.handler({ type: 'scan', source: [new ScanFile('Songs/x.osu', osu)], name: 'Alice', all: true });
+  await started.promise;
+  await batch.handler({ type: 'stop' });
+  await tick();
+  const last = batch.sent.at(-1);
+  read.reject(Error('late failure'));
+  await scan;
+  assert.equal(last.type, 'done');
+  assert.equal(last.stats.stopped, true);
+  assert.deepEqual(batch.jobs, []);
+  assert.equal(batch.sent.at(-1), last);
 });

@@ -35,7 +35,7 @@ async function scan(source, options) {
       await checkpoint();
     });
   }
-  const worker = new Worker(new URL('./v5-unranked-worker.js?v=20261230c', import.meta.url), {type:'module'});
+  const worker = new Worker(new URL('./v5-unranked-worker.js?v=20261230d', import.meta.url), {type:'module'});
   let abort, consuming;
   try {
     await new Promise((resolve, reject) => {
@@ -184,8 +184,8 @@ export async function runUnranked(source, {
     for (const wake of waiting) wake();
     for (const client of clients) client?.close();
   }
-  const unsubscribe = store.subscribe(({type}) => {
-    if (type === 'clear') { cleared = true; stop(); }
+  const unsubscribe = store.subscribe(({type, replaced}) => {
+    if (type === 'clear' || replaced) { cleared = true; stop(); }
   });
   signal?.addEventListener('abort', stop, {once:true});
   if (signal?.aborted) stop();

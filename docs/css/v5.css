@@ -103,7 +103,7 @@ nav [aria-current]::after { content: ""; position: absolute; bottom: -1px; heigh
   content: ""; width: 7px; height: 7px; background: var(--accent); border-radius: 50%; flex: none;
 }
 .account .icon { width: 16px; }
-#account { max-width: 12em; white-space: normal; line-height: 1.3; }
+#account { max-width: 12em; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
 #theme { padding: 0; width: 36px; }
 footer, .heading, .plot-info, .manage, .effect-title { justify-content: space-between; }
 footer { display: flex; flex-wrap: wrap; gap: 6px; padding-block: 21px 30px; font-size: 12px; }
@@ -243,8 +243,26 @@ dialog::backdrop { background: #060b17aa; }
 dialog p:not(:empty) { margin: 16px 0; }
 .close { width: 32px; height: 32px; padding: 0; font-size: 21px; }
 .manage { margin-top: 24px; border-top: 1px solid var(--line); padding-top: 16px; font-size: 13px; flex-wrap: wrap; }
-#export, #save, #players button { width: 100%; }
-#players button { margin-top: 8px; white-space: normal; overflow-wrap: anywhere; }
+#export, #save { width: 100%; }
+#profile .actions > * { flex-basis: 8em; }
+#choose-owner { font-weight: 600; }
+#players { display: grid; gap: 6px; max-height: 34vh; overflow: auto; }
+#choose label { border: 1px solid var(--line); border-radius: 10px; padding: 10px; cursor: pointer; }
+#choose label:has(:checked) { background: var(--soft); border-color: var(--accent); }
+#choose input { flex: none; width: 17px; height: 17px; padding: 0; margin: 0; cursor: pointer; }
+#players span { flex: 1; min-width: 0; font-weight: 600; }
+#players b { white-space: nowrap; font: 600 14px var(--number); }
+.choose-tools { margin-top: 6px; gap: 14px; flex-wrap: wrap; font-size: 13px; }
+.choose-tools button { min-height: 34px; }
+#choose-total { margin-left: auto; }
+#choose-mode { margin-top: 10px; display: grid; gap: 6px; }
+#choose-mode small { display: block; }
+@media (max-width: 460px) {
+  #players label { display: grid; grid-template-columns: auto 1fr auto; row-gap: 4px; }
+  #players input, #players b { grid-row: 1 / 3; }
+  #players b { grid-column: 3; }
+  #players .badge { grid-column: 2; justify-self: start; }
+}
 #manual-dialog { width: min(600px,94vw); }
 #manual-dialog .search { margin-bottom: 16px; }
 #entry-results { max-height: 170px; }

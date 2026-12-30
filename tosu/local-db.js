@@ -25,13 +25,13 @@ class Reader {
   constructor(input) {
     this.data = input instanceof ArrayBuffer ? new Uint8Array(input) :
       ArrayBuffer.isView(input) ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : null;
-    if (!this.data) throw new LocalDbError('请选择本地二进制成绩库。');
+    if (!this.data) throw new LocalDbError('请选择本地成绩库文件（scores.db 或 client.realm）。');
     this.view = new DataView(this.data.buffer, this.data.byteOffset, this.data.byteLength);
     this.pos = 0;
   }
   take(n) {
     const start = this.pos;
-    if (n < 0 || n > this.data.length - start) throw new LocalDbError('scores.db 不完整，请在游戏写入结束后重新读取。');
+    if (n < 0 || n > this.data.length - start) throw new LocalDbError('scores.db 没读全，可能游戏还在写入，退出游戏后再试一次。');
     this.pos += n;
     return start;
   }
@@ -42,7 +42,7 @@ class Reader {
   string(skip = false) {
     const tag = this.byte();
     if (!tag) return '';
-    if (tag !== 11) throw new LocalDbError('scores.db 字符串标记无效。');
+    if (tag !== 11) throw new LocalDbError('scores.db 文件内容损坏，没法读取。');
     let length = 0;
     for (let shift = 0; shift < 35; shift += 7) {
       const part = this.byte();
@@ -52,9 +52,9 @@ class Reader {
       const start = this.take(length);
       if (skip) return '';
       try { return utf8.decode(this.data.subarray(start, this.pos)); }
-      catch { throw new LocalDbError('scores.db 含无效的 UTF-8 字符。'); }
+      catch { throw new LocalDbError('scores.db 里的文字格式损坏，没法读取。'); }
     }
-    throw new LocalDbError('scores.db 字符串长度无效。');
+    throw new LocalDbError('scores.db 里的文字长度异常，没法读取。');
   }
   boundary(pos, next) {
     if (next === 'end') return pos === this.data.length;
@@ -97,12 +97,12 @@ function unique(seen, player, identity) {
 export function parseScoresDb(input, { now = Date.now() } = {}) {
   const reader = new Reader(input);
   const version = reader.int(), maps = reader.int();
-  if (!validVersion(version) || !validCount(maps)) throw new LocalDbError('文件头不符合 stable scores.db 格式。');
+  if (!validVersion(version) || !validCount(maps)) throw new LocalDbError('这不是正常的 stable scores.db 文件，请确认没选错。');
   const scores = [], seen = new Set();
   let total = 0;
   for (let i = 0; i < maps; i++) {
     const group = reader.string().toLowerCase(), count = reader.int();
-    if (!validCount(count)) throw new LocalDbError('scores.db 的分谱成绩条数无效。');
+    if (!validCount(count)) throw new LocalDbError('scores.db 里的成绩记录损坏，没法读取。');
     total += count;
     for (let j = 0; j < count; j++) {
       const mode = reader.byte(), replayVersion = reader.int(), md5 = reader.string().toLowerCase();
@@ -115,7 +115,7 @@ export function parseScoresDb(input, { now = Date.now() } = {}) {
       reader.string(true); // optional HP history
       const at = Number((reader.ticks() - EPOCH_TICKS) / 10000n);
       const size = reader.int();
-      if (size < -1) throw new LocalDbError('scores.db 的回放长度无效。');
+      if (size < -1) throw new LocalDbError('scores.db 里的回放数据损坏，没法读取。');
       if (size > 0) reader.take(size);
       reader.trailer(version, replayVersion, mods, j + 1 < count ? 'score' : i + 1 < maps ? 'map' : 'end');
       const rate = stableRate(mods);
@@ -128,7 +128,7 @@ export function parseScoresDb(input, { now = Date.now() } = {}) {
       if (unique(seen, player, identity)) scores.push({ player, md5, at, acc, rate });
     }
   }
-  if (reader.pos !== reader.data.length) throw new LocalDbError('scores.db 末尾含未识别的数据，请确认文件格式。');
+  if (reader.pos !== reader.data.length) throw new LocalDbError('scores.db 文件末尾有多余数据，请确认文件完整没选错。');
   return { kind: 'stable', total, scores };
 }
 
@@ -184,9 +184,112 @@ export function onlineId(value) {
   return Number.isSafeInteger(id) && id > 1 ? id : null;
 }
 
+// The index in this list is stable across appends. Old histories implicitly
+// belong to index zero, including plays with no online ID of their own.
+export function localAccounts(owner, saved, plays) {
+  if (saved?.length) return saved.map(a => ({...a}));
+  if (!owner) return [];
+  const suffix = plays.find(p => p.accountSuffix)?.accountSuffix || '';
+  const userId = onlineId(plays.find(p => onlineId(p.userId))?.userId);
+  return [{name:owner.slice(0, owner.length - suffix.length), suffix, userId}];
+}
+
+export function displayName(accounts) {
+  const names = accounts.map(a => a.name + a.suffix);
+  return names.length > 2 ? names[0] + ' 等 ' + names.length + ' 个账号' : names.join(' + ');
+}
+
+const synthetic = (name, id) => id && name === 'osu! #' + id;
+const idSuffix = id => id ? ' (#' + id + ')' : ' (离线/无ID)';
+
+// Use the original name, never a generated display label, to find a
+// binding. In particular a literal "Name (#2)" cannot claim "Name".
+function matchAccount({name, userId, suffix}, accounts, uniqueId) {
+  const same = accounts.filter(a => a.name.toLowerCase() === name.toLowerCase());
+  const exact = same.find(a => a.userId === userId);
+  if (exact) return exact;
+  if (same.length === 1 && !suffix && !same[0].suffix && !same[0].split) {
+    const [a] = same;
+    if (!userId || !a.userId) return a;
+  }
+  if (!same.length && userId && uniqueId) {
+    const byId = accounts.filter(a => a.userId === userId);
+    if (byId.length === 1 && (synthetic(name, userId) || synthetic(byId[0].name, userId))) return byId[0];
+  }
+}
+
+export function accountCandidates(scores, accounts, warnings) {
+  // A later subset of a split database can have just one real ID left.
+  // Keep its offline group separate even when the reader saw no conflict.
+  const split = new Set(accounts.filter(a => a.split || a.suffix).map(a => a.name.toLowerCase()));
+  if (split.size && scores.some(p => !p.userId && !p.accountSuffix && split.has(p.player.toLowerCase()))) {
+    const unsplit = scores.filter(p => !p.accountSuffix);
+    groupPlayers(unsplit, warnings, split);
+  }
+  // Alias ID-only API exports only when there is one unambiguous spelling.
+  // Two private servers can assign the same number to different people.
+  const names = new Map();
+  for (const {player, userId} of scores) {
+    if (!userId || synthetic(player, userId)) continue;
+    if (!names.has(userId)) names.set(userId, player);
+    else if (names.get(userId) !== player) names.set(userId, null);
+  }
+  const groups = new Map();
+  for (const row of scores) {
+    const label = synthetic(row.player, row.userId) ? names.get(row.userId) ?? row.player : row.player;
+    const key = label.toLowerCase();
+    if (!groups.has(key)) groups.set(key, {label, rows:[], ids:new Set(), sources:new Set()});
+    const group = groups.get(key);
+    group.rows.push(row);
+    group.ids.add(row.id);
+    group.sources.add(row.source);
+    group.suffix ??= row.accountSuffix;
+    const id = onlineId(row.userId);
+    if (id && group.userId && group.userId !== id) throw Error('发现同名但不是同一个号（账号编号对不上），没法自动合并。');
+    group.userId ??= id;
+  }
+  for (const g of groups.values()) {
+    // A loose lazer replay and a hash-less API row can describe one play.
+    // Count the same aliases as addScores, retaining distinct replay hashes.
+    for (const p of g.rows) {
+      if (p.source === 'lazer' && p.id.startsWith('replay:')) g.ids.delete('lazer:' + [p.md5, p.at, p.rate].join(':'));
+    }
+    const suffix = g.suffix || '';
+    g.account = {name:g.label.slice(0, g.label.length - suffix.length), suffix, userId:g.userId};
+    g.match = matchAccount(g.account, accounts, names.get(g.userId) !== null);
+    g.source = ['stable', 'lazer'].filter(s => g.sources.has(s)).join(' + ');
+  }
+  return groups;
+}
+
+export function bindAccount(accounts, group, replace) {
+  const account = !replace && group.match ? group.match : group.account;
+  let index = accounts.indexOf(account);
+  if (index < 0) {
+    // Two single-ID imports may introduce a namesake across separate drops.
+    const sibling = accounts.find(a => a.name.toLowerCase() === account.name.toLowerCase());
+    if (sibling) {
+      sibling.suffix ||= idSuffix(sibling.userId);
+      account.suffix ||= idSuffix(account.userId);
+    }
+    index = accounts.push(account) - 1;
+  } else if (synthetic(account.name, account.userId)) {
+    // A later named Realm supplies the name needed for linked replay checks.
+    Object.assign(account, group.account);
+  }
+  if (group.suffix && !account.suffix) account.split = true;
+  account.userId ??= group.userId;
+  for (const row of group.rows) {
+    if (index) row.account = index;
+    if (account.suffix) row.accountSuffix = account.suffix;
+    else delete row.accountSuffix;
+  }
+  return group.rows;
+}
+
 // Group eligible plays before deduplication. A later row can turn an
 // apparently unambiguous name into two accounts plus an offline group.
-export function groupPlayers(scores, warnings) {
+export function groupPlayers(scores, warnings, knownSplits) {
   const groups = new Map();
   for (const {player, userId} of scores) {
     const key = player.toLowerCase(), id = onlineId(userId);
@@ -205,12 +308,14 @@ export function groupPlayers(scores, warnings) {
   }
   let conflicts = 0, offline = false;
   for (const group of groups.values()) {
-    if (group.ids.size - Number(group.ids.has(null)) < 2) continue;
+    const hasOffline = group.ids.has(null);
+    if (group.ids.size - Number(hasOffline) < 2 &&
+        !(hasOffline && group.ids.size > 1 && knownSplits?.has(group.name.toLowerCase()))) continue;
     conflicts++;
     offline ||= group.ids.has(null);
     group.labels = new Map();
     for (const id of group.ids) {
-      let label = group.name + (id ? ' (#' + id + ')' : ' (离线/无ID)');
+      let label = group.name + idSuffix(id);
       // A literal username in an imported replay can itself look like a label.
       while (groups.has(label.toLowerCase())) label += '·';
       group.labels.set(id, label);
@@ -223,8 +328,8 @@ export function groupPlayers(scores, warnings) {
       score.accountSuffix = score.player.slice(group.name.length);
     } else score.player = group.name;
   }
-  if (conflicts) warnings.unshift('发现 ' + conflicts + ' 个同名玩家对应多个在线 ID，已按账号分开。' +
-    (offline ? '这些玩家的无 ID 成绩单列为「离线/无ID」。' : '') + '请在玩家列表中选择自己的档案。');
+  if (conflicts) warnings.unshift('发现 ' + conflicts + ' 组同名但不是同一个号（在线 ID 不同），已帮你分开列出。' +
+    (offline ? '没有编号的离线成绩单列在「离线/无ID」。' : '') + '请在列表中选择你自己的号。');
 }
 
 // W19 already resolved the mania ruleset, pass state, six ScoreV1 judgements
@@ -365,26 +470,59 @@ export function applyRatings({ accounts, groups, pending }, ratings) {
   }
 }
 
-export function scanTargets({ pending }, name) {
+// Resolve actual account labels (including Realm ID suffixes) exactly once
+// per selection. Repeated names must never duplicate a player's history.
+export function selectedAccounts({ accounts }, selected) {
+  const names = Array.isArray(selected) ? selected : [selected];
+  const keys = new Set(names.map(name => typeof name === 'string' ? account(name) : ''));
+  const items = accounts.filter(item => keys.has(account(item.name)));
+  if (!items.length || items.length !== keys.size) throw new LocalDbError('所选账号没有可用于估算的 4K 成绩。');
+  return items;
+}
+
+export function accountSummary(items) {
+  if (items.length < 2) return items[0];
+  const name = displayName(items.map(item => ({ name: item.name, suffix: '' })));
+  const total = { name, count: 0, missing: 0, custom: 0, unranked: 0, refined: 0 };
+  for (const item of items) {
+    total.count += item.count;
+    total.missing += item.missing;
+    total.custom += item.custom;
+    total.unranked += item.unranked;
+    total.refined += item.refined;
+  }
+  return total;
+}
+
+export function scanTargets(matched, selected) {
   const targets = new Map();
-  for (const { row, hash } of pending.get(account(name)) ?? []) {
-    let target = targets.get(row.md5);
-    if (!target) targets.set(row.md5, target = { rates: new Set() });
-    target.hash ??= hash;
-    target.rates.add(row.rate);
+  for (const item of selectedAccounts(matched, selected)) {
+    for (const { row, hash } of matched.pending.get(account(item.name))) {
+      let target = targets.get(row.md5);
+      if (!target) targets.set(row.md5, target = { rates: new Set() });
+      target.hash ??= hash;
+      target.rates.add(row.rate);
+    }
   }
   return targets;
 }
 
-export function fitAccount({ kind, total, accounts, groups }, selected) {
-  const key = account(selected), rows = groups.get(key);
-  if (!rows?.length) throw new LocalDbError('此账号没有可用于拟合的 4K 成绩。');
-  const { name, unranked, refined } = accounts.find(item => account(item.name) === key);
-  const plays = rows.map(row => ({ ...row, acc: row.acc / 100 }));
+export function fitAccount(matched, selected) {
+  const { kind, total, groups } = matched;
+  const items = selectedAccounts(matched, selected);
+  const { name, unranked, refined } = accountSummary(items);
+  const plays = [];
+  let lastPlayUtcMs = 0;
+  for (const item of items) {
+    for (const row of groups.get(account(item.name))) {
+      plays.push({ ...row, acc: row.acc / 100 });
+      lastPlayUtcMs = Math.max(lastPlayUtcMs, row.at);
+    }
+  }
+  if (!plays.length) throw new LocalDbError('所选账号没有可用于估算的 4K 成绩。');
   const fit = fitProfile(plays, DEFAULT_PARAMS, { history: true });
-  const lastPlayUtcMs = rows.reduce((latest, row) => Math.max(latest, row.at), 0);
   const { peakIndex, peakDate } = fit;
-  const summary = { kind, total, matched: rows.length, lastPlayUtcMs,
+  const summary = { kind, total, matched: plays.length, lastPlayUtcMs,
     peakTheta: fit.history[peakIndex].level, peakIndex, peakDate };
   if (unranked) summary.unranked = unranked;
   if (refined) summary.refined = refined;

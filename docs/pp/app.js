@@ -197,7 +197,7 @@ function request(number = 1, estimateOnly = false) {
   frame = requestAnimationFrame(() => {
     if (!state) return;
     if (!worker) {
-      worker = new Worker(new URL('./worker.js?v=20261230c', import.meta.url), {type:'module'});
+      worker = new Worker(new URL('./worker.js?v=20261230d', import.meta.url), {type:'module'});
       worker.onmessage = ({data}) => render(data);
       worker.onerror = event => {
         if (event.currentTarget === worker) failure('PP 推荐没加载出来，检查下网络再点重试。');

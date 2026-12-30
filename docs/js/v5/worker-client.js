@@ -4,7 +4,7 @@ const cancelled = () => new DOMException('计算已取消', 'AbortError');
 // ui.js imports this client without a query. Even a cached copy should start
 // the Worker for the current page's module entry on the next release.
 function workerUrl() {
-  const url = new URL('./worker.js?v=20261230c', import.meta.url);
+  const url = new URL('./worker.js?v=20261230d', import.meta.url);
   const entry = globalThis.document?.querySelector?.('script[type="module"][src]')?.src;
   const version = entry && new URL(entry).searchParams.get('v');
   if (version) url.searchParams.set('v', version);

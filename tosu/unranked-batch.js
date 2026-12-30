@@ -1,4 +1,4 @@
-import { scanBeatmaps } from './unranked-scan.js';
+import { scanBeatmaps, smallSize } from './unranked-scan.js';
 import { packRating, ratingKey } from './unranked-cache.js';
 
 // Each slot owns one resident s17 engine. A stop preempts synchronous WASM,
@@ -13,15 +13,15 @@ function inferenceSlot(createWorker) {
   }
   function infer(bytes, checksum, rate) {
     return new Promise((resolve, reject) => {
-      worker ??= createWorker();
+      const task = worker ??= createWorker();
       const id = ++serial;
       rejectJob = reject;
       worker.onerror = worker.onmessageerror = event => {
         event.preventDefault?.();
-        close();
+        if (worker === task && serial === id) close();
       };
       worker.onmessage = ({ data }) => {
-        if (data.id !== id) return;
+        if (worker !== task || data.id !== id || serial !== id) return;
         rejectJob = null;
         if (data.error) reject(Error('无法计算此谱面'));
         else resolve(data.result);
@@ -30,6 +30,20 @@ function inferenceSlot(createWorker) {
     });
   }
   return { infer, close };
+}
+
+// A pending cache lookup has no result to preserve. A write, in contrast,
+// must be allowed to commit before reporting the partial fit.
+async function cachedRating(cache, key, signal) {
+  let cancel;
+  const stopped = new Promise(resolve => { cancel = () => resolve(null); });
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const hits = await Promise.race([cache.getMany([key]), stopped]);
+    return hits?.get(key);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
 }
 
 export async function runBatch({ source, kind, targets, excluded, lookup, cache, signal,
@@ -61,7 +75,7 @@ export async function runBatch({ source, kind, targets, excluded, lookup, cache,
       const played = target?.rates.has(rate);
       let out;
       if (!played && !stats.cacheFailed) {
-        try { out = (await cache.getMany([key])).get(key); }
+        try { out = await cachedRating(cache, key, signal); }
         catch { stats.cacheFailed = true; }
       }
       if (signal.aborted) return;
@@ -91,6 +105,7 @@ export async function runBatch({ source, kind, targets, excluded, lookup, cache,
     }
   }
   const close = () => slots.forEach(slot => slot.close());
+  let wake;
   signal.addEventListener('abort', close, { once: true });
   try {
     report(true);
@@ -104,13 +119,23 @@ export async function runBatch({ source, kind, targets, excluded, lookup, cache,
       if (all && !rates.includes(1) && (!target || !lookup.get({ md5: chart.md5 }))) rates.push(1);
       if (!rates.length) continue;
       const slot = free.pop();
-      const job = score(slot, chart, rates, target).finally(() => {
+      const large = chart.bytes.byteLength > smallSize;
+      const job = score(slot, chart, rates, target).catch(() => {
+        if (!signal.aborted) stats.errors++;
+      }).finally(() => {
         free.push(slot);
         active.delete(job);
+        wake?.();
       });
       active.add(job);
-      // Backpressure bounds live chart buffers as well as inference threads.
-      if (!free.length) await Promise.race(active);
+      // A large multi-rate chart may retain its original while transferring
+      // a copy. Don't start the next large read until that slot releases it.
+      if (large) await job;
+      else if (!free.length) {
+        await new Promise(resolve => { wake = resolve; });
+        wake = null;
+      }
+      if (signal.aborted) break;
     }
   } catch {
     if (!signal.aborted) stats.errors++;

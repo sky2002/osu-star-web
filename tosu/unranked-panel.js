@@ -15,10 +15,10 @@ export function createUnrankedPanel({ send, busy, message }) {
     stop.disabled = false;
     const path = kind === 'lazer' ? 'files/' : 'Songs/';
     $('scanNote').textContent = complete && !all.checked
-      ? '已匹配全部候选成绩。选择第二项可继续缓存未打过的谱面。'
-      : '请选择 ' + path + ' 目录。弹窗里的「上传」只会让插件在本机读取文件，文件多时请稍等。' +
-        (all.checked ? '额外缓存未收录谱的原速星数。' : '随时可停止并保留已算结果。') +
-        '完成或停止后自动应用至当前账号。';
+      ? '打过的谱都匹配完了。选第二项可以把目录里没打过的 4K 谱也提前算好存起来。'
+      : '选 ' + path + ' 目录就行。浏览器弹窗写着「上传」只是本机读文件，绝不上传；文件多时稍等一下。' +
+        (all.checked ? '顺便把没打过的未收录谱也算好存进缓存。' : '中途随时能点停止，算完的会留着。') +
+        '算完或停下后会自动更新当前账号。';
   }
   scope.onchange = controls;
 
@@ -43,7 +43,7 @@ export function createUnrankedPanel({ send, busy, message }) {
     if (item.missing && kind === 'stable') hints.push('stable 成绩库没记录具体键数，读一下原谱才能确认是不是 4K。');
     if (item.custom) hints.push('有 ' + item.custom + ' 局改速成绩目前是估算的，补算原谱后会换成实算星数。');
     if (item.unranked + item.refined && report.hidden) hints.push('已复用本地缓存 ' + (item.unranked + item.refined) + ' 局。');
-    if (cacheFailed) hints.push('浏览器缓存受限。');
+    if (cacheFailed) hints.push('浏览器存不了缓存，这次算完的结果关掉页面不会留存。');
     hints.push('跳过非原生 4K、SV 和故事板谱。');
     $('unrankedHint').textContent = hints.join('');
     controls();

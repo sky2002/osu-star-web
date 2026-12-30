@@ -1,6 +1,6 @@
 // Shared by both V5 previews. Journal ACC is a percentage (96.5) and times
 // are UTC milliseconds. Native ratioV1/ratioApp are separate fractions.
-import {onlineId} from './v5-accounts.js';
+import {accountCandidates, bindAccount, displayName, localAccounts, onlineId} from './v5-accounts.js';
 import {offsetProfile} from './v5-calibration.js';
 import {fitProfile, needsSolverUpgrade, SOLVER_VERSION} from '../../js/v5/personal-predictor.js';
 
@@ -22,7 +22,7 @@ function offload(data, progress = noop) {
       if (error) reject(Error(error));
       else resolve(result);
     }
-    worker.onerror = event => finish(event.message || '导入线程启动失败。');
+    worker.onerror = event => finish(event.message || '本地读取没启动起来，刷新页面再试试。');
     worker.onmessageerror = () => finish('无法读取导入结果。');
     worker.onmessage = ({data}) => {
       if (data.progress) progress(data.progress);
@@ -69,66 +69,66 @@ function summary(plays, player, profile, warnings, importedCharts = [], demo = f
   return {profile, player, total: plays.length, matched, pending, incomplete, warnings, plays, importedCharts, demo};
 }
 
-async function selectPlayer(scores, owner, previous, choosePlayer, warnings) {
-  if (!scores.length) return {player:owner, selected:[]};
-  const ownerId = onlineId(previous.find(p => onlineId(p.userId))?.userId);
-  const suffix = previous.find(p => p.accountSuffix)?.accountSuffix ?? '';
-  // Only alias synthetic API names. Renaming every score by ID here could
-  // undo the split or leave a named player's offline plays behind.
-  const names = new Map();
-  for (const {player, userId} of scores) {
-    if (userId && player !== 'osu! #' + userId && (!names.has(userId) || player < names.get(userId)))
-      names.set(userId, player);
-  }
-  const byName = new Map();
-  for (const score of scores) {
-    if (score.player === 'osu! #' + score.userId && names.has(score.userId)) score.player = names.get(score.userId);
-    const key = score.player.toLowerCase();
-    if (!byName.has(key)) byName.set(key, {name: score.player, ids: new Set(), rows: []});
-    const group = byName.get(key);
-    group.ids.add(score.id);
-    group.rows.push(score);
-    group.userId ??= onlineId(score.userId);
-    group.suffix ??= score.accountSuffix;
-  }
-  const players = Array.from(byName.values(), ({name, ids}) => ({name, count: ids.size}))
+async function selectPlayer(scores, owner, saved, previous, options, warnings) {
+  let accounts = localAccounts(owner, saved, previous);
+  const unchanged = {player:owner, accounts, selected:[]};
+  if (!scores.length) return unchanged;
+
+  const groups = accountCandidates(scores, accounts, warnings);
+  const players = Array.from(groups.values(), g => {
+    if (g.sources.has('stable') && g.rows.some(migrated)) {
+      const unique = new Map();
+      addScores(unique, g.rows.map(p => ({...p})));
+      return {name:g.label, count:unique.size};
+    }
+    return {name:g.label, count:g.ids.size};
+  })
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  let player = owner;
-  if (!player && players.length > 1 && choosePlayer) {
-    player = await choosePlayer(players, scores.some(p => p.accountSuffix) ? warnings[0] : undefined);
-    if (!player) throw new DOMException('已取消账号选择。', 'AbortError');
-  }
-  player ||= players[0].name;
-  let group = byName.get(player.toLowerCase());
-  if (owner) {
-    // The stored name is immutable. A later import may add or lose the
-    // disambiguating suffix. Follow the bound ID, never a different account.
-    const candidates = [...byName.values()];
-    if (ownerId && group?.userId !== ownerId)
-      group = candidates.find(g => g.userId === ownerId) ?? group;
-    const original = owner.slice(0, owner.length - suffix.length).toLowerCase();
-    const siblings = candidates.filter(g => g.suffix && g.name.slice(0, -g.suffix.length).toLowerCase() === original);
-    if (!group && !ownerId) {
-      group = siblings.find(g => !g.userId);
-      if (!group && suffix && !byName.get(original)?.userId) group = byName.get(original);
+  const candidates = players.map(p => groups.get(p.name.toLowerCase()));
+  const matches = candidates.filter(g => g.match);
+  const split = candidates.some(g => g.suffix);
+  const {choosePlayer} = options;
+  let chosen = owner ? matches : [candidates[0]], replace = false;
+  // A known multi-account profile still needs the dialog to replace it
+  // with a subset of the same database.
+  const needsChoice = owner ? matches.length !== players.length || (options.reviewIdConflicts && accounts.length > 1)
+    : players.length > 1;
+  // Legacy callers rely on repeat drops of a split name following only
+  // the bound ID. The shared dialog can explicitly review those groups.
+  const repeatSplit = accounts.length === 1 && (split || accounts[0].split || accounts[0].suffix) &&
+    candidates.every(g => g.account.name.toLowerCase() === accounts[0].name.toLowerCase());
+  if (choosePlayer && needsChoice && (!repeatSplit || options.reviewIdConflicts)) {
+    // Keep the original two arguments (including the exact {name,count}
+    // shape) for existing pickers. The shared dialog also consumes context.
+    const details = new Map(candidates.map(g => [g.label, {
+      source:g.source, userId:g.suffix ? null : g.userId,
+    }]));
+    const preselected = new Set(matches.length ? matches.map(g => g.label) : [players[0].name]);
+    const conflict = accounts.find(a => a.userId && candidates.some(g => !g.match && g.userId &&
+      g.account.name.toLowerCase() === a.name.toLowerCase()));
+    const warning = split ? warnings[0] : conflict
+      ? `本机存档里「${conflict.name}」的账号编号是 #${conflict.userId}。文件里有同名但不是同一个号的成绩，请核对编号再勾。` : undefined;
+    const choice = await choosePlayer(players, warning,
+      {owner, count:previous.length, details, preselected});
+    const names = typeof choice === 'string' ? [choice] : Array.isArray(choice) ? choice : choice?.players;
+    if (!names?.length) throw new DOMException('已取消账号选择。', 'AbortError');
+    if (!Array.isArray(names) || names.some(name => typeof name !== 'string') ||
+        (choice.mode != null && !['merge','replace'].includes(choice.mode))) throw Error('无效的账号选择。');
+    chosen = [...new Set(names.map(name => groups.get(name.toLowerCase())))];
+    if (chosen.includes(undefined)) throw Error('文件里没有选中的账号。');
+    replace = !!owner && choice.mode === 'replace';
+    if (replace) accounts = [];
+  } else if (!chosen.length) {
+    if (candidates.some(g => g.suffix && accounts.some(a => a.name.toLowerCase() === g.account.name.toLowerCase()))) {
+      warnings.push('这批同名成绩没有能确认属于当前档案的记录，已保留原档案。');
+      return unchanged;
     }
-    if (suffix && !ownerId && group?.userId) group = null;
-    if (!group && siblings.length) {
-      warnings.push('这批同名成绩没有能确认属于当前档案的记录，已保留原档案。切换账号前请先导出并清除本机档案。');
-      return {player:owner, selected:[]};
-    }
+    throw Error('文件里没找到当前账号的成绩，或同名但账号编号对不上，请核对一下。');
   }
-  if (!group) {
-    throw Error('文件里没有当前账号的成绩。切换账号请先导出并清除本机档案。');
-  }
-  if (group.rows.some(p => onlineId(p.userId) && p.userId !== (ownerId ?? group.userId)))
-    throw Error('成绩的在线 ID 与本机绑定账号不符，请核对账号。');
-  if (owner) for (const score of group.rows) {
-    if (suffix) score.accountSuffix = suffix;
-    else delete score.accountSuffix;
-  }
-  if (players.length > 1) warnings.push(`仅导入了「${player}」的记录，其他账号已跳过。`);
-  return {player, selected:group.rows};
+
+  const selected = chosen.flatMap(group => bindAccount(accounts, group, replace));
+  if (chosen.length < players.length) warnings.push(`已跳过其余 ${players.length - chosen.length} 个账号。`);
+  return {player:displayName(accounts), accounts, selected, replace};
 }
 
 // File handles live only in this page, so adding a chart in a later drop can
@@ -137,8 +137,9 @@ const sessions = new WeakMap();
 function sessionFor(store) {
   if (!sessions.has(store)) {
     const session = {files:new Map(), excluded:new Set(), epoch:0};
-    store.subscribe(({type}) => {
-      if (type === 'clear') {
+    store.subscribe(({type, replaced}) => {
+      session.accounts = null;
+      if (type === 'clear' || replaced) {
         session.epoch++;
         session.files.clear();
         session.excluded.clear();
@@ -158,7 +159,7 @@ function applyRejudge(row, {acc, total, accV2}) {
   return row;
 }
 
-async function rejudge(rows, charts, {client, onProgress = noop, player, checkpoint}, warnings, files, retries) {
+async function rejudge(rows, charts, {client, onProgress = noop, player, accounts, checkpoint}, warnings, files, retries) {
   const groups = new Map();
   const changed = new Set();
   let done = 0, failed = 0;
@@ -175,7 +176,7 @@ async function rejudge(rows, charts, {client, onProgress = noop, player, checkpo
     // same file and play, never keep the replay bytes from the worker batch.
     if (retries) {
       const identity = JSON.stringify([row.md5, row.at, row.rate, row.acc, row.total,
-        row.replayFileHash, row.mirror, row.od]);
+        row.replayFileHash, row.mirror, row.od, row.account, row.userId]);
       const prior = retries.get(row.id);
       if (prior?.file === row.replayFile && prior.identity === identity) {
         if (prior.result) {
@@ -198,10 +199,14 @@ async function rejudge(rows, charts, {client, onProgress = noop, player, checkpo
       const batch = group.slice(i, i + width);
       try {
         const chart = charts.get(md5);
-        const bytes = await Promise.all(batch.map(({replayFile, ...play}) =>
-          chart.replays?.has(play.replayFileHash)
-            ? {linked:true, file:replayFile, play, player}
-            : replayFile.arrayBuffer()));
+        const bytes = await Promise.all(batch.map(({replayFile, ...play}) => {
+          if (!chart.replays?.has(play.replayFileHash)) return replayFile.arrayBuffer();
+          // readLinkedReplay checks the original name (plus any split
+          // suffix), never a combined display name.
+          const account = accounts?.[play.account ?? 0];
+          const name = account ? account.name + (play.accountSuffix || '') : play.player ?? player;
+          return {linked:true, file:replayFile, play, player:name};
+        }));
         const results = await client.rejudgeLazer(chart.chartId, bytes);
         for (const [j, row] of batch.entries()) {
           const result = results[j];
@@ -225,7 +230,11 @@ async function rejudge(rows, charts, {client, onProgress = noop, player, checkpo
 // small identity-checked updates survive until the final locked history merge.
 export async function rejudgeScanned(chart, plays, options, changes) {
   const rows = plays.map(p => ({...p})), warnings = [];
-  const changed = await rejudge(rows, new Map([[chart.md5, chart]]), options, warnings, sessionFor(options.store).files);
+  const session = sessionFor(options.store);
+  if (chart.replays?.size) session.accounts ??= options.store.getAccounts?.();
+  const accounts = await session.accounts;
+  const changed = await rejudge(rows, new Map([[chart.md5, chart]]), {...options, accounts},
+    warnings, session.files);
   rows.forEach(({id, acc, accV2, total}, i) => {
     if (changed.has(id)) changes.set(id, {before:plays[i], acc, accV2, total});
   });
@@ -486,19 +495,39 @@ export function upgradeProfile({store, params}) {
   });
 }
 
+const migrated = p => p.sourceKind === 'lazer-counts' && p.splitJudgements === false;
+
 function addScores(rows, selected) {
+  if (!selected.length) return;
   // A JSON export can omit the replay hash. Join it to a replay only for
   // the same chart, millisecond and rate. Distinct hashes remain distinct.
   const byTime = new Map();
-  const identity = p => [p.md5, p.at, p.rate].join(':');
-  for (const p of rows.values()) if (p.source === 'lazer') byTime.set(identity(p), p.id);
+  const scope = p => p.account ? ':account:' + p.account : '';
+  const identity = p => [p.md5, p.at, p.rate].join(':') + scope(p);
+  // Realm migrations lack the stable replay hash. Only join accounts with
+  // the same millisecond, chart, clock and both original judgement readings.
+  const origins = new Map();
+  const origin = p => [identity(p), p.total, p.acc, p.accV2].join(':');
+  function remember(p) {
+    if (p.source === 'lazer') byTime.set(identity(p), p.id);
+    if (migrated(p) || p.source === 'stable' && !p.splitJudgements) origins.set(origin(p), p);
+  }
+  for (const p of rows.values()) remember(p);
   for (const score of selected) {
-    if (score.source === 'lazer') {
+    // Keep legacy keys for the first account. Scope both replay hashes
+    // and the hash-less time join for every additional account.
+    score.id += scope(score);
+    const prior = !score.splitJudgements && origins.get(origin(score));
+    if (prior && (prior.source !== score.source || prior.id.startsWith('lazer:') && score.source === 'stable') &&
+        !(prior.id.startsWith('replay:') && score.id.startsWith('replay:') && prior.id !== score.id)) {
+      // Keep the persisted key even when the original arrives second.
+      score.id = prior.id;
+      if (migrated(prior)) rows.set(score.id, {...prior, ...score});
+    } else if (score.source === 'lazer') {
       const k = identity(score), alias = byTime.get(k);
       if (alias && (alias.startsWith('lazer:') || score.id.startsWith('lazer:'))) score.id = alias;
       const duplicate = rows.get(score.id);
       if (duplicate && (duplicate.source !== score.source || identity(duplicate) !== k)) score.id = 'lazer:' + k;
-      byTime.set(k, score.id);
     }
     let old = rows.get(score.id);
     // Re-import can supply the original pair even after replay judgement has
@@ -530,6 +559,7 @@ function addScores(rows, selected) {
     }
     if (userId && rows.get(score.id).userId !== userId)
       rows.set(score.id, {...rows.get(score.id), userId});
+    remember(rows.get(score.id));
   }
 }
 
@@ -599,19 +629,22 @@ function mergeHistory(parsed, options, startEpoch = sessionFor(options.store).ep
 }
 
 async function merge(parsed, options, batch) {
-  const {store, client, choosePlayer, onProgress = noop, params} = options;
+  const {store, client, onProgress = noop, params} = options;
   const {deferred = [], manual = []} = parsed;
   // Account selection, duplicate resolution and rejudging can mutate rows.
   const scores = (parsed.scores ?? []).map(p => ({...p}));
   const chartFiles = [...(parsed.chartFiles ?? [])], warnings = [...(parsed.warnings ?? [])];
-  const [previous, owner] = await Promise.all([store.listPlays(), store.getPlayer()]);
+  const [current, owner, savedAccounts] = await Promise.all([store.listPlays(), store.getPlayer(), store.getAccounts?.()]);
   batch.checkClear();
-  const expect = store.playsSummary && {owner, hadPlays:previous.length > 0,
-    playsDigest:store.playsSummary(previous).playsDigest, clearedError:batch.clearedError};
+  const expect = store.playsSummary && {owner, accounts:savedAccounts, hadPlays:current.length > 0,
+    rawCount:current.length, playsDigest:store.playsSummary(current).playsDigest, clearedError:batch.clearedError};
   if (parsed.realm && !scores.length && !chartFiles.length && !deferred.length) {
-    return summary(previous, owner, await store.getProfile(), warnings);
+    return summary(current, owner, await store.getProfile(), warnings);
   }
-  const {player, selected} = await selectPlayer(scores, owner, previous, choosePlayer, warnings);
+  const {player, selected, accounts, replace} = await selectPlayer(scores, owner, savedAccounts, current, options, warnings);
+  batch.checkClear();
+  if ((replace || accounts.length > 1) && !store.getAccounts) throw Error('请刷新页面后再合并或替换账号。');
+  const previous = replace ? [] : current;
   const charts = new Map(), importedCharts = [...deferred];
   const wanted = new Set(selected.map(p => p.md5));
   for (const p of previous) if (needsMap(p)) wanted.add(p.md5);
@@ -621,7 +654,7 @@ async function merge(parsed, options, batch) {
   }
   const pendingFiles = chartFiles.filter(file => !batch.files.has(file));
   if (pendingFiles.length) {
-    if (!client) throw Error('导入谱面需要本地计算线程。');
+    if (!client) throw Error('本地算星模块没启动，刷新页面再试试。');
     const result = await client.importFiles(pendingFiles, {replace: false, scope: 'history',
       onProgress: ({processed}) => onProgress(`已读取 ${processed} 张谱面…`)});
     for (const file of pendingFiles) batch.files.add(file);
@@ -640,15 +673,18 @@ async function merge(parsed, options, batch) {
     rows.set(id, play.sourceKind === 'lazer-counts' && charts.has(play.md5) ? {...play} : play);
   for (const play of manual) rows.set(play.id, play);
   addScores(rows, selected);
-  const {files, excluded} = sessionFor(store);
+  const session = sessionFor(store);
+  const files = replace ? new Map() : session.files;
+  const excluded = replace ? new Set() : session.excluded;
   for (const md5 of parsed.excluded ?? []) excluded.add(md5);
   for (const play of previous) if (play.excluded) excluded.add(play.md5);
   await screenCharts(rows, charts, client, excluded, warnings);
-  const dirty = await rejudge(rows.values(), charts, options, warnings, files, batch.replays);
+  const dirty = await rejudge(rows.values(), charts, {...options, player, accounts}, warnings, files, batch.replays);
   for (const [id, {before, acc, accV2, total}] of options.rejudged ?? []) {
     const p = rows.get(id);
     if (p?.sourceKind !== 'lazer-counts' || p.incomplete || excluded.has(p.md5) ||
         p.md5 !== before.md5 || p.at !== before.at || p.rate !== before.rate ||
+        p.account !== before.account || p.userId !== before.userId ||
         p.total !== before.total || p.acc !== before.acc || p.replayFileHash !== before.replayFileHash) continue;
     rows.set(id, applyRejudge({...p}, {acc, total, accV2}));
     dirty.add(id);
@@ -714,12 +750,19 @@ async function merge(parsed, options, batch) {
   }
   if (filtered || parsed.excluded?.size) warnings.push(`已排除变速、故事板或非四轨谱面${filtered ? '的 ' + filtered + ' 局成绩' : ''}。`);
   if (partial) warnings.push(`${partial} 局判定数与整谱不符，已跳过。`);
-  if (selected.some(p => p.od != null)) warnings.push('DA 回放按原谱 OD 重判。仅换算六档时，仍会保留自定义判定窗的影响。');
-  const saved = await store.getProfile();
+  if (selected.some(p => p.od != null)) warnings.push('带 DA 的回放会按原谱 OD 重算；没带回放、只按六档判定数换算时，会保留自定义判定窗的影响。');
+  if (replace && !plays.length) throw Error('所选账号没有可导入的成绩，已保留原档案。');
+  const saved = replace ? null : await store.getProfile();
   batch.checkClear();
   const upgrade = store.solverIsolation === SOLVER_VERSION && needsRefit(saved);
+  const bindings = selected.length && store.getAccounts ? accounts : undefined;
   if (!updates.length && ((!upgrade && saved?.history) || !plays.some(matchedPlay))) {
-    return summary(plays, player, saved, warnings, importedCharts);
+    // An ID-only snapshot can acquire its name on an otherwise identical
+    // import. Do not bind accounts whose entire batch was screened out.
+    const matched = bindings && selected.some(row => savedRows.has(row.id));
+    if (matched && JSON.stringify(accounts) !== JSON.stringify(savedAccounts))
+      await store.saveSnapshot({player, accounts, expect});
+    return summary(plays, matched ? player : owner, saved, warnings, importedCharts);
   }
   // Importing an unrelated pending play or an identical score must not
   // discard calibration. A changed fit needs a new historical baseline.
@@ -739,9 +782,11 @@ async function merge(parsed, options, batch) {
   const reuse = saved && !upgrade && !fitChanged && (updates.length > 0 || !!saved.calibration);
   const profile = reuse ? saved
     : await solve(plays, params, keepCalibration && saved.calibration);
-  if (saved?.calibration && !keepCalibration) warnings.push('有效成绩已变化，已退出水平校准并按历史成绩重新拟合。');
+  if (saved?.calibration && !keepCalibration) warnings.push('有效成绩变了，已自动取消之前的水平校准，按最新成绩重新估算。');
   batch.checkClear();
-  await store.saveSnapshot({player, plays: updates, profile: reuse ? undefined : profile, expect, fitPlaysDigest});
+  await store.saveSnapshot({player, accounts:bindings, replace, plays: updates,
+    profile: reuse ? undefined : profile, expect, fitPlaysDigest});
+  if (replace) Object.assign(session, {files, excluded});
   // Keep a bounded working set for subsequent drops. Never retain rejected,
   // rejudged or cross-account replays, even for the current tab.
   let retained = 0;
@@ -761,10 +806,12 @@ async function merge(parsed, options, batch) {
 export async function importHistory(files, options) {
   const progress = options.onProgress ?? noop;
   progress('正在读取本地成绩…');
-  const input = Array.from(files);
+  const input = Array.from(files, file => /\.realm\.(bak|backup)$/i.test(file.name) && file instanceof Blob
+    ? new File([file], 'client.realm') : file);
   const startEpoch = sessionFor(options.store).epoch;
   async function read() {
-    const readOptions = {};
+    // Capture directory provenance before Chrome clones the files into the worker.
+    const readOptions = {folderDb:input.some(f => f.webkitRelativePath && /^scores\.db$/i.test(f.name))};
     if (input.some(f => /\.osb$/i.test(f.name))) {
       const {storyboardIndices} = await import('./v5-import-reader.js');
       readOptions.storyboards = storyboardIndices(input);

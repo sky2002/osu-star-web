@@ -36,6 +36,7 @@ export function scoreRealm(rows) {
     User: [12, ints(rows.map((r, i) => r.userLink ?? i + 1))],
     Date: [8, refs(ints([-1, ...rows.map((r, i) => 1735689600 + (r.time ?? i))]), ints(rows.map(() => 0)))],
     Passed: [1, ints(rows.map(r => r.passed === false ? 0 : 1))],
+    ...(rows.some(r => r.legacy != null) ? {IsLegacyScore: [1, ints(rows.map(r => r.legacy ? 1 : 0))]} : {}),
     Accuracy: [10, node(0x0c, acc, rows.length)],
     ModsJson: [2, strings(rows.map(r => r.mods ?? '[]'))],
     StatisticsJson: [2, strings(rows.map(r => r.stats ?? '{"perfect":454}'))],

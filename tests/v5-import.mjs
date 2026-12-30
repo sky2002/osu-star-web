@@ -136,6 +136,20 @@ test('choose one owner, dedupe scores.db and .osr, and match exact rate from V5 
   assert.equal((await importHistory([db], ctx)).total, 2);
 });
 
+test('unrelated ZIPs in a stable folder cannot block scores.db or contribute unverified plays', async t => {
+  const ctx = await context(t, {[md5]: {n_obj: 2, nm: rating}});
+  const skin = file('skins.zip', zipSync({'skin.ini':Buffer.from('skin')}));
+  const db = database([{id: 8}]);
+  const files = [skin, db, collector(true)];
+  for (const f of files) Object.defineProperty(f, 'webkitRelativePath', {value:'osu!/' + f.name});
+  const result = await importHistory(files, ctx);
+  assert.equal(result.matched, 1);
+  assert.equal(result.total, 1);
+  assert.match(result.warnings.join(' '), /manifest\.json/);
+  assert.match(result.warnings.join(' '), /SHA-256/);
+  await assert.rejects(importHistory([collector(true)], ctx), /SHA-256/);
+});
+
 test('pending history survives reopening, upgrades from paired charts and caches one rating per rate', async t => {
   const ctx = await context(t);
   const first = await importHistory([database([{}, {id: 2}])], ctx);
