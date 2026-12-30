@@ -6,10 +6,9 @@ import {
   buildRetryIndex, cleanRetryPlays, formatRetryAge, loadRetryModel, predictRetry, retryKey,
 } from '../docs/js/v5/retry-predictor.js';
 import {createChartRetry, retryDisplay} from '../docs/js/v5/chart-retry.js';
-import {createPriorScorer, normalizeParams, predictAccuracy} from '../docs/js/v5/personal-predictor.js';
-import {hitCountForClient, maniaPp, resetPpIndexCache} from '../docs/js/pp-math.js';
+import {normalizeParams, predictAccuracy} from '../docs/js/v5/personal-predictor.js';
 import {convertV1G2c, playedKey} from '../docs/pp/ratio.js';
-import {estimateTotalPp, neutralProfile, playedKeys, rankPp} from '../docs/pp/recommend.js';
+import {neutralProfile} from '../docs/pp/recommend.js';
 
 const assets = new URL('../docs/js/v5/model/', import.meta.url);
 const bytes = await readFile(new URL('retry-familiarity.json', assets));
@@ -121,7 +120,7 @@ test('only real finishes enter the index, with exact rates and last-second ties 
   }
 });
 
-test('verified journal ACC at or below 1% stays a percentage until normalized once for chart and PP', () => {
+test('verified journal ACC at or below 1% stays a percentage until normalized once', () => {
   for (const acc of [0, 47 * 100 / 4757, 1, 98]) {
     const plays = [{...finish, total:4757, verifiedTotal:4757, acc}];
     const clean = cleanRetryPlays(plays);
@@ -226,128 +225,4 @@ test('lazer 305 converts the chart median, baseline and both D bounds with the s
     }
   }
   assert.equal(repeat.lastAcc, .98);
-});
-
-for (const client of ['stable', 'lazer']) {
-  test(client + ' uses the retry V1 for PP, display, filters and ordering, keeping axis effects independent', () => {
-    const opts = {client, deltaU:.004, minAcc:90};
-    for (const rate of [.75, 1, 1.5]) {
-      const map = chart(2, md5, rate), maps = [chart(1, 'bc'.repeat(16), rate), map];
-      const retry = context([{...finish, rate, acc:99}, {...finish, rate, at:finish.at - 5000}]);
-      const normal = rankPp(maps, profile, params, opts).results;
-      const rows = rankPp(maps, profile, params, {...opts, retry}).results;
-      assert.deepEqual(normal.map(r => r.bid), [1,2]);
-      assert.deepEqual(rows.map(r => r.bid), [2,1]);
-      assert.deepEqual(rows[1], {...normal[0], rank:2});
-      const [card] = rows;
-      assert.ok(card.pp > rows[1].pp);
-      assert.ok(card.impact);
-      assert.deepEqual(card.impact, normal[1].impact);
-      const mu = createPriorScorer(profile, params)(map.rating);
-      const p = forecast(mu, .99, 900, 2);
-      const convert = v1 => convertV1G2c(v1, map, client, opts.deltaU);
-      const pp = maniaPp(map.sr, convert(p.acc).app, hitCountForClient(map.nObj, map.nLn, client));
-      near(card.acc, convert(p.acc).display);
-      near(card.pp, pp);
-      assert.deepEqual(card.retry, {n:2, lastAcc:.99, ageSec:900, baseAcc:normal[1].acc,
-        basePp:normal[1].pp, loAcc:convert(p.lo).display, hiAcc:convert(p.hi).display});
-      const minAcc = (card.acc + normal[1].acc) * 50;
-      assert.equal(rankPp(maps, profile, params, {...opts, minAcc, retry}).total, 1);
-      const played = playedKeys([{md5,rate}]);
-      assert.deepEqual(rankPp(maps, profile, params, {...opts, retry, played}).results, [normal[0]]);
-      const typical = estimateTotalPp(maps, profile, params, {...opts, retry, played});
-      assert.equal(typical.top1.bid, 2);
-      near(typical.top1.acc, card.acc);
-      near(typical.weighted, pp + .95 * normal[0].pp);
-      assert.ok(typical.total > estimateTotalPp(maps, profile, params, opts).total);
-      assert.deepEqual(estimateTotalPp(maps, profile, params, {...opts, retry, upper:true}),
-        estimateTotalPp(maps, profile, params, {...opts, upper:true}));
-    }
-  });
-}
-
-test('no matching finish preserves P1 exactly, including on another rate and a zero-count entry', () => {
-  const maps = [chart(1)];
-  const normal = rankPp(maps, profile, params);
-  const total = estimateTotalPp(maps, profile, params);
-  const empty = context([]);
-  empty.index.set(retryKey(md5, 1), {...history,n:0});
-  for (const retry of [null, empty, context([{...finish, rate:1.5}]), context([{...finish, source:'manual'}])]) {
-    const got = rankPp(maps, profile, params, {retry});
-    assert.deepEqual({...got, ms:0}, {...normal, ms:0});
-    assert.ok(!('retry' in got.results[0]));
-    assert.deepEqual(estimateTotalPp(maps, profile, params, {retry}), total);
-  }
-});
-
-test('the V1 floor applies to the corrected accuracy and a positive retry cannot create an axis boost', () => {
-  const map = chart(1);
-  const negative = {...profile, u:[-.03,0,0,0]};
-  const retry = context([{...finish, acc:99}]);
-  assert.ok(rankPp([map], negative, params, {retry}).results[0].acc > .96);
-  assert.equal(rankPp([map], negative, params, {retry, boost:true}).total, 0);
-  map.rating.star_hm += .87;
-  const low = context([{...finish, acc:78}]);
-  for (const client of ['stable','lazer']) {
-    const opts = {client, minAcc:0};
-    assert.equal(rankPp([map], profile, params, opts).total, 1);
-    assert.equal(rankPp([map], profile, params, {...opts, retry:low}).total, 0);
-    assert.equal(estimateTotalPp([map], profile, params, {...opts, retry:low}).count, 0);
-  }
-});
-
-test('PP worker loads D only for current level, isolates typical and upper caches and resets on new plays', async t => {
-  const fetch = globalThis.fetch;
-  let clock = nowSec, calls = 0, id = 0, reply;
-  t.mock.method(Date, 'now', () => clock * 1000);
-  globalThis.self = {postMessage:message => { reply = message; }};
-  globalThis.fetch = async url => {
-    if (String(url).endsWith('retry-familiarity.json')) calls++;
-    return new Response(await readFile(new URL(url)));
-  };
-  resetPpIndexCache();
-  t.after(() => { globalThis.fetch = fetch; delete globalThis.self; resetPpIndexCache(); });
-  await import('../docs/pp/worker.js');
-  const play = {...finish, md5:'75dbc0c4a9c145c87a469625380992bc', acc:99.9};
-  const player = {...profile, u:[0,0,0,0]};
-  const state = {params, profile:player, plays:[{md5:play.md5, rate:1}], retryPlays:cleanRetryPlays([play])};
-  async function ask(options = {}, snapshot) {
-    const request = {mod:'nm', client:'stable', target:5, query:'4983215', useRetry:true, ...options};
-    await self.onmessage({data:{id:++id, state:snapshot, options:request}});
-    assert.equal(reply.id, id);
-    assert.equal(reply.error, undefined);
-    return reply;
-  }
-  const preview = await ask({}, {...state, profile:null});
-  assert.ok(!preview.results[0].retry);
-  const peak = await ask({peakLevel:player.level + .1}, state);
-  assert.ok(!peak.results[0].retry);
-  const normal = await ask({useRetry:false});
-  const upper = await ask({estimateMode:'upper', estimateOnly:true});
-  assert.equal(calls, 0);
-  const active = await ask();
-  assert.equal(calls, 1);
-  assert.equal(active.results[0].retry.baseAcc, normal.results[0].acc);
-  assert.equal(active.estimateUsesRetry, true);
-  assert.notEqual(active.estimate.total, normal.estimate.total);
-  const filtered = await ask({excludePlayed:true});
-  assert.equal(filtered.total, 0);
-  assert.equal(filtered.estimate, active.estimate);
-  assert.equal((await ask({useRetry:false})).estimate, normal.estimate);
-  const both = await ask({estimateMode:'upper'});
-  assert.equal(both.estimate, upper.estimate);
-  assert.equal(both.estimateUsesRetry, false);
-  assert.deepEqual(both.results, active.results);
-  clock += 6300; // 900 s + 6300 s crosses the first cut, even without new plays.
-  const later = await ask();
-  assert.equal(later.results[0].retry.ageSec, 7200);
-  assert.notEqual(later.estimate.total, active.estimate.total);
-  assert.equal(calls, 1);
-  const cleared = await ask({}, {...state, retryPlays:[]});
-  assert.deepEqual(cleared.results, normal.results);
-  assert.deepEqual(cleared.estimate, normal.estimate);
-  globalThis.fetch = async () => { throw Error('offline'); };
-  const offline = await ask({}, state);
-  assert.deepEqual(offline.results, normal.results);
-  assert.deepEqual(offline.estimate, normal.estimate);
 });

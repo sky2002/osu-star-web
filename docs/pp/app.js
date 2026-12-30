@@ -1,7 +1,6 @@
 import {$, el, icon, setup, signed, starTier} from '../js/v5/ui.js';
 import {AXES, historicalPeak, impactLabel, JACK_DESCRIPTION, profileAtPeak, publicLevel} from '../js/v5/personal-predictor.js';
 import {pendingUnranked, shouldRemindUnranked} from '../js/v5/unranked-reminder.js';
-import {cleanRetryPlays, formatRetryAge} from '../js/v5/retry-predictor.js';
 
 let worker, state, pendingState, generation = 0, frame, ratesReady = false, loadRates = false;
 let mod = 'nm', client = 'stable', page = 1, basis = 'current', peak;
@@ -9,7 +8,6 @@ let estimateMode = 'typical', hasImports;
 const missingRatio = new Set(), pairedClients = new Set();
 const results = $('results'), empty = $('empty'), pager = document.querySelector('.pagination');
 const count = n => n.toLocaleString('en-US');
-const percent = acc => (acc * 100).toFixed(2) + '%';
 const ppDetail = new Intl.NumberFormat('en-US', {maximumFractionDigits:2});
 const template = $('card').content.firstElementChild;
 template.querySelector('.curve').insertAdjacentHTML('afterbegin', icon('pulse'));
@@ -50,15 +48,7 @@ function card(row, deltaU) {
       (impact.label === AXES[2] ? '\n' + JACK_DESCRIPTION : '');
   } else write('.influence b', '影响不大');
   write('.expected strong', row.pp.toFixed(1));
-  write('.expected b', percent(row.acc));
-  if (row.retry) {
-    const {n, lastAcc, ageSec, baseAcc, basePp, loAcc, hiAcc} = row.retry;
-    find('.retry-detail').hidden = false;
-    find('.retry-detail .badge').title = '同谱同倍速已完赛 ' + count(n) + ' 局';
-    write('.retry-last', '上次 V1 ' + percent(lastAcc) + '（' + formatRetryAge(ageSec) + '）');
-    write('.retry-range', '常见完赛 ' + percent(loAcc) + '–' + percent(hiAcc)).title = '平时约八成完赛落在这个范围，不保证重打必涨分';
-    write('.retry-base', '常规预计 ' + percent(baseAcc) + ' · ' + basePp.toFixed(1) + ' pp');
-  }
+  write('.expected b', (row.acc * 100).toFixed(2) + '%');
   find('.official').href = 'https://osu.ppy.sh/beatmaps/' + row.bid;
   find('.official').title = '在 osu! 官网查看或下载谱面';
   const curve = find('.curve');
@@ -98,7 +88,7 @@ function failure(message) {
   $('retry').onclick = () => { loadRates = retryRates; request(); };
 }
 
-function renderEstimate({scope, estimate, estimateMs, estimateUsesRetry}) {
+function renderEstimate({scope, estimate, estimateMs}) {
   const panel = $('pp-estimate');
   const {total, weighted, bonus, top1, top100, modCounts} = estimate;
   ratesReady = scope === 'all';
@@ -109,7 +99,7 @@ function renderEstimate({scope, estimate, estimateMs, estimateUsesRetry}) {
   $('estimate-note').hidden = estimateMode !== 'upper';
   $('estimate-scope').textContent = ratesReady ? '全 Mod 估算（同图取最高）' : '仅 NM 估算';
   const level = !state.profile ? '按试看水平' : basis === 'peak' ? '按历史巅峰' : '按当前水平';
-  $('estimate-basis').textContent = level + ' · ' + client + (estimateUsesRetry ? ' · 含复打预测' : '');
+  $('estimate-basis').textContent = level + ' · ' + client;
   const value = count(Math.round(total));
   if ($('estimate-total').textContent !== value) $('estimate-total').textContent = value;
   $('weighted').textContent = ppDetail.format(weighted);
@@ -183,19 +173,8 @@ function render(data) {
   results.setAttribute('aria-busy','false');
 }
 
-function updateRetryOption() {
-  const input = $('use-retry');
-  const hidden = $('retry-option').hidden;
-  input.disabled = hidden || basis === 'peak';
-  const enabled = !input.disabled && input.checked;
-  $('retry-note').textContent = !hidden && basis === 'peak' ? '历史巅峰不计复打，切回「当前水平」就能用。'
-    : enabled && $('exclude-played').checked ? '排除已打谱只影响下面列表，常态总 PP 仍会算上已打过的谱。' : '';
-  return enabled;
-}
-
 function request(number = 1, estimateOnly = false) {
   const id = ++generation;
-  const useRetry = updateRetryOption();
   $('pp-estimate').setAttribute('aria-busy','true');
   // If a filter or page change is still in flight, keep that list request too.
   if (results.getAttribute('aria-busy') === 'true') estimateOnly = false;
@@ -219,7 +198,7 @@ function request(number = 1, estimateOnly = false) {
       };
     }
     const options = {client, mod, loadRates, page, estimateMode, estimateOnly, minAcc:Number($('min-acc').value),
-      boost:$('boost').checked, excludePlayed:$('exclude-played').checked, useRetry,
+      boost:$('boost').checked, excludePlayed:$('exclude-played').checked,
       peakLevel:basis === 'peak' ? peak.level : null,
       target:$('target').valueAsNumber, query:$('query').value};
     worker.postMessage({id, options, state:pendingState});
@@ -264,7 +243,7 @@ function onState({profile, params, plays, matched, demo}) {
   $('pp-basis').hidden = !matched;
   $('pp-basis').querySelector('[data-basis=peak]').disabled = !peak;
   $('pp-basis-note').textContent = peak ? '' : '当前即巅峰';
-  // Only the local worker needs these prediction inputs. Omit identities and judgements.
+  // Never forward raw scores or identities, even to the local ranking worker.
   const player = matched ? {paramsVersion:profile.paramsVersion, count:matched,
     level:profile.level, u:profile.u, beta:profile.beta} : null;
   missingRatio.clear();
@@ -286,8 +265,7 @@ function onState({profile, params, plays, matched, demo}) {
     seen.push({md5, rate, ratioClient:eligible ? ratioClient : undefined, ratioV1, ratioApp, hasSource});
   }
   hasImports = seen.some(p => p.hasSource);
-  const retryPlays = player ? cleanRetryPlays(plays) : [];
-  state = pendingState = {params, profile:player, plays:seen, retryPlays};
+  state = pendingState = {params, profile:player, plays:seen};
   $('preview').hidden = !!player;
   $('preview-import').hidden = !!pending;
   $('preview-pending').hidden = !pending;
@@ -300,8 +278,6 @@ function onState({profile, params, plays, matched, demo}) {
     $('profile-summary').textContent = '试看模式 · 未计入个人偏科';
   }
   showRatio();
-  const nowSec = Math.floor(Date.now() / 1000);
-  $('retry-option').hidden = !retryPlays.some(p => p.at / 1000 < nowSec);
   $('exclude-played').disabled = !seen.length;
   $('boost').disabled = !player?.u.some(Boolean);
   for (const input of [$('boost'), $('exclude-played')]) {
@@ -332,7 +308,7 @@ for (const group of document.querySelectorAll('.segments')) {
   };
 }
 $('target').oninput = () => { showTarget(); request(); };
-for (const id of ['query', 'min-acc', 'boost', 'exclude-played', 'use-retry']) $(id).oninput = () => request();
+for (const id of ['query', 'min-acc', 'boost', 'exclude-played']) $(id).oninput = () => request();
 $('help').onclick = () => $('info').showModal();
 $('load-rates').onclick = () => { loadRates = true; request(page); };
 function turn(step) {

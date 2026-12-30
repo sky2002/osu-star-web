@@ -3,7 +3,6 @@ import {
 } from '../js/pp-math.js';
 import {createV5Catalog} from '../js/v5/catalog.js';
 import {createPriorScorer, normalizeParams, predictAccuracy} from '../js/v5/personal-predictor.js';
-import {predictRetry, retryKey} from '../js/v5/retry-predictor.js';
 import {convertV1G2c, liftForParams, playedKey} from './ratio.js';
 
 export const PAGE_SIZE = 30;
@@ -75,23 +74,15 @@ function mapPp(map, ppAcc, client) {
   return maniaPp(map.sr, ppAcc, hits);
 }
 
-function retryFor(map, mu, retry) {
-  if (!retry?.model || !retry.index || !map.rating.md5) return null;
-  const history = retry.index.get(retryKey(map.rating.md5, map.rate));
-  return history?.n >= 1 ? predictRetry(retry.model, {mu, history, nowSec:retry.nowSec}) : null;
-}
-
 // Only one score per difficulty contributes, even when the list shows all rates.
 export function estimateTotalPp(maps, profile, params, {
-  client = 'stable', deltaU = 0, upper = false, retry = null,
+  client = 'stable', deltaU = 0, upper = false,
 } = {}) {
   const player = upper ? {...profile, level:profile.level + liftForParams(params)} : profile;
-  if (upper) retry = null;
   const score = createPriorScorer(player, params);
   const best = new Map();
   for (const map of maps) {
-    const mu = score(map.rating);
-    const v1 = retryFor(map, mu, retry)?.acc ?? mu;
+    const v1 = score(map.rating);
     if (!(v1 >= MIN_V1)) continue;
     const {app, display} = convertV1G2c(v1, map, client, deltaU);
     const pp = mapPp(map, app, client);
@@ -123,7 +114,6 @@ export function estimateTotalPp(maps, profile, params, {
 
 export function rankPp(maps, profile, params, {
   client = 'stable', deltaU = 0, minAcc = 95, query = '', boost = false, played = null, page = 1,
-  retry = null,
 } = {}) {
   const start = performance.now();
   const score = createPriorScorer(profile, params);
@@ -138,21 +128,15 @@ export function rankPp(maps, profile, params, {
     if (played?.has(map.playedKey)) continue;
     if (words.length && !words.every(word => map.text.includes(word))) continue;
     const v1 = score(map.rating);
-    const repeat = retryFor(map, v1, retry);
-    const expected = repeat?.acc ?? v1;
-    if (!(expected >= MIN_V1)) continue;
-    const {app, display:acc} = convertV1G2c(expected, map, client, deltaU);
+    if (!(v1 >= MIN_V1)) continue;
+    const {app, display:acc} = convertV1G2c(v1, map, client, deltaU);
     if (acc < threshold) continue;
-    // Both sides of an axis comparison must use the original P1 prediction.
-    if (boost) {
-      const baseAcc = repeat ? convertV1G2c(v1, map, client, deltaU).display : acc;
-      if (!(baseAcc > convertV1G2c(score(map.rating, true), map, client, deltaU).display)) continue;
-    }
+    if (boost && !(acc > convertV1G2c(score(map.rating, true), map, client, deltaU).display)) continue;
     const pp = mapPp(map, app, client);
     if (!(pp > 0)) continue;
     total++;
     if (pp < floor) continue;
-    rows.push({map, pp, acc, v1, repeat});
+    rows.push({map, pp, acc, v1});
     if (rows.length === 2 * limit) {
       rows.sort(compare);
       rows.length = limit;
@@ -163,28 +147,20 @@ export function rankPp(maps, profile, params, {
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   page = Math.max(1, Math.min(pages, page));
   const offset = (page - 1) * PAGE_SIZE;
-  const results = rows.slice(offset, offset + PAGE_SIZE).map(({map, pp, acc, v1, repeat}, i) => {
+  const results = rows.slice(offset, offset + PAGE_SIZE).map(({map, pp, acc, v1}, i) => {
     const {bid, mod, sr, rating, item, od} = map;
-    const base = repeat && convertV1G2c(v1, map, client, deltaU);
     let impact = null;
     if (profile.count) {
       const {impacts} = predictAccuracy(profile, rating, {params, method:'P1_prior'});
       for (const effect of impacts) {
-        const delta = (base?.display ?? acc) - convertV1G2c(v1 - effect.acc, map, client, deltaU).display;
+        const delta = acc - convertV1G2c(v1 - effect.acc, map, client, deltaU).display;
         if (Math.abs(delta) > Math.abs(impact?.delta ?? 0)) {
           impact = {label:effect.label, kind:effect.kind, delta};
         }
       }
     }
-    const row = {rank:offset + i + 1, bid, mod, sr, od, star:rating.star_pub, pp, acc, impact,
+    return {rank:offset + i + 1, bid, mod, sr, od, star:rating.star_pub, pp, acc, impact,
       title:item.title, artist:item.artist, creator:item.creator, version:item.version};
-    if (repeat) {
-      const {n, lastAcc, ageSec, lo, hi} = repeat;
-      row.retry = {n, lastAcc, ageSec, baseAcc:base.display, basePp:mapPp(map, base.app, client),
-        loAcc:convertV1G2c(lo, map, client, deltaU).display,
-        hiAcc:convertV1G2c(hi, map, client, deltaU).display};
-    }
-    return row;
   });
   return {results, total, pages, page, scanned:maps.length, ms:performance.now() - start};
 }
