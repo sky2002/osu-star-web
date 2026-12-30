@@ -1,6 +1,16 @@
 // Only the initial registration sends bytes. Other requests carry IDs and numbers.
 const cancelled = () => new DOMException('计算已取消', 'AbortError');
 
+// ui.js imports this client without a query. Even a cached copy should start
+// the Worker for the current page's module entry on the next release.
+function workerUrl() {
+  const url = new URL('./worker.js?v=20261230c', import.meta.url);
+  const entry = globalThis.document?.querySelector?.('script[type="module"][src]')?.src;
+  const version = entry && new URL(entry).searchParams.get('v');
+  if (version) url.searchParams.set('v', version);
+  return url;
+}
+
 // The resident worker owns the chart bytes and the cache. Only send a budget
 // here: it can decide how many actual misses need a private s17 worker.
 function seriesLimit() {
@@ -18,7 +28,7 @@ export class V5WorkerClient {
   #pending = new Map();
 
   constructor({ worker, runtimeOptions, catalogOptions } = {}) {
-    this.#worker = worker || new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+    this.#worker = worker || new Worker(workerUrl(), { type: 'module' });
     this.#worker.onmessage = ({ data }) => {
       const task = this.#pending.get(data.id);
       if (!task) return; // Dropped locally, even if an old WASM call just finished.

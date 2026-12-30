@@ -2,7 +2,6 @@ import {scanDirectory} from './v5-unranked-scan.js';
 
 // One short-lived scanner per user grant. Wait for the page to consume each
 // batch (including IndexedDB lookups) before walking farther into the tree.
-const files = [];
 let resume, pending = Promise.resolve();
 function send(message) {
   pending = pending.then(() => new Promise(resolve => {
@@ -11,12 +10,18 @@ function send(message) {
   }));
   return pending;
 }
+async function* parts() {
+  for (;;) {
+    const {part} = await send({pull:true});
+    if (!part) return;
+    yield part;
+  }
+}
 self.onmessage = async ({data}) => {
-  if (data.part) return files.push(...data.part);
-  if (data.next) return resume();
+  if (data.next) return resume(data);
   try {
-    await scanDirectory(data.source ?? files, {
-      targets:data.targets,
+    await scanDirectory(data.source ?? parts(), {
+      targets:data.targets, forModel:true,
       checkpoint:() => pending,
       onProgress:progress => send({progress}),
       onBatch:batch => send({batch}),

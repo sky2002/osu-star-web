@@ -1,5 +1,5 @@
 // Loaded only when reading history, never by the landing page.
-import {ratioFromCounts, readLazerReplay, readLazerJSON, sniffLazerFile} from './v5-lazer.js';
+import {ratioFromCounts, readLazerReplay, readLazerJSON, realmPlay, sniffLazerFile} from './v5-lazer.js';
 import {groupPlayers, onlineId} from './v5-accounts.js';
 import './collector-zip.js';
 
@@ -34,23 +34,113 @@ async function replayRecord(file) {
   return score;
 }
 
-// The file store is content-addressed. Verify both the bytes and the exact
-// play before passing a separately selected recording to the rejudge worker.
-async function readLinkedReplay(file, play, player) {
-  const hash = play.replayFileHash;
-  if (!hashName.test(hash) || file.name.toLowerCase() !== hash || !file.size || file.size > 64 * MB)
-    throw Error('关联回放文件名或大小异常。');
+async function checkedBytes(file, hash, limit) {
+  if (!hashName.test(hash) || file.name.toLowerCase() !== hash || !file.size || file.size > limit * MB)
+    throw Error('关联文件名或大小异常。');
   const bytes = await file.arrayBuffer();
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   if (Array.from(digest, b => b.toString(16).padStart(2, '0')).join('') !== hash)
-    throw Error('关联回放的 SHA-256 校验失败。');
-  const {score, payload} = readLazerReplay(bytes);
+    throw Error('关联文件的 SHA-256 校验失败。');
+  return bytes;
+}
+
+// Verify both the bytes and the exact play for a combined drop or a later scan.
+async function readLinkedReplay(file, play, player, hash = play.replayFileHash) {
+  const {score, payload} = readLazerReplay(await checkedBytes(file, hash, 64));
   if (!payload.length || score.md5 !== play.md5 || score.rate !== play.rate || score.at !== play.at ||
       (score.player + (play.accountSuffix ?? '')).toLowerCase() !== player?.trim().toLowerCase() ||
       (score.userId && score.userId !== onlineId(play.userId)) ||
       score.total !== play.total || score.mirror !== play.mirror || !Number.isFinite(play.acc) ||
       Math.abs(score.acc - play.acc) > 1e-9) throw Error('回放与成绩不一致。');
   return {score, payload};
+}
+
+// The W19 adapter is byte-pinned. For combined drops use the same W19 reader
+// and eligibility checks, indexing only referenced files after reading the DB.
+async function linkedRealm(db, files, progress, storyboards, pending) {
+  const {readLazerClientRealm} = await import('./realm-reader.mjs');
+  let last = -Infinity;
+  const {maniaScores, warnings} = await readLazerClientRealm(db, {
+    onProgress({bytesRead}) {
+      if (performance.now() - last < 120) return;
+      last = performance.now();
+      progress('正在读取本机 Realm，已读取 ' + (bytesRead / MB).toFixed(1) + ' MiB…');
+    },
+  });
+  const excluded = new Set(), links = new Set(), scores = [], wanted = new Set(pending);
+  for (const row of maniaScores) {
+    if (row.hasExternalStoryboard && row.beatmapMd5) excluded.add(row.beatmapMd5);
+    if (row.beatmapFileHash) links.add(row.beatmapFileHash);
+    if (row.replayFileHash) links.add(row.replayFileHash);
+  }
+  const assets = new Map(), rest = [], marked = new Set();
+  for (const [i, file] of files.entries()) {
+    if (file === db) continue;
+    if (hashName.test(file.name)) {
+      const hash = file.name.toLowerCase();
+      if (links.has(hash)) assets.set(hash, file);
+    } else {
+      if (storyboards.has(i)) marked.add(rest.length);
+      rest.push(file);
+    }
+  }
+  let skipped = 0, unverified = 0, batch = [];
+  async function flush() {
+    const results = await Promise.all(batch.map(async ({file, hash, play}) => {
+      try {
+        if (play) {
+          await readLinkedReplay(file, play, play.player, hash);
+          play.replayFile = file;
+        } else {
+          await checkedBytes(file, hash, 16);
+          return new File([file], hash + '.osu');
+        }
+      } catch { unverified++; }
+    }));
+    for (const map of results) if (map) rest.push(map);
+    batch = [];
+  }
+  // Preserve chart order and per-play failure counts. Large files run alone.
+  async function enqueue(file, hash, play) {
+    if (file.size > MB && batch.length) await flush();
+    batch.push({file, hash, play});
+    if (file.size > MB || batch.length === 8) await flush();
+  }
+  for (const row of maniaScores) {
+    if (excluded.has(row.beatmapMd5)) continue;
+    const play = realmPlay(row);
+    if (!play) { skipped++; continue; }
+    scores.push(play);
+    wanted.add(play.md5);
+    const map = assets.get(row.beatmapFileHash);
+    if (map) {
+      assets.delete(row.beatmapFileHash);
+      await enqueue(map, row.beatmapFileHash);
+    }
+    const replay = assets.get(row.replayFileHash);
+    if (replay && row.isLegacyScore !== true) await enqueue(replay, row.replayFileHash, play);
+  }
+  if (batch.length) await flush();
+  if (skipped) warnings.push('已跳过 ' + skipped + ' 条缺少玩家名、非四轨、未通过、已删除或无法按 V5 换算的成绩。');
+  if (unverified) warnings.push(unverified + ' 个关联文件未通过校验，保留六档换算。');
+  const result = {scores, chartFiles:[], deferred:[], warnings, excluded, realm:false};
+  if (rest.length) {
+    try {
+      const other = await readHistory(rest, progress, {storyboards:marked, pending:[...wanted], deferAccounts:true});
+      for (const score of other.scores) scores.push(score);
+      result.chartFiles = other.chartFiles;
+      result.deferred = other.deferred;
+      for (const id of other.excluded) excluded.add(id);
+      warnings.push(...other.warnings);
+    } catch (error) {
+      if (!scores.length || error.name === 'AbortError') throw error;
+      warnings.push('未导入附带文件。' + error.message);
+    }
+  }
+  if (!scores.length && !result.chartFiles.length && !result.deferred.length && !excluded.size)
+    throw Error('未找到可用于 V5 的完整四轨成绩。');
+  groupPlayers(scores, warnings);
+  return result;
 }
 
 // Directory paths are not reliably preserved by structured cloning File objects.
@@ -77,6 +167,8 @@ export async function readHistory(files, progress = () => {}, {
   if (db && !unreadableRealm) {
     const snapshot = {name: 'client.realm', size: db.size, slice: db.slice.bind(db)};
     try {
+      if (files.some(f => hashName.test(f.name)))
+        return await linkedRealm(db, files, progress, storyboards, pending);
       const {readV5Realm} = await import('./realm-v5-adapter.mjs');
       return await readV5Realm(files.map(f => f === db ? snapshot : f),
         {readHistory, progress, storyboards, pending});

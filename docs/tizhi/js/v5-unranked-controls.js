@@ -62,12 +62,15 @@ export function controls(context) {
     const {phase, found = 0, visited = 0, computed = 0, cached = 0, total = 0,
       failed = 0, official = 0, invalid = 0, sv = 0, sb = 0, missing = 0, speed, eta} = stats;
     const calculating = phase === 'compute';
+    const scanning = phase === 'scan' || (calculating && stats.scanning);
     const interactive = phase === 'scan' || calculating;
     const waiting = interactive && active.barrier, stopping = interactive && active.signal.aborted;
-    const label = stopping ? '正在停止' : waiting ? '已暂停' : phases[phase];
+    const label = stopping ? '正在停止' : waiting ? '已暂停'
+      : calculating && scanning ? '边扫描边算星' : phases[phase];
     if (get('phase').textContent !== label) get('phase').textContent = label;
     running.hidden = phase === 'done' || phase === 'stopped';
-    running.textContent = label + (calculating ? ` · 已算 ${computed} / ${total}` : '');
+    const count = scanning ? String(computed) : computed + ' / ' + total;
+    running.textContent = label + (calculating ? ' · 已算 ' + count : '');
     progress.hidden = false;
     progress.dataset.phase = phase;
     get('actions').hidden = !interactive;
@@ -75,11 +78,11 @@ export function controls(context) {
     pause.textContent = waiting ? '继续' : '暂停';
     get('visited').textContent = `已查看 ${visited} 个文件`;
     meter.max = total || 1;
-    if (phase === 'scan') meter.removeAttribute('value');
+    if (scanning) meter.removeAttribute('value');
     else meter.value = phase === 'done' ? meter.max : computed + failed;
     get('found').textContent = found;
     get('cached').textContent = cached;
-    get('computed').textContent = computed + ' / ' + total;
+    get('computed').textContent = count;
     get('speed').textContent = !waiting && speed > 0 ? speed.toFixed(2) : '—';
     get('eta').textContent = phase === 'done' ? '0 秒' : calculating && !waiting ? remaining(eta) : '—';
     const notes = [`跳过官方目录 ${official}`, `SV ${sv}`, `故事板 ${sb}`];

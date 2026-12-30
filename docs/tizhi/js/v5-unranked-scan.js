@@ -1,12 +1,8 @@
 // Runs in the scanner Worker. Only screened chart metadata and File references
 // leave this module. In particular, never buffer the contents of an entire pack.
-import './scores-db.js';
-import './osr-parser.js';
-
-const {md5, parseMap} = globalThis.TZ;
 const digest = /^[a-f\d]{64}$/i;
 const magic = /^\s*osu file format v\d+/i;
-const maxChart = 16 * 1024 * 1024; // Same admission limit as parseMap.
+const MiB = 1 << 20, maxChart = 16 * MiB, windowSize = 24;
 const directory = path => path.replace(/[^/\\]+$/, '');
 const open = item => item.getFile ? item.getFile() : item;
 const slice = async (file, start, end) => new Uint8Array(await file.slice(start, end).arrayBuffer());
@@ -18,11 +14,12 @@ function textDecoder(bytes) {
 
 // Most maps declare both fields in the first KiB. Bound the lookahead even
 // for malformed headers, never guessing at a number cut at a slice boundary.
-async function nativeHeader(file) {
+async function nativeHeader(file, buffer) {
   let decoder, mode, keys, tail = '';
   for (let pos = 0; pos < file.size;) {
     const end = pos + (pos ? 65536 : 4096);
-    const bytes = await slice(file, pos, end);
+    const bytes = buffer ? new Uint8Array(buffer, pos, Math.min(end, file.size) - pos)
+      : await slice(file, pos, end);
     decoder ??= textDecoder(bytes);
     const text = tail + decoder.decode(bytes, {stream:end < file.size});
     if (!pos && !magic.test(text)) return false;
@@ -39,16 +36,45 @@ async function nativeHeader(file) {
   return false;
 }
 
+// Match the same leading whitespace as the parser, without decoding media.
+const signature = 'osu file format v';
+function hasMagic(b) {
+  const le = b[0] === 255 && b[1] === 254, be = b[0] === 254 && b[1] === 255;
+  const step = le || be ? 2 : 1;
+  let i = step === 2 ? 2 : 0;
+  for (; i < b.length; i += step) {
+    let c = b[i];
+    if (le) c |= b[i+1] << 8;
+    else if (be) c = c << 8 | b[i+1];
+    else if (c >= 128) {
+      // The non-ASCII whitespace code points use two or three UTF-8 bytes.
+      if (c === 194 && b[i+1] === 160) { i++; continue; }
+      if (c < 225 || c > 239 || b[i+1] >> 6 !== 2 || b[i+2] >> 6 !== 2) return false;
+      c = (c & 15) << 12 | (b[i+1] & 63) << 6 | (b[i+2] & 63);
+      i += 2;
+    }
+    if (c === 32 || (c >= 9 && c <= 13) || c === 160 || c === 0xfeff || c === 0x1680 ||
+        (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f ||
+        c === 0x205f || c === 0x3000) continue;
+    if ((c | 32) !== 111) return false;
+    break;
+  }
+  if (i + (signature.length + 1) * step > b.length) return false;
+  if (be) i++;
+  for (let j = 0; j <= signature.length; j++, i += step) {
+    if (step === 2 && b[i + (be ? -1 : 1)]) return false;
+    const c = b[i];
+    if (j === signature.length) return c >= 48 && c <= 57;
+    if ((c >= 65 && c <= 90 ? c + 32 : c) !== signature.charCodeAt(j)) return false;
+  }
+}
+
 async function prepare({item, hash, storyboard = false}) {
   const file = await open(item);
   if (!file.size || file.size > maxChart) return hash ? null : false;
-  if (hash) {
-    const header = await slice(file, 0, 64);
-    if (!magic.test(textDecoder(header).decode(header))) return null;
-  }
-  if (!await nativeHeader(file)) return false;
-  // Parallelize small file reads only. Larger maps run one at a time.
-  const bytes = file.size <= 1024 * 1024 ? await file.arrayBuffer() : null;
+  if (hash && !hasMagic(await slice(file, 0, 64))) return null;
+  const bytes = file.size <= MiB ? await file.arrayBuffer() : null;
+  if (!await nativeHeader(file, bytes)) return false;
   return {file, hash, storyboard, bytes};
 }
 
@@ -89,19 +115,82 @@ function hashLookup(root) {
   };
 }
 
-/** source is a directory handle or an input's File[] / {file,path}[].
- * targets maps MD5 to optional beatmapFileHash and replayFileHashes. A null
- * target list means all native 4K charts. onBatch supplies backpressure. */
-export async function scanDirectory(source, {
-  targets = null, signal, checkpoint = () => {}, onProgress = () => {}, onBatch = () => {},
-} = {}) {
-  const stats = {visited:0, found:0, invalid:0, sv:0, sb:0, missing:targets?.size ?? 0};
-  const known = new Map(), replayNames = new Set(), seen = new Map();
+function addresses(targets) {
+  const known = new Map(), replayNames = new Set();
   for (const [id, target] of targets ?? []) {
     if (digest.test(target?.beatmapFileHash)) known.set(target.beatmapFileHash.toLowerCase(), id);
     for (const hash of target?.replayFileHashes ?? []) if (digest.test(hash)) replayNames.add(hash.toLowerCase());
   }
-  const precise = targets && known.size === targets.size;
+  return {known, replayNames, precise:targets && known.size === targets.size};
+}
+
+const pathOf = value => value.path || (value.file ?? value).webkitRelativePath || '';
+const inSongs = value => /(?:^|[/\\])songs[/\\]/i.test(pathOf(value));
+
+// Also runs on the page. Join sibling .osb flags before cloning: no paths,
+// storyboards or unrequested precise-mode assets need to cross the boundary.
+// The consumer requests the next part only after draining the current one.
+export async function* fileParts(source, targets, checkpoint) {
+  const {known, replayNames, precise} = addresses(targets);
+  const storyboards = new Set(), replays = new Map(), direct = [];
+  let hasMaps = false, n = 0;
+  for (const value of source) {
+    if (++n % 4096 === 0) await checkpoint();
+    const file = value.file ?? value, name = file.name;
+    if (/\.osb$/i.test(name) && file.size) storyboards.add(directory(pathOf(value)));
+    else if (/\.osu$/i.test(name)) hasMaps = true;
+    else if (name.length === 64 && (known.size || replayNames.size)) {
+      const key = name.toLowerCase();
+      // Keep linked replays under their own 64 MiB verification policy.
+      if (replayNames.has(key)) replays.set(key, file);
+      else if (known.has(key) && file.size && file.size <= maxChart && !inSongs(value)) direct.push(file);
+    }
+  }
+  let part = [];
+  for (const file of replays.values()) {
+    part.push(file);
+    if (part.length === 256) { yield part; part = []; }
+  }
+  for (const file of direct) {
+    part.push(file);
+    if (part.length === 256) { yield part; part = []; }
+  }
+  if (part.length) { yield part; part = []; }
+  replays.clear();
+  direct.length = 0;
+  // A Songs/ selection remains usable even for a history with Realm links.
+  if (precise && !hasMaps) return;
+  for (const value of source) {
+    if (++n % 4096 === 0) await checkpoint();
+    const file = value.file ?? value, name = file.name;
+    if (/\.osu$/i.test(name)) {
+      if (!file.size || file.size > maxChart) continue;
+      const storyboard = storyboards.size > 0 && storyboards.has(directory(pathOf(value)));
+      part.push({file, storyboard});
+    } else if (!precise && digest.test(name) && file.size && file.size <= maxChart) {
+      const key = name.toLowerCase();
+      if (known.has(key) || replayNames.has(key) || inSongs(value)) continue;
+      part.push(file);
+    }
+    if (part.length === 256) { yield part; part = []; }
+  }
+  if (part.length) yield part;
+}
+
+/** source is a directory handle, a picker list or a stream of filtered parts.
+ * targets maps MD5 to optional beatmapFileHash and replayFileHashes. A null
+ * target list means all native 4K charts. onBatch supplies backpressure. */
+export async function scanDirectory(source, {
+  targets = null, signal, checkpoint = () => {}, onProgress = () => {}, onBatch = () => {}, forModel = false,
+} = {}) {
+  const stats = {visited:0, found:0, invalid:0, sv:0, sb:0, missing:targets?.size ?? 0};
+  const {known, replayNames, precise} = addresses(targets);
+  const seen = new Map(), addressed = new Set();
+  const complete = () => targets != null && stats.missing <= 0;
+  // Filtering a picker on the page does not need the binary parsers.
+  await import('./scores-db.js');
+  await import('./osr-parser.js');
+  const {md5, parseMap} = globalThis.TZ;
   const describe = await import('./v5-dan5-catalog.js')
     .then(module => module.loadDan5Describer()).catch(() => null);
   let last = -Infinity, lookup, batch = [], queue = [];
@@ -130,15 +219,15 @@ export async function scanDirectory(source, {
     const is_sb = storyboard || map.is_sb;
     // A later copy can reveal a previously unknown external storyboard.
     if (seen.has(id) && (!is_sb || seen.get(id))) return;
-    if (!seen.has(id)) {
-      if (targets) stats.missing--;
-      if (map.is_sv) stats.sv++;
-    }
-    seen.set(id, is_sb);
-    if (is_sb) stats.sb++;
+    const retract = seen.has(id);
     const chart = {md5:id, file, is_sv:map.is_sv, is_sb, title:map.title.slice(0, 256),
       version:map.difficulty.slice(0, 256).trimEnd(),
       n_obj:map.notes.length, n_ln:map.notes.reduce((n, note) => n + (note.end > note.time), 0)};
+    if (retract) chart.retract = true;
+    // Give the model the screened small-file snapshot, not a second disk
+    // read or the original name. Large charts retain only file backing.
+    if (forModel) chart.file = map.is_sv || is_sb ? null
+      : new File([file.size <= MiB ? bytes : file], id + '.osu');
     const dan5 = !map.is_sv && !is_sb && describe?.(bytes, id);
     if (dan5) chart.dan5 = dan5;
     if (lookup && !map.is_sv && !is_sb) {
@@ -155,16 +244,30 @@ export async function scanDirectory(source, {
         }
       }
     }
+    if (!retract) {
+      if (targets) stats.missing--;
+      if (map.is_sv) stats.sv++;
+    }
+    seen.set(id, is_sb);
+    if (is_sb) stats.sb++;
     return chart;
   }
 
+  async function flush() {
+    if (!batch.length) return;
+    onProgress({...stats});
+    await onBatch(batch);
+    batch = [];
+    last = performance.now();
+  }
   async function drain() {
-    if (!queue.length) return;
+    if (!queue.length || complete()) return;
     await tick();
     const files = await Promise.all(queue.map(async entry => {
       if (!entry.item) {
         entry.item = await lookup(entry.hash);
         if (!entry.item) return null;
+        addressed.add(entry.hash);
         stats.visited++;
       }
       try { return await prepare(entry); }
@@ -174,8 +277,10 @@ export async function scanDirectory(source, {
       }
     }));
     queue = [];
-    for (const entry of files) {
-      if (entry === null) continue; // Non-chart hash blob.
+    for (let i = 0; i < files.length && !complete(); i++) {
+      const entry = files[i];
+      files[i] = null;
+      if (entry === null) continue;
       if (!entry) { stats.invalid++; continue; }
       await tick();
       let chart;
@@ -187,36 +292,72 @@ export async function scanDirectory(source, {
       }
       stats.found++;
       if (chart) batch.push(chart);
-      if (batch.length >= 24) { await onBatch(batch); batch = []; }
+      if (batch.length >= 8) await flush();
     }
+    // A sparse match should not wait behind thousands of media files.
+    if (batch.length) await flush();
   }
   async function enqueue(entry) {
     queue.push(entry);
-    if (queue.length >= 8) await drain();
-  }
-  function enqueueHash(item) {
-    const hash = item.name.toLowerCase();
-    if ((!precise || known.has(hash)) && !replayNames.has(hash)) return enqueue({item, hash});
+    if (queue.length >= windowSize) await drain();
   }
 
-  async function walk(folder, songs = false) {
-    // Keep only this set's .osu handles until we know whether a sibling .osb
-    // exists. No getFile() or read of any stable media or storyboard.
+  // Directory readers produce bounded pages. Only the single consumer below
+  // touches the read window, deduplication state or outbound chart queue.
+  async function* pages(folder, songs) {
     const maps = [];
-    let storyboard = false;
+    let children = [], hashes = [], storyboard = false;
     const entries = folder.values ? folder.values() : folder.entries();
     for await (const value of entries) {
+      if (complete()) return;
       const item = Array.isArray(value) ? value[1] : value;
       if (item.kind === 'directory') {
-        if (item.name !== '__MACOSX') await walk(item, songs || /^songs$/i.test(item.name));
+        if (item.name !== '__MACOSX') children.push(pages(item, songs || /^songs$/i.test(item.name)));
+        if (children.length === 12) { yield {children}; children = []; }
         continue;
       }
       if (++stats.visited % 64 === 0) await tick();
       if (/\.osb$/i.test(item.name) && item.size !== 0) storyboard = true;
       else if (/\.osu$/i.test(item.name)) maps.push(item);
-      else if (!songs && digest.test(item.name)) await enqueueHash(item);
+      else if (!songs && digest.test(item.name)) {
+        const hash = item.name.toLowerCase();
+        if (!replayNames.has(hash) && !addressed.has(hash) && (!precise || known.has(hash))) {
+          hashes.push({item, hash});
+          if (hashes.length === windowSize) { yield {hashes}; hashes = []; }
+        }
+      }
     }
-    for (const item of maps) await enqueue({item, storyboard});
+    // All siblings have been checked. Never open a stable media or .osb file.
+    yield {children, hashes, maps, storyboard};
+  }
+  async function walk(songs) {
+    const waiting = [pages(source, songs)], active = [];
+    try {
+      while (!complete() && (waiting.length || active.length)) {
+        while (waiting.length && active.length < 12) {
+          const reader = waiting.pop();
+          active.push({reader, next:reader.next().catch(error => ({error}))});
+        }
+        const {reader, next} = active.shift();
+        const {value, done, error} = await next;
+        if (error) throw error;
+        if (done) continue;
+        const {children, hashes, maps, storyboard} = value;
+        if (!maps) waiting.push(reader);
+        if (children) for (let i = children.length - 1; i >= 0; --i) waiting.push(children[i]);
+        for (const entry of hashes ?? []) {
+          await enqueue(entry);
+          if (complete()) return;
+        }
+        for (const item of maps ?? []) {
+          await enqueue({item, storyboard});
+          if (complete()) return;
+        }
+      }
+    } finally {
+      for (const {reader} of active) reader.return().catch(() => {});
+      for (const reader of waiting) reader.return().catch(() => {});
+    }
   }
 
   async function handles() {
@@ -224,36 +365,31 @@ export async function scanDirectory(source, {
     if (!songs && (known.size || replayNames.size) && source.getDirectoryHandle) {
       const files = /^files$/i.test(source.name) ? source : await subdir(source, 'files');
       lookup = hashLookup(files || source);
-      if (precise) {
-        for (const hash of known.keys()) await enqueue({hash});
-        await drain();
-        // An explicit files/ root (or a renamed one with a hit) never needs
-        // enumeration, including when some linked charts have been deleted.
-        if (files || stats.visited) return;
-      }
+      for (const hash of known.keys()) await enqueue({hash});
+      await drain();
+      // A missing or substituted precise link never authorizes a media scan.
+      if (complete() || (precise && (files || stats.visited))) return;
     }
-    await walk(source, songs);
+    await walk(songs);
   }
 
   async function list() {
-    const storyboards = new Set(), replays = new Map();
-    const path = value => value.path || (value.file ?? value).webkitRelativePath || '';
-    let n = 0;
-    for (const value of source) {
-      const file = value.file ?? value;
-      if (/\.osb$/i.test(file.name) && file.size) storyboards.add(directory(path(value)));
-      if (replayNames.size && replayNames.has(file.name.toLowerCase())) replays.set(file.name.toLowerCase(), file);
-      if (++n % 512 === 0) await tick();
-    }
+    const replays = new Map();
     lookup = hash => replays.get(hash);
-    for (const value of source) {
-      if (++stats.visited % 128 === 0) await tick();
-      const item = value.file ?? value;
-      if (/\.osu$/i.test(item.name)) {
-        await enqueue({item, storyboard:storyboards.has(directory(path(value)))});
-      } else if (digest.test(item.name) && !/(?:^|[/\\])songs[/\\]/i.test(path(value))) {
-        await enqueueHash(item);
+    const parts = source[Symbol.asyncIterator] ? source : fileParts(source, targets, tick);
+    for await (const part of parts) {
+      for (const value of part) {
+        stats.visited++;
+        if (value.file) await enqueue({item:value.file, storyboard:value.storyboard});
+        else {
+          const hash = value.name.toLowerCase();
+          if (replayNames.has(hash)) replays.set(hash, value);
+          else await enqueue({item:value, hash});
+        }
+        if (complete()) return;
       }
+      await drain();
+      if (complete()) return;
     }
   }
 
@@ -263,7 +399,6 @@ export async function scanDirectory(source, {
     else await list();
     await drain();
     await tick();
-    if (batch.length) await onBatch(batch);
   }
   onProgress({...stats});
   return stats;

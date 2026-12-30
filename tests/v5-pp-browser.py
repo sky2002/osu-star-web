@@ -819,7 +819,7 @@ def setup(ctx, base, payload, current):
     page = ctx.new_page()
     response = page.goto(base + "/setup.html")
     assert response.ok and page.evaluate("!crossOriginIsolated")
-    assert "0.5.2" in page.inner_text("body")
+    assert "0.5.3" in page.inner_text("body")
     wait(page, "document.querySelector('#state').textContent.includes('Luna')")
     page.set_input_files("#file", dict(name="profile.json", mimeType="application/json",
                                        buffer=json.dumps(payload).encode()))

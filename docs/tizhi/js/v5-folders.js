@@ -23,25 +23,44 @@ async function entryFile(entry) {
 // even when one hash bucket has thousands of assets. Bytes stay in the Worker.
 async function scanFolders(folders, files, accept, signal) {
   let last = 0;
-  for (const folder of folders) {
-    const reader = folder.createReader();
-    for (;;) {
+  // Advance up to twelve directory readers together. Within a directory
+  // Chrome requires consecutive readEntries calls to be serialized.
+  for (let i = 0; i < folders.length;) {
+    const batch = folders.slice(i, i + 12);
+    i += batch.length;
+    const groups = batch.map(folder => ({reader:folder.createReader(), children:[], files:[]}));
+    let readers = groups;
+    while (readers.length) {
       signal.throwIfAborted();
-      const page = await new Promise((resolve,reject) => reader.readEntries(resolve,reject));
-      if (!page.length) break;
+      const pages = await Promise.all(readers.map(({reader}) =>
+        new Promise((resolve,reject) => reader.readEntries(resolve,reject))));
       const entries = [];
-      for (const entry of page) {
-        if (entry.isDirectory && entry.name !== '__MACOSX' && !/\.realm\.management$/i.test(entry.name)) folders.push(entry);
-        if (entry.isFile && accept(entry)) entries.push(entry);
+      for (const [j, page] of pages.entries()) {
+        const group = readers[j];
+        for (const entry of page) {
+          if (entry.isDirectory && entry.name !== '__MACOSX' && !/\.realm\.management$/i.test(entry.name))
+            group.children.push(entry);
+          if (entry.isFile && accept(entry)) entries.push({entry, group});
+        }
       }
-      for (let i = 0; i < entries.length; i += 24) {
+      readers = readers.filter((_, j) => pages[j].length);
+      // The 24-file limit is global, not multiplied by the reader count.
+      for (let j = 0; j < entries.length; j += 24) {
         signal.throwIfAborted();
-        files.push(...await Promise.all(entries.slice(i,i+24).map(entryFile)));
+        const part = entries.slice(j, j + 24);
+        const loaded = await Promise.all(part.map(({entry}) => entryFile(entry)));
+        loaded.forEach((file, k) => part[k].group.files.push(file));
       }
       if (performance.now() - last > 150) {
-        notice(`正在查看文件夹，已找到 ${files.length} 个待识别文件…`);
+        const count = groups.reduce((n, g) => n + g.files.length, files.length);
+        notice(`正在查看文件夹，已找到 ${count} 个待识别文件…`);
         last = performance.now();
       }
+    }
+    // Preserve the previous breadth-first order, including multi-page folders.
+    for (const group of groups) {
+      for (const child of group.children) folders.push(child);
+      for (const file of group.files) files.push(file);
     }
   }
 }

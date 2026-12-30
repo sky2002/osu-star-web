@@ -25,31 +25,19 @@ async function scan(source, options) {
       (source.kind === 'directory' && !(globalThis.FileSystemDirectoryHandle &&
         source instanceof FileSystemDirectoryHandle))) {
     const {scanDirectory} = await import('./v5-unranked-scan.js');
-    return scanDirectory(source, options);
+    return scanDirectory(source, {...options, forModel:true});
   }
-  const worker = new Worker(new URL('./v5-unranked-worker.js', import.meta.url), {type:'module'});
-  let abort, startupError;
-  worker.onerror = event => { startupError = Error(event.message || '谱面扫描线程启动失败。'); };
+  let parts;
+  if (source.kind !== 'directory') {
+    const {fileParts} = await import('./v5-unranked-scan.js');
+    parts = fileParts(source, targets, async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      await checkpoint();
+    });
+  }
+  const worker = new Worker(new URL('./v5-unranked-worker.js?v=20261230c', import.meta.url), {type:'module'});
+  let abort, consuming;
   try {
-    // webkitRelativePath is lost in some browsers on structured clone. Keep
-    // only candidate names and make small transfers, yielding between chunks.
-    if (source.kind !== 'directory') {
-      let part = [];
-      for (let i = 0; i < source.length; i++) {
-        const file = source[i];
-        if (/\.os[ub]$/i.test(file.name) || sha.test(file.name)) {
-          part.push({file, path:file.webkitRelativePath});
-        }
-        if (part.length >= 512 || (i + 1) % 4096 === 0) {
-          if (part.length) worker.postMessage({part});
-          part = [];
-          await new Promise(resolve => setTimeout(resolve, 0));
-          await checkpoint();
-          if (startupError) throw startupError;
-        }
-      }
-      if (part.length) worker.postMessage({part});
-    }
     await new Promise((resolve, reject) => {
       abort = () => reject(signal.reason);
       signal.throwIfAborted();
@@ -61,16 +49,26 @@ async function scan(source, options) {
           if (data.done) return resolve();
           if (data.error) throw Object.assign(Error(data.error), {name:data.name});
           if (data.progress) onProgress(data.progress);
-          if (data.batch) await onBatch(data.batch);
+          if (data.batch) {
+            consuming = onBatch(data.batch);
+            await consuming;
+            consuming = null;
+          }
           await checkpoint();
-          worker.postMessage({next:true});
+          if (data.pull) {
+            const {value} = await parts.next();
+            signal.throwIfAborted();
+            worker.postMessage({next:true, part:value});
+          } else worker.postMessage({next:true});
         } catch (error) { reject(error); }
       };
-      worker.postMessage({source:source.kind === 'directory' ? source : null, targets});
+      worker.postMessage({source:parts ? null : source, targets});
     });
   } finally {
     signal.removeEventListener('abort', abort);
     worker.terminate();
+    // A stop may race an IndexedDB write in the acknowledged batch.
+    await consuming;
   }
 }
 
@@ -171,16 +169,20 @@ export async function runUnranked(source, {
   createClient = () => new V5WorkerClient(), concurrency = workerLimit(),
 }) {
   if (mode !== 'pending' && mode !== 'all') throw Error('请选择有效的批算范围。');
-  const stats = {phase:'scan', visited:0, found:0, invalid:0, sv:0, sb:0, missing:0,
+  const stats = {phase:'scan', scanning:true, visited:0, found:0, invalid:0, sv:0, sb:0, missing:0,
     official:0, cached:0, computed:0, failed:0, total:0, speed:0, eta:null, warnings:[]};
   const report = () => onProgress({...stats});
   const controller = new AbortController(), active = controller.signal;
   const clients = [], jobs = new Map(), excluded = new Set(), rejudged = new Map();
+  const width = Math.min(workerLimit(), Math.max(1, Math.floor(concurrency) || 1));
+  const running = new Map(), retractions = new Map(), waiting = new Set();
   const all = mode === 'all', dan5ByMd5 = new Map(), charts = [];
   let cleared = false, failedReplay = false, start = 0, paused = 0, failure;
   function stop() {
+    if (active.aborted) return;
     controller.abort();
-    for (const client of clients) client.close();
+    for (const wake of waiting) wake();
+    for (const client of clients) client?.close();
   }
   const unsubscribe = store.subscribe(({type}) => {
     if (type === 'clear') { cleared = true; stop(); }
@@ -191,7 +193,19 @@ export async function runUnranked(source, {
   async function checkpoint() {
     active.throwIfAborted();
     const before = performance.now();
-    await resume();
+    const barrier = resume();
+    if (barrier?.then) {
+      // Stop/clear must also release a lane blocked at a pause checkpoint.
+      let wake;
+      try {
+        await new Promise((resolve, reject) => {
+          wake = resolve;
+          waiting.add(wake);
+          if (active.aborted) wake();
+          barrier.then(resolve, reject);
+        });
+      } finally { waiting.delete(wake); }
+    }
     active.throwIfAborted();
     const now = performance.now();
     if (start && now - before > 15) {
@@ -206,7 +220,7 @@ export async function runUnranked(source, {
   function progress() {
     const finished = stats.computed + stats.failed;
     stats.speed = stats.computed * 1000 / Math.max(1, performance.now() - start - paused);
-    stats.eta = stats.speed ? Math.ceil((stats.total - finished) / stats.speed) : null;
+    stats.eta = !stats.scanning && stats.speed ? Math.ceil((stats.total - finished) / stats.speed) : null;
     report();
   }
 
@@ -220,13 +234,41 @@ export async function runUnranked(source, {
     // Only hashes are needed by the scanner; score history stays on the page.
     const targets = all ? null : new Map(Array.from(wanted, ([id,{beatmapFileHash,replayFileHashes}]) =>
       [id, {beatmapFileHash,replayFileHashes}]));
+    let wake, queuedBytes = 0;
+    function take(id) {
+      const job = jobs.get(id);
+      jobs.delete(id);
+      queuedBytes -= job.chart.file.size;
+      return job;
+    }
+    function pump() {
+      // Warm the verified module/cache on one lane before opening other heaps.
+      const lanes = stats.computed ? width : 1;
+      for (let i = 0; i < lanes && jobs.size && !active.aborted; i++) {
+        if (running.has(i)) continue;
+        const job = take(jobs.keys().next().value);
+        const task = checkpoint().then(() => compute(i, job)).catch(error => {
+          if (!active.aborted) { failure = error; stop(); }
+        }).finally(() => {
+          running.delete(i);
+          pump();
+          wake?.();
+          wake = null;
+        });
+        running.set(i, task);
+      }
+    }
     async function onBatch(batch) {
       const candidates = [];
       for (const chart of batch) {
         const {md5} = chart;
         if (chart.is_sv || chart.is_sb || index.excluded.has(md5)) {
           excluded.add(md5);
-          jobs.delete(md5);
+          if (jobs.has(md5)) {
+            stats.total -= take(md5).target.rates.length;
+          } else if (chart.retract || (all && chart.is_sb && !index.official.has(md5))) {
+            retractions.set(md5, all ? [1] : wanted.get(md5).rates);
+          }
         } else if (all && index.official.has(md5)) stats.official++;
         else if (!excluded.has(md5)) candidates.push(chart);
       }
@@ -255,8 +297,23 @@ export async function runUnranked(source, {
           continue;
         }
         // A cached star does not mean a linked replay was already judged.
-        if (all || target.rates.length || chart.replays?.size)
-          jobs.set(md5, {chart, target:all ? {rates:[1], plays:[]} : target});
+        if (all || target.rates.length || chart.replays?.size) {
+          while (jobs.size >= width * 8 || (jobs.size && queuedBytes + chart.file.size > 8 * 1024 * 1024)) {
+            active.throwIfAborted();
+            await new Promise(resolve => { wake = resolve; });
+          }
+          await checkpoint();
+          const job = {chart, target:all ? {rates:[1], plays:[]} : target};
+          jobs.set(md5, job);
+          queuedBytes += chart.file.size;
+          stats.total += job.target.rates.length;
+          if (!start) {
+            start = performance.now();
+            stats.phase = 'compute';
+            report();
+          }
+          pump();
+        }
       }
       if (enriched.length) {
         await checkpoint();
@@ -269,18 +326,17 @@ export async function runUnranked(source, {
       onProgress:value => { Object.assign(stats, value); report(); },
     });
     await checkpoint();
+    stats.scanning = false;
     stats.phase = 'compute';
-    for (const {target} of jobs.values()) stats.total += target.rates.length;
-    start = performance.now();
-    report();
-    const queue = jobs.values();
+    progress();
+    while (running.size) await Promise.all(running.values());
     async function compute(lane, {chart, target}) {
       const {file, md5} = chart;
+      if (excluded.has(md5)) { stats.total -= target.rates.length; return; }
       const worker = client(lane);
       // replace:true bounds each heap to one registered map. Reuse its
       // prepared state across every speed and optional replay for that MD5.
-      const input = /\.osu$/i.test(file.name) ? file : new File([file], md5 + '.osu');
-      const {charts:[loaded]} = await worker.importFiles([input], {replace:true});
+      const {charts:[loaded]} = await worker.importFiles([file], {replace:true});
       if (loaded?.md5 !== md5 || loaded.n_obj !== chart.n_obj || loaded.n_ln !== chart.n_ln) {
         stats.failed += target.rates.length;
         return progress();
@@ -288,6 +344,7 @@ export async function runUnranked(source, {
       const done = new Set();
       for (const rate of target.rates) {
         await checkpoint();
+        if (excluded.has(md5)) { stats.total--; continue; }
         let rating;
         try {
           const output = await worker.infer(loaded.chartId, rate);
@@ -300,6 +357,7 @@ export async function runUnranked(source, {
         }
         // Commit before reporting a success, even if Stop was just clicked.
         if (cleared) return;
+        if (excluded.has(md5)) { stats.total--; continue; }
         await store.putRatings([{md5, rate, rating}]);
         stats.computed++;
         done.add(rate);
@@ -307,44 +365,42 @@ export async function runUnranked(source, {
       }
       const replayRows = target.plays.filter(p => p.sourceKind === 'lazer-counts' &&
         (done.has(p.rate) || !target.rates.includes(p.rate)));
-      if (replayRows.length) {
+      if (replayRows.length && !excluded.has(md5)) {
         await checkpoint();
         const failed = await rejudgeScanned({...chart, chartId:loaded.chartId}, replayRows,
           {store, client:worker, player, checkpoint}, rejudged);
         failedReplay ||= failed;
       }
     }
-    async function consume(lane, warmup = false) {
-      try {
-        while (true) {
-          await checkpoint();
-          const {done, value} = queue.next();
-          if (done) return;
-          jobs.delete(value.chart.md5); // Release File references as each worker advances.
-          await compute(lane, value);
-          if (warmup && stats.computed) return;
-        }
-      } catch (error) {
-        if (!active.aborted) { failure = error; stop(); }
-      }
-    }
-    if (jobs.size) {
-      // The first invocation warms the verified SIMD module and s17 Cache
-      // Storage entries before other instances open them.
-      await consume(0, true);
-      const width = Math.min(workerLimit(), Math.max(1, Math.floor(concurrency)), jobs.size);
-      if (!active.aborted) await Promise.all(Array.from({length:width}, (_, i) => consume(i)));
-    }
   } catch (error) {
-    if (!active.aborted) failure = error;
+    if (!active.aborted) { failure = error; stop(); }
   } finally {
+    await Promise.all(running.values());
     signal?.removeEventListener('abort', stop);
     if (!active.aborted) for (const worker of clients) worker.close();
     jobs.clear();
-    unsubscribe();
+    stats.scanning = false;
   }
 
+  try {
+    // A later copy may be accompanied by an .osb. The store has separate
+    // local and detail keys. Replace the screened reading with a flag on
+    // the same local key, after any in-flight transaction has settled.
+    const revoked = [];
+    for (const [md5, rates] of retractions) {
+      for (const rate of rates) revoked.push({md5, rate});
+    }
+    for (let i = 0; !cleared && i < revoked.length; i += 256) {
+      const chunk = revoked.slice(i, i + 256);
+      const hits = await store.getRatings(chunk);
+      const updates = chunk.filter((_, i) => hits[i]?.source === 'unranked' && hits[i].screened && !hits[i].is_sb);
+      if (!cleared && updates.length) await store.putRatings(updates.map(({md5, rate}) => ({
+        md5, rate, rating:{md5, rate, source:'unranked', screened:true, is_sb:true},
+      })));
+    }
+  } finally { unsubscribe(); }
   if (!cleared) {
+    for (const [id, change] of rejudged) if (excluded.has(change.before.md5)) rejudged.delete(id);
     stats.phase = 'fit';
     report();
     const outcome = await refreshHistory({store, params, excluded, rejudged, dan5ByMd5, charts, recoverSources:true});

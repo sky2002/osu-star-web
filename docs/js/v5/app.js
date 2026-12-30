@@ -25,7 +25,9 @@ references();
 let account, selected, rating, display, charts = [], rate = 1, loading = 0, generation = 0;
 let usePeak = false, useLazer = false, predict, localDeltaU, linkedRatio;
 let retryIndex, retryLookup, retryLoad, retryModel = null;
-$('acc-jack').textContent = JACK_DESCRIPTION;
+const retryInput = $('use-retry'), retryNote = $('retry-note');
+const dualInput = $('dual'), dualResult = $('dual-result');
+$('acc-jack')?.replaceChildren(JACK_DESCRIPTION);
 const historyCharts = new Map();
 let nav, packItem, points = new Map();
 const plots = createPlots({onRate:(value, direction) => setRate(value,false,direction)});
@@ -62,24 +64,24 @@ function updatePredictions() {
   const peak = profileAtPeak(profile, params);
   if (peak === profile) usePeak = false;
   const player = usePeak ? peak : profile;
-  $('acc-current').setAttribute('aria-pressed', !usePeak);
-  $('acc-peak').setAttribute('aria-pressed', usePeak);
-  $('acc-peak').disabled = peak === profile;
-  $('acc-stable').setAttribute('aria-pressed', !useLazer);
-  $('acc-lazer').setAttribute('aria-pressed', useLazer);
+  $('acc-current')?.setAttribute('aria-pressed', !usePeak);
+  $('acc-peak')?.setAttribute('aria-pressed', usePeak);
+  $('acc-peak')?.toggleAttribute('disabled', peak === profile);
+  $('acc-stable')?.setAttribute('aria-pressed', !useLazer);
+  $('acc-lazer')?.setAttribute('aria-pressed', useLazer);
   if (player?.count) {
     if (useLazer) localDeltaU ??= localLazerDeltaU(account.plays);
     const level = publicLevel(player.level, params).toFixed(2);
-    $('acc-basis-note').textContent = peak === profile ? '按当前水平估算 · 当前即巅峰'
-      : '按' + (usePeak ? '历史巅峰' : '当前水平') + ' ' + level + '★ 估算';
+    $('acc-basis-note')?.replaceChildren(peak === profile ? '按当前水平估算 · 当前即巅峰'
+      : '按' + (usePeak ? '历史巅峰' : '当前水平') + ' ' + level + '★ 估算');
   }
   // One transient predictor for the active speed and every original-speed pack row.
-  const options = {params, method:$('method').value};
+  const options = {params, method:$('method')?.value ?? 'P1_prior'};
   curveOptions = {...options, player, usePeak, useLazer};
   predict = player?.count ? total => predictAccuracy(player, total, options) : null;
   retryLookup = createChartRetry({player, method:options.method, usePeak, index:retryIndex, getModel:getRetryModel});
-  $('retry-option').hidden = !retryIndex.size;
-  $('use-retry').disabled = !retryLookup;
+  $('retry-option')?.toggleAttribute('hidden', !retryInput || !retryIndex.size);
+  if (retryInput) retryInput.disabled = !retryLookup;
   personal();
   estimatePack();
 }
@@ -89,7 +91,7 @@ function getRetryModel() {
   // and controls, even if the first hit came from a different pack.
   retryLoad ??= loadRetryModel().then(model => {
     retryModel = model;
-    if (model && retryLookup && $('use-retry').checked) refreshRetry();
+    if (model && retryLookup && retryInput?.checked) refreshRetry();
   });
   return retryModel;
 }
@@ -101,7 +103,7 @@ function refreshRetry() {
 }
 
 function estimatePack() {
-  const retry = $('use-retry').checked ? retryLookup : null;
+  const retry = retryInput?.checked ? retryLookup : null;
   nav?.setEstimate(predict ? (total, chart) => {
     const mu = predict(total).acc;
     const v1 = retry?.(mu, chart.md5, 1)?.acc ?? mu;
@@ -143,7 +145,7 @@ function renderPersonal(deltaU) {
   $('cold').hidden = active;
   $('edit').hidden = !active;
   $('personal').hidden = !active;
-  $('retry-note').hidden = true;
+  if (retryNote) retryNote.hidden = true;
   if (!active) return;
   $('effects').hidden = !rating?.v || !account.hasAxes;
   if (!rating) {
@@ -153,14 +155,14 @@ function renderPersonal(deltaU) {
   }
   const result = predict(rating);
   const map = {od:selected?.od, rate, rating};
-  const repeat = $('use-retry').checked && retryLookup?.(result.acc, selected?.md5, rate);
+  const repeat = retryInput?.checked && retryLookup?.(result.acc, selected?.md5, rate);
   const adjusted = repeat && retryDisplay(repeat, map, useLazer, deltaU);
-  if (repeat) {
+  if (repeat && retryNote) {
     $('retry-last').textContent = '上次 V1 ' + percent(repeat.lastAcc) + '（' + formatRetryAge(repeat.ageSec) +
       ' · 已打 ' + repeat.n + ' 次）';
     $('retry-base').textContent = percent(adjusted.baseAcc);
     $('retry-range').textContent = percent(adjusted.lo) + '–' + percent(adjusted.hi);
-    $('retry-note').hidden = false;
+    retryNote.hidden = false;
   }
   // Axis deltas compare the original prediction with and without each axis.
   const shown = useLazer ? lazerAccuracy(result.acc, map, deltaU) : null;
@@ -180,7 +182,7 @@ function renderPersonal(deltaU) {
     gap.replaceChildren(el('span', gap96 >= 0 ? '高出 96% 线' : '离 96% 还差'), el('b', signed(gap96*100) + '%'));
   }
   // The D quantiles correct accuracy only. The P1 star gap can have the opposite sign.
-  if (!repeat && $('method').value === 'P1_prior') gap.append(el('span',signed(result.gapStars) + '★'));
+  if (!repeat && curveOptions.method === 'P1_prior') gap.append(el('span',signed(result.gapStars) + '★'));
   const max = Math.max(.05,...result.impacts.map(x => Math.abs(x.stars)));
   const effects = $('impacts');
   for (const [index,impact] of result.impacts.entries()) {
@@ -211,7 +213,7 @@ function renderPersonal(deltaU) {
 
 async function dan() {
   const scale = await references();
-  const value = estimateDan(rating,scale,$('dan-group').value);
+  const value = estimateDan(rating,scale,$('dan-group')?.value ?? 'reform');
   $('dan').textContent = value?.label ?? (!scale ? '段位参考表暂不可用' : '这张谱暂无段位估算');
 }
 function draw() {
@@ -243,13 +245,13 @@ function show(single, publicResult = single) {
   dan();
 }
 
-const defaultDual = $('dual-result').textContent;
+const defaultDual = dualResult?.textContent;
 async function infer(rev) {
   const chart = selected, speed = rate, item = packItem, pack = nav.pack;
   try {
     // The bundled sample already has measured s17 outputs at 0.05× intervals.
     // Keep the first visit and catalog searches independent of the WASM download.
-    if (chart.example && !$('dual').checked) {
+    if (chart.example && !dualInput?.checked) {
       const sample = exampleRating(speed);
       if (!sample.interpolated) return show({...sample,sliced:true});
     }
@@ -261,25 +263,25 @@ async function infer(rev) {
       single.segments = exampleRating(speed).segments;
       single.sliced = true;
     }
-    const dualHit = item && $('dual').checked && pack.cached(item, speed, true);
+    const dualHit = item && dualInput?.checked && pack.cached(item, speed, true);
     if (!dualHit) show(single);
     if (!hit && chart.md5 && single.v) {
       const {segments, ...total} = single;
       const {n_obj,n_ln,title,version} = chart;
       store.putRating(chart.md5, speed, {...total,n_obj,n_ln,title,version}).catch(() => notice('此读数未能写入本机缓存。',true));
     }
-    if (!$('dual').checked) return;
-    if (!dualHit) $('dual-result').textContent = '正在跑第二套模型…';
+    if (!dualInput?.checked) return;
+    if (!dualHit && dualResult) dualResult.textContent = '正在跑第二套模型…';
     const dual = dualHit || await (item ? pack.read(item, speed, true) : client.infer(chart.chartId,speed,{dual:true}));
     if (rev !== generation) return;
     show(single, dual);
-    $('dual-result').textContent = `主模型（s17）为 ${single.star_pub.toFixed(3)}★，双模型均值 ${dual.star_pub.toFixed(3)}★（已更新到主卡）。下方原始读数、段位、曲线和个人预计 ACC 仍以主模型为准。`;
+    if (dualResult) dualResult.textContent = `主模型（s17）为 ${single.star_pub.toFixed(3)}★，双模型均值 ${dual.star_pub.toFixed(3)}★（已更新到主卡）。下方原始读数、段位、曲线和个人预计 ACC 仍以主模型为准。`;
   } catch (err) {
     if (rev !== generation || err.name === 'AbortError') return;
-    if ($('dual').checked && rating) {
-      $('dual').checked = false;
+    if (dualInput?.checked && rating) {
+      dualInput.checked = false;
       if (item) item.dual = false;
-      $('dual-result').textContent = '复核未完成，继续使用主模型。' + err.message;
+      if (dualResult) dualResult.textContent = '复核未完成，继续使用主模型。' + err.message;
     } else if (chart.example) {
       const sample = exampleRating(speed);
       show({...sample,sliced:true});
@@ -307,11 +309,11 @@ function setRate(next, immediate = false, direction = 0) {
   const fromCatalog = selected.source === 'catalog';
   $('compare').disabled = fromCatalog;
   $('comparison').textContent = fromCatalog ? '对比旧模型需要拖入原谱。' : '点「加载并对比」后才会下载对应旧模型。';
-  $('dual-result').textContent = fromCatalog ? '目录谱不支持双模型复核，拖入原谱后可开启。' : defaultDual;
+  if (dualResult) dualResult.textContent = fromCatalog ? '目录谱不支持双模型复核，拖入原谱后可开启。' : defaultDual;
   rate = speed;
   if (packItem) {
     packItem.rate = rate;
-    packItem.dual = $('dual').checked;
+    packItem.dual = dualInput?.checked ?? false;
   }
   $('rate').value = rate;
   $('rate-num').value = rate.toFixed(2);
@@ -419,8 +421,11 @@ async function selectChart(chart, initialRate = 1) {
   if (chart.source === 'catalog') chart.available = selectableRates(known);
   const bounds = rateBounds(chart.available);
   for (const input of [$('rate'),$('rate-num')]) Object.assign(input,bounds);
-  $('dual').checked = packItem?.dual ?? false;
-  $('dual').disabled = $('compare').disabled = chart.source === 'catalog';
+  $('compare').disabled = chart.source === 'catalog';
+  if (dualInput) {
+    dualInput.checked = packItem?.dual ?? false;
+    dualInput.disabled = $('compare').disabled;
+  }
   notice(chart.source === 'catalog' && chart.notes === 0
     ? '目录中这张谱的物件数为 0。请核对所选难度，或导入原谱重新计算。' : '');
   setRate(packItem?.rate ?? initialRate,true);
@@ -575,22 +580,21 @@ $('feedback').onclick = () => {
   $('diagnostics').showModal();
 };
 $('download').onclick = () => download('v5-diagnostic.json',$('payload').textContent);
-$('dual').onchange = () => setRate(rate,true);
-$('acc-current').onclick = () => setBasis(false);
-$('acc-peak').onclick = () => setBasis(true);
-$('acc-stable').onclick = () => setLazer(false);
-$('acc-lazer').onclick = () => setLazer(true);
-$('use-retry').onchange = refreshRetry;
-$('method').onchange = updatePredictions;
-$('dan-group').onchange = dan;
-$('dan-help').onclick = () => {
-  $('dan-info').hidden = !$('dan-info').hidden;
-  $('dan-help').setAttribute('aria-expanded', !$('dan-info').hidden);
-};
-$('acc-help').onclick = () => {
-  $('acc-info').hidden = !$('acc-info').hidden;
-  $('acc-help').setAttribute('aria-expanded', !$('acc-info').hidden);
-};
+dualInput?.addEventListener('change', () => setRate(rate,true));
+$('acc-current')?.addEventListener('click', () => setBasis(false));
+$('acc-peak')?.addEventListener('click', () => setBasis(true));
+$('acc-stable')?.addEventListener('click', () => setLazer(false));
+$('acc-lazer')?.addEventListener('click', () => setLazer(true));
+retryInput?.addEventListener('change', refreshRetry);
+$('method')?.addEventListener('change', updatePredictions);
+$('dan-group')?.addEventListener('change', dan);
+for (const section of ['dan', 'acc']) {
+  const help = $(section + '-help'), info = $(section + '-info');
+  if (help && info) help.onclick = () => {
+    info.hidden = !info.hidden;
+    help.setAttribute('aria-expanded', !info.hidden);
+  };
+}
 $('rate').oninput = e => setRate(e.target.valueAsNumber);
 $('rate').onkeydown = e => {
   const direction = {ArrowRight:1,ArrowUp:1,ArrowLeft:-1,ArrowDown:-1}[e.key];

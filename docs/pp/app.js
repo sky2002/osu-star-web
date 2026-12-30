@@ -7,11 +7,14 @@ let mod = 'nm', client = 'stable', page = 1, basis = 'current', peak;
 let estimateMode = 'typical', hasImports;
 const missingRatio = new Set(), pairedClients = new Set();
 const results = $('results'), empty = $('empty'), pager = document.querySelector('.pagination');
+const boost = $('boost'), excludePlayed = $('exclude-played'), loadRatesButton = $('load-rates');
+const query = $('query'), minAcc = $('min-acc'), target = $('target');
+const targetLevel = () => target?.valueAsNumber ?? 4.5;
 const count = n => n.toLocaleString('en-US');
 const ppDetail = new Intl.NumberFormat('en-US', {maximumFractionDigits:2});
 const template = $('card').content.firstElementChild;
 template.querySelector('.curve').insertAdjacentHTML('afterbegin', icon('pulse'));
-$('pp-jack').textContent = JACK_DESCRIPTION;
+$('pp-jack')?.replaceChildren(JACK_DESCRIPTION);
 
 function card(row, deltaU) {
   const node = template.cloneNode(true);
@@ -79,7 +82,7 @@ function failure(message) {
   $('pp-estimate').setAttribute('aria-busy','false');
   results.replaceChildren();
   results.setAttribute('aria-busy','false');
-  pager.hidden = true;
+  if (pager) pager.hidden = true;
   $('progress').textContent = '加载失败';
   $('total').textContent = '';
   empty.hidden = false;
@@ -107,8 +110,10 @@ function renderEstimate({scope, estimate, estimateMs}) {
   $('bp1').textContent = top1 ? 'BP1 ' + Math.round(top1.pp) + ' pp (' + top1.mod.toUpperCase() + ')' : '';
   $('bp1').title = top1 ? top1.title + ' · ' + (top1.acc * 100).toFixed(2) + '%' : '';
   $('bp100').textContent = top100?.rank > 1 ? 'BP' + top100.rank + ' ' + Math.round(top100.pp) + ' pp' : '';
-  $('load-rates').hidden = ratesReady;
-  $('load-rates').disabled = false;
+  if (loadRatesButton) {
+    loadRatesButton.hidden = ratesReady;
+    loadRatesButton.disabled = false;
+  }
   $('mod-mix').hidden = !ratesReady || !top100;
   if (!$('mod-mix').hidden) {
     $('mix-label').textContent = '前 ' + top100.rank + ' 张';
@@ -147,24 +152,25 @@ function render(data) {
   renderEstimate(data);
   if (data.estimateOnly) return;
   showRatio(data.ratio);
-  $('sr-version').textContent = data.officialSrVersion;
-  $('cutoff').textContent = data.sourceCutoff;
+  $('sr-version')?.replaceChildren(data.officialSrVersion);
+  $('cutoff')?.replaceChildren(data.sourceCutoff);
   $('progress').textContent = '按预期 PP 从高到低 ↓';
   $('progress').title = '扫描 ' + count(data.scanned) + ' 项，用时 ' + data.ms.toFixed(1) + ' ms';
   $('total').textContent = count(data.total);
   page = data.page;
-  $('page').textContent = count(page) + ' / ' + count(data.pages);
-  $('prev').disabled = page === 1;
-  $('next').disabled = page === data.pages;
-  pager.hidden = data.pages < 2;
+  $('page')?.replaceChildren(count(page) + ' / ' + count(data.pages));
+  $('prev')?.toggleAttribute('disabled', page === 1);
+  $('next')?.toggleAttribute('disabled', page === data.pages);
+  if (pager) pager.hidden = data.pages < 2;
   empty.hidden = !!data.total;
   if (!data.total) {
     empty.querySelector('p').textContent = '没筛到符合条件的谱，可以把「最低预计 ACC」调低一点，或清空搜索词。';
     $('retry').textContent = '重置筛选';
     $('retry').onclick = () => {
-      $('query').value = '';
-      $('min-acc').value = '95';
-      $('exclude-played').checked = $('boost').checked = false;
+      if (query) query.value = '';
+      if (minAcc) minAcc.value = '95';
+      if (excludePlayed) excludePlayed.checked = false;
+      if (boost) boost.checked = false;
       request();
     };
   }
@@ -183,7 +189,7 @@ function request(number = 1, estimateOnly = false) {
     results.setAttribute('aria-busy','true');
     empty.hidden = true;
     if (!ratesReady && (mod !== 'nm' || loadRates)) {
-      $('load-rates').disabled = true;
+      if (loadRatesButton) loadRatesButton.disabled = true;
       $('progress').textContent = '正在加载变速谱面数据（约 6.90 MB）…';
     } else if (!results.children.length) $('progress').textContent = '正在加载 NM 目录…';
   }
@@ -191,30 +197,32 @@ function request(number = 1, estimateOnly = false) {
   frame = requestAnimationFrame(() => {
     if (!state) return;
     if (!worker) {
-      worker = new Worker(new URL('./worker.js', import.meta.url), {type:'module'});
+      worker = new Worker(new URL('./worker.js?v=20261230c', import.meta.url), {type:'module'});
       worker.onmessage = ({data}) => render(data);
       worker.onerror = event => {
         if (event.currentTarget === worker) failure('PP 推荐没加载出来，检查下网络再点重试。');
       };
     }
-    const options = {client, mod, loadRates, page, estimateMode, estimateOnly, minAcc:Number($('min-acc').value),
-      boost:$('boost').checked, excludePlayed:$('exclude-played').checked,
+    // A cached entry can outlive a filter. Missing controls keep the initial defaults.
+    const options = {client, mod, loadRates, page, estimateMode, estimateOnly, minAcc:Number(minAcc?.value ?? 95),
+      boost:boost?.checked ?? false, excludePlayed:excludePlayed?.checked ?? false,
       peakLevel:basis === 'peak' ? peak.level : null,
-      target:$('target').valueAsNumber, query:$('query').value};
+      target:targetLevel(), query:query?.value ?? ''};
     worker.postMessage({id, options, state:pendingState});
     pendingState = null;
   });
 }
 
 function showTarget() {
-  const text = $('target').valueAsNumber.toFixed(2) + '★';
-  $('target-value').textContent = $('pp-level').textContent = text;
+  const text = targetLevel().toFixed(2) + '★';
+  $('target-value')?.replaceChildren(text);
+  $('pp-level').textContent = text;
 }
 
 function showBasis() {
   const {profile, params} = state;
   const usePeak = basis === 'peak';
-  for (const button of $('pp-basis').querySelectorAll('button')) {
+  for (const button of document.querySelectorAll('#pp-basis button')) {
     button.setAttribute('aria-pressed', button.dataset.basis === basis);
   }
   if (!profile) {
@@ -240,9 +248,10 @@ function onState({profile, params, plays, matched, demo}) {
     month:profile.peakMonth ?? (profile.peakDate ?? historicalPeak(profile.history, params)?.peakDate)?.slice(0,7),
   } : null;
   if (!peak) basis = 'current';
-  $('pp-basis').hidden = !matched;
-  $('pp-basis').querySelector('[data-basis=peak]').disabled = !peak;
-  $('pp-basis-note').textContent = peak ? '' : '当前即巅峰';
+  const basisGroup = $('pp-basis'), peakButton = basisGroup?.querySelector('[data-basis=peak]');
+  if (basisGroup) basisGroup.hidden = !matched;
+  if (peakButton) peakButton.disabled = !peak;
+  $('pp-basis-note')?.replaceChildren(peak ? '' : '当前即巅峰');
   // Never forward raw scores or identities, even to the local ranking worker.
   const player = matched ? {paramsVersion:profile.paramsVersion, count:matched,
     level:profile.level, u:profile.u, beta:profile.beta} : null;
@@ -278,10 +287,10 @@ function onState({profile, params, plays, matched, demo}) {
     $('profile-summary').textContent = '试看模式 · 未计入个人偏科';
   }
   showRatio();
-  $('exclude-played').disabled = !seen.length;
-  $('boost').disabled = !player?.u.some(Boolean);
-  for (const input of [$('boost'), $('exclude-played')]) {
-    if (input.disabled) input.checked = false;
+  if (excludePlayed) excludePlayed.disabled = !seen.length;
+  if (boost) boost.disabled = !player?.u.some(Boolean);
+  for (const input of [boost, excludePlayed]) {
+    if (input?.disabled) input.checked = false;
   }
   results.replaceChildren();
   $('pp-estimate').hidden = true;
@@ -307,15 +316,15 @@ for (const group of document.querySelectorAll('.segments')) {
     request();
   };
 }
-$('target').oninput = () => { showTarget(); request(); };
-for (const id of ['query', 'min-acc', 'boost', 'exclude-played']) $(id).oninput = () => request();
-$('help').onclick = () => $('info').showModal();
-$('load-rates').onclick = () => { loadRates = true; request(page); };
+target?.addEventListener('input', () => { showTarget(); request(); });
+for (const input of [query, minAcc, boost, excludePlayed]) input?.addEventListener('input', () => request());
+$('help')?.addEventListener('click', () => $('info')?.showModal());
+loadRatesButton?.addEventListener('click', () => { loadRates = true; request(page); });
 function turn(step) {
   if (results.getAttribute('aria-busy') === 'true') return;
   request(page + step);
   document.querySelector('.filters').scrollIntoView({block:'start'});
 }
-$('prev').onclick = () => turn(-1);
-$('next').onclick = () => turn(1);
+$('prev')?.addEventListener('click', () => turn(-1));
+$('next')?.addEventListener('click', () => turn(1));
 await setup({pp:true, onState});
