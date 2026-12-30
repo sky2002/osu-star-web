@@ -11,6 +11,7 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="css/v5.css">
   <link rel="stylesheet" href="css/v5-chart.css">
+  <link rel="stylesheet" href="css/v5-acc-curve.css">
 </head>
 <body>
   <header id="header"></header>
@@ -117,6 +118,25 @@
           <div id="segments" class="plot"></div>
           <p id="slice-note" class="muted small"></p>
         </section>
+        <details class="panel acc-curve-panel" id="acc-curve-panel">
+          <summary><i data-icon="axes"></i><span>水平与预计 ACC 曲线（测试版）<small>展开看不同水平的玩家打这张谱有多准</small></span></summary>
+          <p class="muted small" id="acc-curve-empty">等待谱面算完…</p>
+          <div id="acc-curve-body" hidden>
+            <div class="row acc-curve-readout">
+              <span>水平 <b id="acc-curve-level"></b></span>
+              <span class="acc-curve-public">零偏科 <b id="acc-curve-public"></b></span>
+              <span class="acc-curve-personal" hidden>个人 <b id="acc-curve-personal"></b></span>
+              <span class="badge" id="acc-curve-mode"></span>
+            </div>
+            <div class="plot" id="acc-curve"></div>
+            <div class="row acc-curve-key muted">
+              <span id="acc-curve-pin"></span>
+              <span id="acc-curve-spread" hidden></span>
+              <span>悬停、滑动或按 ← → 查看</span>
+            </div>
+            <p class="muted acc-curve-note">实线部分（90%–98%）估得更稳。98% 以上摸到满准天花板、曲线走平，不能拿它反推实力上限；90% 以下因为打崩多半直接退图，实战往往掉得更狠。</p>
+          </div>
+        </details>
       </div>
       <div class="stack analysis">
         <section class="panel acc">
@@ -126,6 +146,7 @@
           </div>
           <div id="acc-info" class="help-info muted" hidden>
             <p><strong>预计 ACC 看的是常态发挥，不是反复凹出来的最高分（PB）。</strong>选「当前」看现在上手大概稳打多少；选「巅峰」按你历史最强那段时间的水平来估，仍保留你的四轴偏科。切换后曲包清单的预计 ACC 也会跟着变，但不会改动你的本机档案。</p>
+            <p><strong>按同谱复打预测</strong>默认开启，只在「当前」和标准预测下生效。本机有这张谱同倍速的真实完赛记录时，会参考上次 V1 准度和隔了多久来微调预计，并给出平时大概率（约八成）会打到的完赛范围。复打只看真实完赛记录，不是保证重打必涨分；手填和没打完的局不计入，没打过就照常预测。曲包清单按原速查记录，四轴偏科和水平曲线仍按常规预计展示。</p>
             <p>「V1」是 stable 常规准度。「lazer 305」会结合谱面 OD、键型和你在 lazer 的彩黄比，换算成游戏里显示的 305 准度。只切显示，不改谱面星数和本地档案。</p>
             <p><strong>谱面星数人人一样，个人星差只用来算你自己的预计 ACC。</strong>前面带「少」字（如「少四连振指」）表示这张谱里这类键型比常见谱少——少你的短板会帮你加分，少你的强项则会略降一点。</p>
             <p>单看每一行是这项键型单独帮你拉高或拉低了多少，四项之间有联动不能直接硬加；真正算进预计 ACC 的总偏科看最下面那行「四项净偏科合计」。「+微量 / -微量」代表变化不到 0.005；预计低于 88% 时，因为平时大多只留过关成绩，实际准度可能掉得更狠。</p>
@@ -150,10 +171,22 @@
                 <button id="acc-stable" title="stable 常规 ScoreV1 准度" aria-pressed="true">V1</button>
                 <button id="acc-lazer" title="osu!lazer 显示的 305 准度（结合 OD、键型和你的 lazer 彩黄比换算）" aria-pressed="false">lazer 305</button>
               </div>
-              <span class="small muted" id="acc-basis-note"></span>
+              <div class="row acc-preference">
+                <span class="small muted" id="acc-basis-note"></span>
+                <label class="row" id="retry-option" title="只在「当前」水平的标准预测下生效" hidden>
+                  <input type="checkbox" id="use-retry" checked>按同谱复打预测
+                </label>
+              </div>
             </div>
             <div class="row acc-number"><strong id="prediction"></strong><span id="confidence" class="badge"></span></div>
             <p id="gap"></p>
+            <div id="retry-note" hidden>
+              <div class="row"><span class="badge">复打预测</span><span id="retry-last"></span></div>
+              <div class="row">
+                <span>常规预计 <b id="retry-base"></b></span>
+                <span title="平时约八成完赛落在这个范围，只按真实完赛记录估算，不保证重打必涨分">常见完赛范围 <b id="retry-range"></b></span>
+              </div>
+            </div>
             <div id="effects">
               <div class="row effect-title"><h3>个人偏科影响</h3><span class="muted">个人星差 / ACC 增减</span></div>
               <div id="impacts"></div>

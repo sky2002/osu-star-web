@@ -1164,11 +1164,12 @@ test('release checks the offline dependency graph, exact byte counts and exclude
     'unranked-batch.js', 'unranked-cache.js', 'unranked-panel.js', 'unranked-scan.js',
     'vendor/README.md', 'vendor/realm-reader.mjs']) assert.ok(report.includes(' ' + file + '\n'));
   assert.doesNotMatch(report, /fixtures|profile\.json|player\.js|settings\.json|s29|\.onnx|ort\.wasm|sl-worker|legacy|\.realm\b|scores\.db/);
-  assert.match(source('metadata.txt'), /^Version: 0\.5\.2$/m);
+  assert.match(source('metadata.txt'), /^Version: 0\.5\.3$/m);
+  assert.match(source('README.md'), /L2 求解器/);
   assert.doesNotMatch(source('unranked-panel.js'), /showDirectoryPicker/);
   assert.match(source('setup.html'), /id="scanFiles" webkitdirectory/);
   for (const file of ['README.md', 'setup.html']) {
-    assert.match(source(file), /0\.5\.2\b/);
+    assert.match(source(file), /0\.5\.3\b/);
     assert.match(source(file), /历史巅峰/);
     assert.match(source(file), /osu-star-tosu\b/);
     assert.doesNotMatch(source(file), /osu-star-tosu-v5/);

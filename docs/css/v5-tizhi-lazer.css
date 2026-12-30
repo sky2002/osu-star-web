@@ -126,7 +126,7 @@
 }
 .dan5-card[aria-expanded="true"] { background: var(--soft); border-color: var(--accent); }
 .dan5-card .row { width: 100%; justify-content: space-between; flex-wrap: wrap; gap: 4px; font-size: 16px; }
-.dan5-card .badge { padding-inline: 6px; }
+.dan5-card .badge { padding-inline: 6px; max-width: 100%; white-space: normal; }
 .dan5-card .rough, .dan5-card .sparse {
   color: var(--mid); background: color-mix(in srgb, var(--mid) 10%, var(--surface));
 }
@@ -135,13 +135,17 @@
 .dan5-card .dan5-pass { margin-top: 6px; }
 #dan5-details summary { font-size: 14px; color: var(--accent); }
 #dan5-list { padding-block: 12px 16px; }
+#dan5-list p { margin-bottom: 6px; text-wrap: balance; }
 #dan5-list table { width: 100%; border-collapse: collapse; font-size: 13px; }
 #dan5-list th, #dan5-list td { padding: 9px 8px; text-align: right; white-space: nowrap; }
 #dan5-list th, #dan5-list td:first-child { color: var(--muted); }
 #dan5-list tr { border-bottom: 1px solid var(--line); }
 #dan5-list tbody tr:last-child { border-bottom: 0; }
 #dan5-list tr > :nth-child(2) { width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; font-weight: 600; }
-#dan5-list td:last-child { color: var(--accent); font-weight: 600; }
+#dan5-list td:nth-child(5) { color: var(--accent); font-weight: 600; }
+#dan5-list .dan5-uncounted td, #dan5-list .dan5-uncounted .chart-diff { color: var(--muted); font-weight: 400; }
+#dan5-list tfoot tr { background: var(--layer); border-block: 1px solid var(--line); }
+#dan5-list .dan5-more { margin: 8px auto 0; min-height: 38px; }
 #dan5-tip { border-top: 1px solid var(--line); padding-block: 11px; justify-content: space-between; }
 @media (max-width: 1020px) {
   #dan5-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -151,12 +155,18 @@
   .dan5-card { padding: 10px; }
   .dan5-card:last-child { grid-column: 1 / -1; }
   .dan5-card strong { font-size: 21px; }
-  #dan5-list table, #dan5-list thead, #dan5-list tbody { display: block; }
-  #dan5-list tr { display: grid; grid-template-columns: auto 1fr auto; gap: 5px 8px; padding-block: 10px; }
+  #dan5-list table, #dan5-list thead, #dan5-list tbody, #dan5-list tfoot { display: block; }
+  #dan5-list tr { display: grid; grid-template-columns: 1fr 1.65fr 2.25fr 1.25fr; gap: 5px 6px; padding-block: 10px; }
   #dan5-list th, #dan5-list td { padding: 0; text-align: left; }
   #dan5-list th:nth-child(-n+2) { display: none; }
-  #dan5-list td:nth-child(2) { grid-column: 2 / -1; }
-  #dan5-list td:last-child { text-align: right; }
+  #dan5-list td:nth-child(2) { grid-column: 2 / -1; min-width: 0; }
+  #dan5-list tr > :nth-child(n+5) { text-align: right; }
+  #dan5-list tfoot tr { grid-template-columns: auto 1fr auto auto; column-gap: 10px; padding-inline: 6px; }
+  #dan5-list tfoot td:nth-child(2) { grid-column: 2; }
+  #dan5-list tfoot td:empty { display: none; }
+}
+@media (min-width: 360px) and (max-width: 440px) {
+  .dan5-card:not(:last-child) .row { flex-direction: column; align-items: start; }
 }
 @media (max-width: 359px) {
   #dan5-cards { grid-template-columns: 1fr; }

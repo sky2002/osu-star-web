@@ -1,0 +1,49 @@
+.acc-curve-panel summary { min-height: 44px; font-size: 17px; }
+.acc-curve-panel summary::after { flex: none; }
+.acc-curve-panel summary span { margin: 0; color: inherit; font: inherit; }
+.acc-curve-panel summary small { display: block; margin-top: 2px; font-weight: 400; }
+#acc-curve-empty { margin-top: 12px; }
+#acc-curve-body { container-type: inline-size; }
+main[aria-busy] #acc-curve-body { visibility: hidden; }
+.acc-curve-readout {
+  margin: 13px 0 5px; padding-top: 12px; border-top: 1px solid var(--line);
+  flex-wrap: wrap; gap: 6px 22px; font-size: 13px;
+}
+.acc-curve-readout > span, .acc-curve-key > span {
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+}
+.acc-curve-readout b { font: 700 17px/1.4 var(--number); }
+#acc-curve-mode { margin-left: auto; }
+.acc-curve-public { color: var(--accent); }
+.acc-curve-personal { color: var(--violet); }
+.acc-curve-public::before, .acc-curve-personal::before, #acc-curve-spread::before {
+  content: ""; width: 15px; height: 3px; border-radius: 3px; background: currentColor;
+}
+#acc-curve svg {
+  display: block; cursor: crosshair; touch-action: pan-y pinch-zoom;
+  user-select: none; font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.acc-curve-key { flex-wrap: wrap; margin: 8px 0 10px; gap: 4px 16px; font-size: 12px; }
+#acc-curve-pin { font-weight: 600; }
+#acc-curve-pin::before { width: 8px; height: 8px; border-radius: 50%; }
+#acc-curve-spread::before {
+  width: 13px; height: 12px; background: color-mix(in srgb, var(--violet) 18%, var(--surface));
+  border-inline: 1px solid color-mix(in srgb, var(--violet) 50%, var(--surface));
+}
+.acc-curve-key > span:last-child { margin-left: auto; }
+.acc-curve-note { border-top: 1px solid var(--line); padding-top: 10px; font-size: 12px; line-height: 1.7; }
+
+@container (max-width: 490px) {
+  .acc-curve-readout { display: grid; grid-template-columns: auto 1fr; column-gap: 12px; }
+  .acc-curve-readout b { font-size: 16px; }
+  #acc-curve-mode { grid-area: 1 / 2; }
+  .acc-curve-key > span:last-child { margin-left: 0; }
+}
+@media (max-width: 720px) {
+  .acc-curve-panel summary { font-size: 16px; }
+  .acc-curve-panel summary small { font-size: 12px; }
+}
+@media (max-width: 380px) {
+  .acc-curve-panel summary { font-size: 15px; gap: 5px; }
+  .acc-curve-panel summary .icon { width: 16px; }
+}

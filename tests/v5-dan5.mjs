@@ -128,6 +128,25 @@ function journalPlay(p, i) {
     rating:{z_dan_pub:p.z_dan_pub, s:p.s, v:p.v, dan5}};
 }
 
+// Independent r11 reference. Interpolate by a linear scan and fold the
+// representative songs backwards, starting with the peak as the remainder.
+const near = (a, b) => assert.ok(error(a, b) < 1e-12, `${a} vs ${b}`);
+function s1({acc, rating:{z_dan_pub:z, s}}, k) {
+  const {x, y, cap} = model.rulers[k];
+  const clip = g => Math.max(1, Math.min(cap, g));
+  function read(v) {
+    const i = x.findIndex(t => t >= v);
+    if (i <= 0) return clip(i === 0 ? y[0] : y.at(-1));
+    const t = (v - x[i-1]) / (x[i] - x[i-1]);
+    return clip(y[i-1] * (1 - t) + y[i] * t);
+  }
+  const h = model.pub_scale_a * (invertM1(acc / 100, params) - invertM1(.96, params));
+  const base = read(z), raw = read(z + h / (h > 0 ? Math.max(.87, s) : s)) - base;
+  const delta = h > 0 ? 1.5 * Math.tanh(raw / 1.5) : Math.max(-1.5, raw);
+  return {base, delta, credited:clip(base + delta)};
+}
+const r11 = (values, peak) => values.reduceRight((rest, g) => .05 * g + .95 * rest, peak);
+
 parity('12 end-to-end profiles, every qualifying attempt, fallback, course and official clear', t => {
   let max = 0, attempts = 0;
   assert.equal(fixtures.players.length, 12);
@@ -145,11 +164,18 @@ parity('12 end-to-end profiles, every qualifying attempt, fallback, course and o
       assert.equal(r.rows.length, s.n, id);
       assert.equal(r.status, s.n < 4 ? 'sparse' : s.n < 15 ? 'rough' : 'reference');
       assert.equal(new Set(r.rows.map(x => x.song)).size, s.n);
-      close(r.grade, s.dan);
+      if (s.k === 4) {
+        close(r.grade, s.dan);
+        assert.equal(r.grade, s.dan, id);
+      } else {
+        const values = r.rows.map(row => s1(row.play, s.k).credited);
+        near(r.grade, r11(values, s.b1_dan));
+      }
       close(r.fallbackZ, s.b1_z);
       close(r.fallbackGrade, s.b1_dan);
     }
     close(result.course.grade, expected.course.dan);
+    assert.equal(result.course.grade, expected.course.dan, id);
     close(result.course.z_dan_pub, expected.course.z_dan_pub);
     assert.deepEqual(result.official.map(({md5, k, group, dan, label}) => ({md5, k, group, dan, label})),
       expected.official, id);
@@ -159,8 +185,15 @@ parity('12 end-to-end profiles, every qualifying attempt, fallback, course and o
     expected.credited.forEach((row, i) => {
       const a = credited[i];
       assert.deepEqual([a.i, a.k, a.source, a.usedV1Fallback], [row.i, row.k, row.source, row.source === 'legacy']);
-      for (const field of ['acc', 'base', 'delta']) close(a[field], row[field]);
-      close(a.credited, row.value);
+      for (const field of ['acc', 'base']) close(a[field], row[field]);
+      if (row.k === 4) {
+        close(a.delta, row.delta);
+        close(a.credited, row.value);
+      } else {
+        const ref = s1(rows[row.i], row.k);
+        near(a.delta, ref.delta);
+        near(a.credited, ref.credited);
+      }
       attempts++;
     });
   }
@@ -228,6 +261,138 @@ const rusty = {
   history:[{day:19000, level:atPeak.level}, {day:19014, level:5}],
 };
 
+function subjectPlay(k, i, {z = 5.5 - i / 200, s = 1, rate = 1, acc = k === 4 ? 97.5 : 96} = {}) {
+  return {title:`Song ${i}`, md5:`local-${k}-${i}`, rate, acc, rating:{...rating, s, z_dan_pub:z,
+    dan5:{songGroup:i, w:[0,1,2,3,4].map(x => Number(x === k)),
+      od:8, dur:180, lnFrac:k === 4 ? .8 : 0, vibro:0}}};
+}
+const songs = (k, n) => Array.from({length:n}, (_, i) => subjectPlay(k, i));
+const skillFor = (k, plays, player = profile) => calculateDan5(plays, player, model, catalog, params).skills[k];
+
+test('S1 floors only positive slopes at 0.87, soft caps every rice subject and never halves jack', () => {
+  for (let k = 0; k < 4; k++) {
+    function delta(acc, s) {
+      const p = subjectPlay(k, 0, {z:5, acc, s});
+      const [row] = creditPlay(p, model, catalog, params), ref = s1(p, k);
+      for (const key of ['base','delta','credited']) near(row[key], ref[key]);
+      return row.delta;
+    }
+    assert.equal(delta(97, .42), delta(97, .87));
+    assert.ok(delta(97, 1.5) < delta(97, .87));
+    const high = delta(100, .42);
+    assert.ok(high > 1.49 && high < 1.5);
+    assert.equal(delta(96, .42), 0);
+    assert.ok(delta(95.9, .42) < delta(95.9, .87));
+    assert.equal(delta(91, .42), -1.5);
+  }
+});
+
+test('r11 rice weights and peak remainder at 0, 1, 3, 4, 20, 50, 100 and 101 songs', () => {
+  for (let k = 0; k < 4; k++) {
+    for (const n of [0,1,3,4,20,50,100,101]) {
+      const plays = songs(k, n), skill = skillFor(k, plays);
+      const have = Math.min(n, 100), tail = .95 ** have;
+      const expected = plays.map(p => s1(p, k).credited).sort((a,b) => b-a);
+      assert.equal(skill.mode, 'pp95_tail');
+      assert.equal(skill.eligibleCount, n);
+      assert.equal(skill.eligibleRows.length, n);
+      assert.equal(skill.have, have);
+      assert.equal(skill.rows.length, have);
+      assert.equal(skill.status, have < 4 ? 'sparse' : have < 15 ? 'rough' : 'reference');
+      near(skill.tailWeight, tail);
+      near(skill.songWeight, 1 - tail);
+      near(skill.tailContribution, tail * skill.fallbackGrade);
+      near(skill.grade, r11(expected.slice(0, have), skill.fallbackGrade));
+      skill.eligibleRows.forEach((row, i) => {
+        const w = i < have ? .05 * .95 ** i : 0;
+        assert.equal(row.counted, i < have);
+        assert.equal(row.reason, i < have ? 'counted' : 'overflow');
+        near(row.credited, expected[i]);
+        near(row.weight, w);
+        near(row.contribution, w * expected[i]);
+      });
+    }
+  }
+});
+
+test('rice deduplication keeps first ties, removes strays down to four and renormalizes without a peak', () => {
+  const top = [2,0,1,3].map(i => subjectPlay(0, i, {z:7}));
+  const low = [4,5].map(i => subjectPlay(0, i, {z:2}));
+  const plays = [subjectPlay(0, 2), ...top, {...top[0], rate:1.1}, ...low];
+  const r = skillFor(0, plays);
+  assert.deepEqual(r.rows.map(row => row.play), top);
+  assert.equal(r.eligibleCount, 6);
+  assert.equal(r.tailWeight, .95 ** 4);
+  for (const row of r.eligibleRows.slice(4))
+    assert.deepEqual([row.reason,row.counted,row.weight,row.contribution], ['stray',false,0,0]);
+  for (const n of [0,1,3,4,20,101]) {
+    const sample = songs(2, n), skill = skillFor(2, sample, null);
+    assert.equal(skill.fallbackGrade, null);
+    assert.equal(skill.tailContribution, 0);
+    if (n < 4) assert.equal(skill.grade, null);
+    else {
+      const values = sample.slice(0, 100).map(p => s1(p, 2).credited);
+      near(skill.grade, r11(values, 0) / (1 - .95 ** values.length));
+    }
+  }
+});
+
+function lnArchive(n) {
+  const plays = songs(4, n);
+  plays[0] = subjectPlay(4, 0, {z:6});
+  return [...plays, subjectPlay(4, 0, {rate:1.1, z:5.8}), subjectPlay(4, 0, {rate:1.2, z:6.2}),
+    subjectPlay(4, 0, {rate:1.100001, z:5}), subjectPlay(4, 0, {rate:1.2, z:5.9})];
+}
+
+test('LN keeps both hard caps and bars, and separate rates cannot displace scoring songs', () => {
+  for (const v2 of [false, true]) {
+    function credit(acc) {
+      const p = subjectPlay(4, 0, {z:5, s:.42, acc});
+      if (v2) p.accV2 = acc / 100;
+      return creditPlay(p, model, catalog, params)[0];
+    }
+    assert.equal(credit(v2 ? 97 : 97.5).delta, 0);
+    assert.equal(credit(92).delta, -1.5);
+    assert.equal(credit(100).delta, 1.5);
+  }
+  const plays = lnArchive(24);
+  const winners = [plays[25], ...plays.slice(1, 20)];
+  const expected = winners.map(p => creditPlay(p, model, catalog, params)[0]);
+  const skill = skillFor(4, plays);
+  assert.equal(skill.mode, 'top20_equal');
+  assert.equal(skill.have, 20);
+  assert.equal(skill.eligibleCount, 26);
+  assert.deepEqual(skill.rows, expected);
+  assert.equal(skill.grade, expected.reduce((sum, r) => sum + r.credited, 0) / 20);
+  const list = skill.eligibleRows;
+  assert.deepEqual(list.slice(0, 3).map(r => r.play.rate), [1.2,1,1.1]);
+  assert.equal(list[2].play, plays[24]);
+  assert.equal(list[21].reason, 'counted');
+  assert.deepEqual(list.filter(r => r.counted).map(r => r.play), winners);
+  for (const row of list) {
+    const counted = winners.includes(row.play);
+    assert.equal(row.reason, counted ? 'counted' : row.song === 0 ? 'same_song_rate' : 'outside_top20');
+    assert.equal(row.weight, counted ? 1 / 20 : 0);
+    near(row.contribution, row.weight * row.credited);
+  }
+});
+
+test('LN marks all sparse rates uncounted and separates trimmed songs from those outside the top 20', () => {
+  const sparse = skillFor(4, lnArchive(3));
+  assert.equal(sparse.have, 3);
+  assert.equal(sparse.grade, sparse.fallbackGrade);
+  assert.equal(sparse.eligibleCount, 5);
+  assert.ok(sparse.eligibleRows.every(r => !r.counted && !r.weight && r.reason === 'sparse'));
+  const plays = songs(4, 24).map((p,i) => i < 6 ? p : subjectPlay(4, i, {z:2}));
+  const ln = skillFor(4, [...plays, {...plays[0], rate:1.1}]);
+  assert.equal(ln.have, 6);
+  assert.equal(ln.rows[0].play, plays[0]);
+  assert.equal(ln.eligibleRows[1].reason, 'same_song_rate');
+  assert.equal(ln.eligibleRows.filter(r => r.reason === 'stray').length, 14);
+  assert.equal(ln.eligibleRows.filter(r => r.reason === 'outside_top20').length, 4);
+  assert.ok(ln.eligibleRows.every(r => r.weight === (r.counted ? 1 / 6 : 0)));
+});
+
 function sparseGrades(player) {
   const plays = [1,2,3].map(i => ({md5:String(i), rate:1, acc:97, rating:{
     ...rating, z_dan_pub:5, dan5:{w:[1,0,0,0,0], od:8, dur:150, lnFrac:0, vibro:0},
@@ -236,9 +401,10 @@ function sparseGrades(player) {
   assert.equal(skills[0].have, 3);
   for (const skill of skills) {
     assert.equal(skill.status, 'sparse');
-    assert.equal(skill.grade, skill.fallbackGrade);
+    if (skill.have) near(skill.grade, r11(skill.rows.map(row => row.credited), skill.fallbackGrade));
+    else assert.equal(skill.grade, skill.fallbackGrade);
   }
-  return {course:course.grade, fallback:skills.map(s => s.fallbackGrade)};
+  return {course:course.grade, fallback:skills.map(s => s.fallbackGrade), grades:skills.map(s => s.grade)};
 }
 
 test('course and sparse subjects use the highest valid observation after a decline', () => {
@@ -294,7 +460,7 @@ function localPlay(title, dur, version = '') {
     rating:{...rating, z_dan_pub:5, dan5:{w:[1,0,0,0,0], od:8, dur, lnFrac:0, vibro:0}}};
 }
 
-test('both REFORM 6th badges render at 1× without adding Top-20 songs', async t => {
+test('both REFORM 6th badges render at 1× without adding representative songs', async t => {
   const plays = [
     {...localPlay('Dan ~ REFORM ~ 2nd Pack', 480, '~ 6th ~ (Marathon)'),
       md5:'19a5effec96c0af6728364e6b9aee39c', acc:97.13},
@@ -312,7 +478,7 @@ test('both REFORM 6th badges render at 1× without adding Top-20 songs', async t
   assert.match(get('dan5-cards').children[3].textContent, /实过 REFORM 6th 切 · 96\.5%/);
 });
 
-test('REFORM INTRO 1st–3rd hashes never count as clears or Top-20 songs, even without metadata', () => {
+test('REFORM INTRO 1st–3rd hashes never count as clears or representative songs, even without metadata', () => {
   const plays = [
     '42549601029cfa933678d2f3e99eb772',
     '574c25b8ce4cace4eb18f0003d4f8466',
@@ -324,7 +490,7 @@ test('REFORM INTRO 1st–3rd hashes never count as clears or Top-20 songs, even 
   assert.ok(skills.every(s => !s.have && !s.official));
 });
 
-test('long local courses stay out of the Top 20 while long singles and short dan practice stay in', () => {
+test('long local courses stay out of the list while long singles and short dan practice stay in', () => {
   const courses = [localPlay('Malody 4K Extra 5th Dan', 480), localPlay('Eternal-Team 4K Regular Course v1', 480)];
   const singles = [localPlay('Dans la mer de son', 400), localPlay('Ice Angel', 400, 'Marathon'),
     localPlay('Galaxy Collapse', 402), localPlay('Dan ~ Practice Pack', 180, 'Single')];
@@ -500,7 +666,7 @@ function panelDOM(t) {
     append(...nodes) { this.children.push(...nodes); }
     replaceChildren(...nodes) { this.children = nodes; }
     setAttribute(k, v) { this.attrs[k] = v; }
-    set textContent(s) { this.replaceChildren(String(s)); }
+    set textContent(s) { this.children = s === '' ? [] : [String(s)]; }
     get textContent() { return this.children.map(c => c.textContent ?? c).join(''); }
     set innerHTML(_) { assert.fail('HTML sink'); }
     click() { this.onclick(); }
@@ -514,6 +680,92 @@ function panelDOM(t) {
   t.after(() => { delete globalThis.document; });
   return get;
 }
+
+function tableParts(list) {
+  const table = list.children.find(node => node.tag === 'table');
+  const [head, body, foot] = table.children;
+  const more = list.children.find(node => node.tag === 'button');
+  return {header:head.children[0].children, body, foot, more};
+}
+
+test('rice details keep names in column two, show weights and a separate peak footer, and toggle 50/101', async t => {
+  const get = panelDOM(t), render = createDan5Panel({});
+  const plays = songs(0, 101), list = get('dan5-list');
+  await render({profile, plays, matched:plays.length, params}, plays);
+  const cards = get('dan5-cards').children;
+  assert.match(cards[0].textContent, /计入 100 首/);
+  assert.doesNotMatch(cards[0].textContent, /托底/);
+  assert.ok(cards.slice(0, 4).every(c => !c.textContent.includes('/20')));
+  cards[0].click();
+  const {header, body, foot, more} = tableParts(list);
+  assert.equal(header.length, 6);
+  assert.equal(header[5].textContent, '权重');
+  assert.equal(body.children.length, 50);
+  assert.equal(body.children[0].children[1].textContent, 'Song 0');
+  assert.equal(body.children[0].children[5].textContent, '5.00%');
+  assert.equal(body.children[1].children[5].textContent, '4.75%');
+  assert.match(list.textContent, /代表曲占 99\.41%，历史巅峰托底 0\.59%（约/);
+  assert.match(foot.textContent, /托底历史巅峰档案.*段0\.59%/);
+  assert.equal(more.textContent, '展开全部 101 首');
+  more.click();
+  assert.equal(more.attrs['aria-expanded'], 'true');
+  assert.equal(body.children.length, 101);
+  assert.equal(body.children[100].children[5].textContent, '百首外');
+  assert.equal(body.children[100].className, 'dan5-uncounted');
+  assert.equal(more.textContent, '收起至前 50 首');
+  more.click();
+  assert.equal(body.children.length, 50);
+  assert.equal(more.attrs['aria-expanded'], 'false');
+  get('dan5-tabs').children[1].click();
+  assert.match(list.textContent, /历史巅峰托底 100\.00%/);
+  assert.equal(tableParts(list).body.children.length, 0);
+  assert.ok(!tableParts(list).more);
+});
+
+test('LN details show counted rates beyond rank 20, reference rows and the full 50/54 toggle', async t => {
+  const get = panelDOM(t), plays = lnArchive(52), list = get('dan5-list');
+  await createDan5Panel({})({profile, plays, matched:plays.length, params}, plays);
+  get('dan5-cards').children[4].click();
+  const {header, body, foot, more} = tableParts(list);
+  assert.match(list.textContent, /同歌最高前 20 首直接平均.*不同倍速列出全部合格长条谱/);
+  assert.equal(foot, undefined);
+  assert.equal(header[5].textContent, '状态');
+  assert.equal(body.children.length, 50);
+  const cell = (i, j) => body.children[i].children[j].textContent;
+  assert.deepEqual([0,1,2].map(i => cell(i, 2)), ['1.20×','1.00×','1.10×']);
+  assert.deepEqual([0,1,2,21,22].map(i => cell(i, 5)), ['计入','同歌另速','同歌另速','计入','榜外参考']);
+  assert.equal(body.children[1].className, 'dan5-uncounted');
+  assert.equal(more.textContent, '展开全部 54 首');
+  more.click();
+  assert.equal(body.children.length, 54);
+  assert.equal(cell(53, 5), '榜外参考');
+  assert.equal(more.textContent, '收起至前 50 首');
+  more.click();
+  assert.equal(body.children.length, 50);
+});
+
+test('sparse and trimmed rows have distinct rice and LN labels, including when the peak is missing', async t => {
+  const get = panelDOM(t), render = createDan5Panel({}), list = get('dan5-list');
+  const show = (plays, profile) => render({profile, plays, matched:plays.length, params}, plays);
+  await show([...songs(0, 3), ...songs(4, 3)], profile);
+  const [jack] = get('dan5-cards').children;
+  assert.match(jack.textContent, /3 首 · 巅峰托底/);
+  jack.click();
+  assert.match(list.textContent, /代表曲占 14\.26%，历史巅峰托底 85\.74%/);
+  const tabs = get('dan5-tabs').children;
+  tabs[4].click();
+  assert.equal(tableParts(list).body.children[0].children[5].textContent, '未计入');
+  await show([0,4].flatMap(k => [...songs(k, 5), subjectPlay(k, 5, {z:2})]), profile);
+  const lastLabel = () => tableParts(list).body.children.at(-1).children[5].textContent;
+  assert.equal(lastLabel(), '偏低未计');
+  tabs[0].click();
+  assert.equal(lastLabel(), '偏低未计');
+  await show(songs(0, 4), null);
+  assert.match(list.textContent, /暂无历史巅峰档案/);
+  assert.equal(tableParts(list).foot, undefined);
+  assert.equal(tableParts(list).body.children[0].children[5].textContent, '26.96%');
+  assert.doesNotMatch(get('dan5-cards').textContent, /托底|NaN/);
+});
 
 test('manual selections and both name cells use text only, with one suffix and safe fallbacks', async t => {
   panelDOM(t);
@@ -557,10 +809,11 @@ test('the eight real demo readings render all five fallback cards, leave no hint
   assert.ok(!get('dan5').hidden && get('dan5-tip').hidden && get('dan5-error').hidden);
   const cards = get('dan5-cards');
   assert.equal(cards.children.length, 5);
-  assert.equal(cards.textContent.match(/不足 4 首 · 粗估/g).length, 5);
+  assert.equal(cards.textContent.match(/巅峰托底/g).length, 4);
+  assert.match(cards.children[4].textContent, /粗估 · [0-3]\/20/);
   assert.match(get('dan5-course').textContent, /综合整段参考/);
   cards.children[4].click();
-  assert.match(get('dan5-list').textContent, /这科还没攒够 4 首，先按历史巅峰水平和偏科粗估。/);
+  assert.match(get('dan5-list').textContent, /不足 4 首，先按历史巅峰水平和偏科粗估。/);
   await render({matched:0});
   assert.ok(get('dan5').hidden);
   assert.equal(get('dan5-list').textContent, '');
@@ -584,14 +837,16 @@ test('cards, tabs, exact official badges, untrusted titles, legacy hint and stal
   const cards = get('dan5-cards').children, tabs = get('dan5-tabs').children;
   assert.match(get('dan5-course').textContent, /实过 REFORM 10th · 98.0%/);
   assert.match(cards[4].textContent, /实过 LN 11th/);
-  assert.match(cards[0].textContent, /粗估 · 4\/20/);
-  assert.match(cards[3].textContent, /计入 20\/20 首/);
+  assert.match(cards[0].textContent, /计入 4 首 · 托底 81%/);
+  assert.match(cards[3].textContent, /计入 20 首 · 托底 36%/);
+  assert.match(cards[4].textContent, /计入 20\/20 首/);
   cards[0].click();
   assert.equal(get('dan5-details').open, true);
   assert.match(get('dan5-list').textContent, /% V1/);
   tabs[4].click();
   const list = get('dan5-list');
-  assert.equal(list.textContent.split(title).length - 1, 20);
+  assert.equal(list.textContent.split(title).length - 1, 24);
+  assert.equal(list.textContent.match(/榜外参考/g).length, 4);
   assert.match(list.textContent, /98\.00% V2/);
   assert.match(list.textContent, /97\.50% V1/);
   assert.equal(tabs[4].attrs['aria-pressed'], 'true');

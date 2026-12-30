@@ -53,9 +53,10 @@ output { float: right; font: 700 20px/1.2 var(--number); }
 #min-acc { font-weight: 600; padding-block: 4px; }
 #query { font-size: 14px; padding-left: 38px; box-shadow: none; }
 .search > .icon { left: 12px; width: 17px; }
-.options { margin: 13px 0 0; padding-top: 12px; gap: 22px; flex-wrap: wrap; }
+.options { margin: 13px 0 0; padding-top: 12px; gap: 8px 20px; flex-wrap: wrap; }
 .options label { cursor: pointer; gap: 7px; min-height: 26px; font-size: 13px; }
 .options label:has(:disabled) { color: var(--muted); cursor: default; }
+#retry-note:not(:empty) { display: block; margin-top: 6px; }
 #help { margin-left: auto; padding-block: 4px; }
 #info { width: min(92%,510px); }
 #info p { line-height: 1.8; }
@@ -94,6 +95,13 @@ output { float: right; font: 700 20px/1.2 var(--number); }
 .expected div:first-child { color: var(--accent); font-weight: 600; font-size: 17px; }
 .expected strong { font: 700 31px/1.25 var(--number); letter-spacing: -.035em; }
 .expected b { font: 600 16px/1.45 var(--number); }
+.retry-detail {
+  grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center;
+  border-top: 1px solid var(--line); padding-top: 8px; color: var(--muted); font-size: 12px;
+}
+.retry-detail .badge { color: var(--accent); background: var(--soft); padding: 1px 6px; }
+.retry-detail span { overflow-wrap: normal; }
+.retry-range { color: var(--ink); }
 .links { display: grid; gap: 6px; }
 .links .button { font-size: 13px; padding: 6px 8px; gap: 5px; border-radius: 8px; }
 .curve { color: var(--accent); border-color: transparent; background: var(--soft); }
@@ -170,7 +178,8 @@ output { float: right; font: 700 20px/1.2 var(--number); }
   .comparison strong { font-size: 15px; }
   .influence { grid-column: 3; grid-row: 2; text-align: right; }
   .influence b { font-size: 13px; }
-  .links { grid-column: 1 / -1; grid-row: 3; grid-template-columns: 1fr 1fr; gap: 9px; }
+  .retry-detail { grid-column: 1 / -1; grid-row: 3; gap: 4px 8px; }
+  .links { grid-column: 1 / -1; grid-row: auto; grid-template-columns: 1fr 1fr; gap: 9px; }
   .list-head { margin-block: 11px 8px; }
 }
 @media (max-width: 550px) {
@@ -203,7 +212,7 @@ output { float: right; font: 700 20px/1.2 var(--number); }
   .comparison { grid-column: 1 / -1; gap: 8px; font-size: 12px; }
   .influence { grid-column: 1 / -1; grid-row: 3; display: flex; gap: 8px; align-items: baseline; }
   .influence > span { display: inline; font-size: 12px; }
-  .links { grid-row: 4; }
+  .retry-detail { grid-row: 4; }
   .rank { font-size: 15px; }
   .map h3 { font-size: 14px; }
   .pp-card { gap: 10px 6px; }

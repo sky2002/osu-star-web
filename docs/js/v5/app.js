@@ -3,9 +3,12 @@ import { exampleBytes, exampleCurve, exampleRating } from './example.js';
 import { estimateDan } from './dan-scale.js';
 import { JACK_DESCRIPTION, impactLabel, impactReason, predictAccuracy, profileAtPeak, publicLevel } from './personal-predictor.js';
 import { createPlots } from './plots.js';
+import { createAccCurve } from './acc-curve.js';
 import { lazerAccuracy, localLazerDeltaU, missingRates, rateBounds, selectableRates, selectRate } from './rates.js';
 import { droppedRecords, fileRecords } from '../app-import.js';
 import { createPackNav } from './pack-nav.js';
+import { buildRetryIndex, formatRetryAge, loadRetryModel } from './retry-predictor.js';
+import { createChartRetry, retryDisplay } from './chart-retry.js';
 
 let refs;
 function references() {
@@ -21,13 +24,17 @@ function references() {
 references();
 let account, selected, rating, display, charts = [], rate = 1, loading = 0, generation = 0;
 let usePeak = false, useLazer = false, predict, localDeltaU, linkedRatio;
+let retryIndex, retryLookup, retryLoad, retryModel = null;
 $('acc-jack').textContent = JACK_DESCRIPTION;
 const historyCharts = new Map();
 let nav, packItem, points = new Map();
 const plots = createPlots({onRate:(value, direction) => setRate(value,false,direction)});
+const accCurve = createAccCurve($('acc-curve-panel'));
+let curveOptions;
 const context = await setup({
   onState(state) {
     account = state;
+    retryIndex = buildRetryIndex(account.plays);
     localDeltaU = linkedRatio = undefined;
     updatePredictions();
   },
@@ -68,10 +75,36 @@ function updatePredictions() {
   }
   // One transient predictor for the active speed and every original-speed pack row.
   const options = {params, method:$('method').value};
+  curveOptions = {...options, player, usePeak, useLazer};
   predict = player?.count ? total => predictAccuracy(player, total, options) : null;
+  retryLookup = createChartRetry({player, method:options.method, usePeak, index:retryIndex, getModel:getRetryModel});
+  $('retry-option').hidden = !retryIndex.size;
+  $('use-retry').disabled = !retryLookup;
   personal();
+  estimatePack();
+}
+
+function getRetryModel() {
+  // Paint P1 immediately. A late response must use the current account, chart
+  // and controls, even if the first hit came from a different pack.
+  retryLoad ??= loadRetryModel().then(model => {
+    retryModel = model;
+    if (model && retryLookup && $('use-retry').checked) refreshRetry();
+  });
+  return retryModel;
+}
+
+function refreshRetry() {
+  // The retry toggle and model arrival don't move the level curve cursor.
+  renderPersonal(currentDeltaU());
+  estimatePack();
+}
+
+function estimatePack() {
+  const retry = $('use-retry').checked ? retryLookup : null;
   nav?.setEstimate(predict ? (total, chart) => {
-    const v1 = predict(total).acc;
+    const mu = predict(total).acc;
+    const v1 = retry?.(mu, chart.md5, 1)?.acc ?? mu;
     return useLazer ? lazerAccuracy(v1, {od:chart.od, rate:1, rating:total}, localDeltaU).acc : v1;
   } : null);
 }
@@ -95,11 +128,22 @@ function impactDelta(n, unit = '') {
   return signed(n) + unit;
 }
 
+function currentDeltaU() {
+  return linkedRatio && linkedRatio.chart === selected && linkedRatio.rate === rate ? linkedRatio.deltaU : localDeltaU;
+}
+
 function personal() {
+  const deltaU = currentDeltaU();
+  accCurve.update({...curveOptions, rating, od:selected?.od, rate, deltaU});
+  renderPersonal(deltaU);
+}
+
+function renderPersonal(deltaU) {
   const active = Boolean(predict);
   $('cold').hidden = active;
   $('edit').hidden = !active;
   $('personal').hidden = !active;
+  $('retry-note').hidden = true;
   if (!active) return;
   $('effects').hidden = !rating?.v || !account.hasAxes;
   if (!rating) {
@@ -108,23 +152,35 @@ function personal() {
     return;
   }
   const result = predict(rating);
-  const deltaU = linkedRatio?.chart === selected && linkedRatio.rate === rate ? linkedRatio.deltaU : localDeltaU;
-  const shown = useLazer ? lazerAccuracy(result.acc, {od:selected?.od, rate, rating}, deltaU) : null;
+  const map = {od:selected?.od, rate, rating};
+  const repeat = $('use-retry').checked && retryLookup?.(result.acc, selected?.md5, rate);
+  const adjusted = repeat && retryDisplay(repeat, map, useLazer, deltaU);
+  if (repeat) {
+    $('retry-last').textContent = '上次 V1 ' + percent(repeat.lastAcc) + '（' + formatRetryAge(repeat.ageSec) +
+      ' · 已打 ' + repeat.n + ' 次）';
+    $('retry-base').textContent = percent(adjusted.baseAcc);
+    $('retry-range').textContent = percent(adjusted.lo) + '–' + percent(adjusted.hi);
+    $('retry-note').hidden = false;
+  }
+  // Axis deltas compare the original prediction with and without each axis.
+  const shown = useLazer ? lazerAccuracy(result.acc, map, deltaU) : null;
   const difference = acc => shown ? shown.difference(acc) : acc;
-  $('prediction').textContent = percent(shown?.acc ?? result.acc);
+  $('prediction').textContent = adjusted ? percent(adjusted.acc) : percent(shown?.acc ?? result.acc);
   $('confidence').textContent = result.confidence === 'low' ? '样本少' : '基于 ' + account.matched + ' 局';
   $('confidence').title = result.confidence === 'low' ? '目前不到 3 局，估得还不稳' : '';
   const gap = $('gap');
+  const gap96 = repeat ? repeat.acc - .96 : result.gap96;
   if (useLazer) {
-    gap.className = result.gapStars >= 0 ? 'pos' : 'neg';
+    gap.className = (repeat ? gap96 : result.gapStars) >= 0 ? 'pos' : 'neg';
     gap.title = 'V5 谱面星按 V1 稳打 96% 来算，lazer 305 准度一般会比 V1 低一点';
-    gap.replaceChildren(el('b', '对应 V1 ' + percent(result.acc)));
+    gap.replaceChildren(el('b', '对应 V1 ' + percent(repeat ? repeat.acc : result.acc)));
   } else {
-    gap.className = result.gap96 >= 0 ? 'pos' : 'neg';
+    gap.className = gap96 >= 0 ? 'pos' : 'neg';
     gap.removeAttribute('title');
-    gap.replaceChildren(el('span', result.gap96 >= 0 ? '高出 96% 线' : '离 96% 还差'), el('b', signed(result.gap96*100) + '%'));
+    gap.replaceChildren(el('span', gap96 >= 0 ? '高出 96% 线' : '离 96% 还差'), el('b', signed(gap96*100) + '%'));
   }
-  if ($('method').value === 'P1_prior') gap.append(el('span',signed(result.gapStars) + '★'));
+  // The D quantiles correct accuracy only. The P1 star gap can have the opposite sign.
+  if (!repeat && $('method').value === 'P1_prior') gap.append(el('span',signed(result.gapStars) + '★'));
   const max = Math.max(.05,...result.impacts.map(x => Math.abs(x.stars)));
   const effects = $('impacts');
   for (const [index,impact] of result.impacts.entries()) {
@@ -524,6 +580,7 @@ $('acc-current').onclick = () => setBasis(false);
 $('acc-peak').onclick = () => setBasis(true);
 $('acc-stable').onclick = () => setLazer(false);
 $('acc-lazer').onclick = () => setLazer(true);
+$('use-retry').onchange = refreshRetry;
 $('method').onchange = updatePredictions;
 $('dan-group').onchange = dan;
 $('dan-help').onclick = () => {

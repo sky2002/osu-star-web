@@ -61,7 +61,7 @@
       <div class="estimate-stats">
         <span>加权 <b id="weighted"></b> + Bonus <b id="bonus"></b></span>
         <span class="estimate-bps"><b id="bp1"></b> <b id="bp100"></b></span>
-        <p id="estimate-note" hidden>按好状态（+0.58★）估的参考上限，平时未必打得到</p>
+        <p id="estimate-note" hidden>按好状态（+0.58★）估的参考上限，平时未必打得到；这里不计同谱复打。</p>
       </div>
       <button class="soft" id="load-rates">加载 HT / DT 算全 Mod（约 6.90 MB）</button>
       <div id="mod-mix" hidden>
@@ -115,10 +115,12 @@
           </div>
           <small id="pp-basis-note"></small>
         </div>
+        <label id="retry-option" hidden><input type="checkbox" id="use-retry" aria-describedby="retry-note" checked>已打谱按复打预测</label>
         <label><input type="checkbox" id="exclude-played">排除已打过的谱</label>
         <label title="只显示你的偏科能帮你拉高 ACC 的谱"><input type="checkbox" id="boost">只看偏科加分谱</label>
         <button class="text" id="help"><i data-icon="help"></i>计算说明</button>
       </div>
+      <small id="retry-note" role="status"></small>
     </section>
     <section class="row heading list-head" aria-label="推荐结果">
       <h2><i data-icon="layers"></i>推荐谱面<span id="total" class="badge"></span></h2>
@@ -136,6 +138,7 @@
   <dialog id="info">
     <div class="row heading"><h2>推荐怎么算？</h2><button class="close" data-close aria-label="关闭">×</button></div>
     <p><strong>1. 预计 ACC 怎么来的</strong><br>根据你的 96% 水平和四轴偏科，推算每张谱的常态发挥。「当前水平」看现在上手稳吃哪些图；「历史巅峰」按你历史最强那段时间的水平来估（仍是常态发挥，不是反复凹出来的最高分 PB）。切换只影响本页推荐，不改偏科和档案；手记里的手感校准只调整当前水平，试看模式默认无偏科。</p>
+    <p><strong>已打谱按复打预测</strong><br>在「当前水平」下，勾选后会参考本机同谱同倍速的上次完赛 V1 准度和隔了多久，微调列表排序和常态总 PP。标着「复打」的卡片会附带平时大概率打到的范围（常见完赛范围）和原来的常规预计。复打只看真实完赛记录，不是保证重打必涨分；手填和没打完的局不计入，没打过就照常预测。历史巅峰、试看模式和总 PP 的「发挥上沿」都不计复打；「排除已打过的谱」只影响下面列表，常态总 PP 仍会算上已打过的谱。</p>
     <p><strong>2. PP 和客户端口径</strong><br>stable 和 lazer 都用 320 准度、官方 SR 和物件数算 PP，lazer 还会算长条尾判。把 ScoreV1 换成 320 准度时，会看谱面 OD、键型和你在这端的彩黄比——同样准度下，叠图往往更彩，stable 的长条图更容易出黄。<br>界面上 stable 显示 ScoreV1，lazer 显示 305 准度（由 V1 和 320 准度按权重直接换算）。「最低预计 ACC」按当前显示的准度来筛，常态 V1 不到 88% 的谱会自动跳过。</p>
     <p><strong>3. 星差和偏科怎么看</strong><br>V5 谱面星对所有人都一样；卡片上的星差是「官方 SR − V5 谱面星」，越正说明官方标星越高、相对越容易出 PP。「偏科主因」标出影响最大的一项：绿字对你有利（吃到强项，或这张谱少你的短板），红字对你不利（踩到短板，或没吃到强项）。勾选「只看偏科加分谱」会只留四项合起来帮你提分的图。<br><span id="pp-jack"></span></p>
     <p><strong>4. 收录范围与误差说明</strong><br>只收录常规 4K Ranked 谱，已排除 SV 变速谱、故事板谱和超出模型范围的谱；「排除已打过的谱」按谱面与倍速严格对应。离线官方 SR 版本 <span id="sr-version"></span>，目录截至 <span id="cutoff"></span>。实际结算 PP 还会受你本局彩黄比（320/300 分布）和官方 PP 算法更新影响。</p>
@@ -161,6 +164,12 @@
       <div class="links">
         <a class="button official" target="_blank" rel="noopener noreferrer">osu! 官网 ↗</a>
         <a class="button curve">看曲线</a>
+      </div>
+      <div class="retry-detail" hidden>
+        <span class="badge">复打</span>
+        <span class="retry-last"></span>
+        <span class="retry-range"></span>
+        <span class="retry-base"></span>
       </div>
     </article>
   </template>

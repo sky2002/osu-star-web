@@ -3,6 +3,10 @@ import {DEFAULT_PARAMS, evaluateM1, historicalPeak, normalizeParams} from '../..
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 const fraction = x => Number.isFinite(x) && x >= 0 && x <= 1;
 const EPS = 1e-12;
+// r11 applies only to rice. LN keeps the frozen model's slope and top_k.
+const RICE_MIN_SLOPE = 0.87;
+const RICE_TOP_K = 100;
+const RICE_DECAY = 0.95;
 
 // Right-sided interval search shared by the increasing link and the rulers.
 function interval(knots, z) {
@@ -118,7 +122,7 @@ const reformIntro = new Set([
 ]);
 const courseTerms = /\b(?:dan|courses?)\b|\d+(?:st|nd|rd|th)?\s*dan\b|段位|整段|考段/i;
 
-/** Qualifying readings before duplicate songs, top 20 and outlier removal. */
+/** Qualifying readings before song deduplication, ranking and outlier removal. */
 export function creditPlay(play, model, catalog, params = DEFAULT_PARAMS) {
   const md5 = play.md5?.toLowerCase(), r = model.params;
   if (!eligible(play, r, catalog, md5) || Object.hasOwn(model.official, md5) || reformIntro.has(md5)) return [];
@@ -140,15 +144,17 @@ export function creditPlay(play, model, catalog, params = DEFAULT_PARAMS) {
   const bar = !ln ? r.rice_bar : usedV1Fallback ? r.ln_bar_v1_fallback : r.ln_bar_v2;
   const cut = !ln ? r.rice_cut : usedV1Fallback ? r.ln_cut_v1_fallback : r.ln_cut_v2;
   if (acc + EPS < cut) return [];
-  const inc = model.pub_scale_a * (invertM1(acc, params) - invertM1(bar, params)) / s;
+  const h = model.pub_scale_a * (invertM1(acc, params) - invertM1(bar, params));
+  const inc = h / (!ln && h > 0 ? Math.max(s, RICE_MIN_SLOPE) : s);
   // Catalog groups are integers (including zero), local identities strings.
   const song = chart.songGroup ?? (chart.songKey || md5);
   const readings = [];
   for (const k of keys) {
     if (k === 3 && chart.dur / play.rate < r.stamina_dur_s) continue;
     const ruler = model.rulers[k], base = grade(ruler, z);
-    let delta = clamp(grade(ruler, z + inc) - base, -r.delta_cap, r.delta_cap);
-    if (k === 0 && delta > 0) delta *= r.jack_pos_damp;
+    const raw = grade(ruler, z + inc) - base;
+    const delta = ln ? clamp(raw, -r.delta_cap, r.delta_cap)
+      : h > 0 ? r.delta_cap * Math.tanh(raw / r.delta_cap) : Math.max(raw, -r.delta_cap);
     const credited = clamp(base + delta, 1, ruler.cap);
     readings.push({k, song, play, base, delta, credited, acc, source, usedV1Fallback});
   }
@@ -169,6 +175,44 @@ function officialClear(play, item, rules) {
 }
 
 const mean = rows => rows.reduce((sum, row) => sum + row.credited, 0) / rows.length;
+const descending = (a, b) => b.credited - a.credited;
+
+function keepBest(bucket, key, row) {
+  const old = bucket.get(key);
+  if (!old || row.credited > old.credited) bucket.set(key, row);
+}
+
+function displayRow(row, reason, weight = 0) {
+  return {...row, counted:reason === 'counted', reason, weight, contribution:weight * row.credited};
+}
+
+function riceScore(ranked, {have, status, fallbackGrade}, cap) {
+  const tailWeight = RICE_DECAY ** have, songWeight = 1 - tailWeight;
+  const tailContribution = tailWeight * (fallbackGrade ?? 0);
+  let sum = 0;
+  const eligibleRows = ranked.map((row, i) => {
+    if (i >= have) return displayRow(row, i < RICE_TOP_K ? 'stray' : 'overflow');
+    const entry = displayRow(row, 'counted', (1 - RICE_DECAY) * RICE_DECAY ** i);
+    sum += entry.contribution;
+    return entry;
+  });
+  const grade = fallbackGrade == null ? (status === 'sparse' ? null : sum / songWeight)
+    : have === 0 ? fallbackGrade : clamp(sum + tailContribution, 1, cap);
+  return {mode:'pp95_tail', grade, songWeight, tailWeight, tailContribution,
+    eligibleRows, eligibleCount:eligibleRows.length};
+}
+
+function lnDisplay(rates, winners, ranked, {rows, have, status}, limit) {
+  // Match the actual winning objects, even when rates tie or displace a song
+  // beyond the first 20 display positions. Leave the scoring rows untouched.
+  const counted = new Set(rows), top = new Set(ranked.slice(0, limit));
+  return [...rates.values()].sort(descending).map(row => {
+    if (status === 'sparse') return displayRow(row, 'sparse');
+    if (counted.has(row)) return displayRow(row, 'counted', 1 / have);
+    if (winners.get(row.song) !== row) return displayRow(row, 'same_song_rate');
+    return displayRow(row, top.has(row) ? 'stray' : 'outside_top20');
+  });
+}
 
 // Some grades have two different official songs for the same subject.
 function better(clear, old) {
@@ -179,6 +223,7 @@ function better(clear, old) {
 export function calculateDan5(plays, profile, model, catalog, params = DEFAULT_PARAMS) {
   const peak = peakProfile(profile, params);
   const r = model.params, buckets = Array.from({length:5}, () => new Map());
+  const lnRates = new Map();
   const passed = new Map(), highest = Array(6).fill(null);
   for (const play of plays) {
     const md5 = play.md5?.toLowerCase();
@@ -192,12 +237,16 @@ export function calculateDan5(plays, profile, model, catalog, params = DEFAULT_P
       continue;
     }
     for (const row of creditPlay(play, model, catalog, params)) {
-      const bucket = buckets[row.k], old = bucket.get(row.song);
-      if (!old || row.credited > old.credited) bucket.set(row.song, row);
+      keepBest(buckets[row.k], row.song, row);
+      if (row.k === 4) {
+        const key = `${typeof row.song}:${row.song}@${Math.round(play.rate * 10000)}`;
+        keepBest(lnRates, key, row);
+      }
     }
   }
   const skills = buckets.map((bucket, k) => {
-    const rows = [...bucket.values()].sort((a, b) => b.credited - a.credited).slice(0, r.top_k);
+    const ranked = [...bucket.values()].sort(descending);
+    const rows = ranked.slice(0, k === 4 ? r.top_k : RICE_TOP_K);
     if (rows.length > r.quorum) {
       const floor = mean(rows.slice(0, 5)) - r.stray_gap + EPS;
       while (rows.length > r.quorum && rows.at(-1).credited <= floor) rows.pop();
@@ -206,8 +255,11 @@ export function calculateDan5(plays, profile, model, catalog, params = DEFAULT_P
     const status = have < r.quorum ? 'sparse' : have < r.rough_threshold ? 'rough' : 'reference';
     const fallbackZ = project(peak, model.probes.skills[k], model, params);
     const fallbackGrade = fallbackZ == null ? null : grade(model.rulers[k], fallbackZ);
-    return {grade:status === 'sparse' ? fallbackGrade : mean(rows), have, status, rows,
-      fallbackZ, fallbackGrade, official:highest[k]};
+    const sample = {have, status, rows, fallbackZ, fallbackGrade, official:highest[k]};
+    if (k < 4) return {...sample, ...riceScore(ranked, sample, model.rulers[k].cap)};
+    const eligibleRows = lnDisplay(lnRates, bucket, ranked, sample, r.top_k);
+    return {...sample, grade:status === 'sparse' ? fallbackGrade : mean(rows),
+      mode:'top20_equal', eligibleRows, eligibleCount:eligibleRows.length};
   });
   const z = project(peak, model.probes.course, model, params);
   const course = {z_dan_pub:z, grade:z == null ? null : grade(model.rulers[5], z), official:highest[5]};
