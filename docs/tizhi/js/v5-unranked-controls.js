@@ -135,7 +135,7 @@ export function controls(context) {
     update();
     paint(active.stats);
     try {
-      const {runUnranked} = await import('./v5-unranked.js');
+      const {runUnranked} = await import('./v5-unranked.js?v=20261231i');
       signal.throwIfAborted();
       const result = await runUnranked(source, {
         store:context.store, params:context.params, mode:pending.checked ? 'pending' : 'all', signal,

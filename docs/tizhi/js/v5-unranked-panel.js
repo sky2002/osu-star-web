@@ -12,7 +12,7 @@ export function wireUnranked(context) {
   };
   async function loadControls() {
     try {
-      const {controls} = await import('./v5-unranked-controls.js');
+      const {controls} = await import('./v5-unranked-controls.js?v=20261231i');
       update ??= controls(context);
       update(pending || rescan);
     } catch { notice('无法加载本地批算面板，请刷新后重试。', true); }

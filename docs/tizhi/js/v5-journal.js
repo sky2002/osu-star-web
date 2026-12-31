@@ -224,7 +224,7 @@ export function createJournal(context) {
     if (dan5) return dan5(state, view);
     $('dan5').hidden = true;
     if (!state.matched) return view;
-    return import('./v5-dan5-panel.js').then(({createDan5Panel}) => {
+    return import('./v5-dan5-panel.js?v=20261231i').then(({createDan5Panel}) => {
       if (ticket !== revision) return;
       dan5 = createDan5Panel(context);
       return dan5(state, view);

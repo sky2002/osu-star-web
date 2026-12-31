@@ -6,14 +6,14 @@
   "odSource": "file",
   "source": {
     "version": "v5-catalog-r1",
-    "anchor_list_frozen": "2026-11-23",
-    "sha256": "24bdbb81f6ecd99598f4bf4abf3ead2ee03b02552e003e93e2784ecb31767fe6",
+    "anchor_list_frozen": "2026-12-31",
+    "sha256": "a23205ce818c88d5be57c6028efbdea0ef3f7f79b37b8c0bfb8b39a6de8298e0",
     "model": "s17",
     "weights_sha256": "da70da5a76bb01d3ec0caa6c230723e55676fc82a4dd4348d6ba640fa9537591"
   },
   "audit": {
-    "scored": 95,
-    "expected": 95,
+    "scored": 97,
+    "expected": 97,
     "gap": 0.05
   },
   "groups": [
@@ -206,7 +206,7 @@
     }
   ],
   "reformSingles": {
-    "label": "REFORM 官方单曲",
+    "label": "REFORM 单曲",
     "entries": [
       {
         "id": "single-1st-tech",
@@ -557,16 +557,28 @@
         "z_dan_pub": 9.536704970660509
       },
       {
-        "id": "single-zeta-tech",
-        "label": "REFORM Finalmaps [Analepsy - Apocalyptic Premonition ( 1.05x // cut ) ~ Zeta Tech ~]",
+        "id": "single-zeta-jack",
+        "label": "REFORM SAMPLE Pack 4 [JACK - Vertex Beta] (emik)",
         "dan": "zeta",
-        "z_dan_pub": 10.220097650442414
+        "z_dan_pub": 9.739751918646519
+      },
+      {
+        "id": "single-zeta-tech",
+        "label": "REFORM SAMPLE Pack 4 [TECH - Weird Autumn] (emik)",
+        "dan": "zeta",
+        "z_dan_pub": 9.937730171190145
       },
       {
         "id": "single-zeta-speed",
-        "label": "REFORM Finalmaps [Manabu Namiki - ]-[|/34<#! ~ Zeta Speed ~]",
+        "label": "REFORM SAMPLE Pack 4 [SPEED - Finixe] (emik)",
         "dan": "zeta",
-        "z_dan_pub": 10.177444429416964
+        "z_dan_pub": 9.95332801160693
+      },
+      {
+        "id": "single-zeta-stamina",
+        "label": "REFORM SAMPLE Pack 4 [STAMINA - Angel Dust] (emik)",
+        "dan": "zeta",
+        "z_dan_pub": 10.70336670986648
       }
     ]
   }

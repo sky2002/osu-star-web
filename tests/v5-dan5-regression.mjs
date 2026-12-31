@@ -94,7 +94,7 @@ test('loose files, archives and directory scans retain good descriptions after b
 test('a rejected manifest, model or chart table can be retried in the same page', async t => {
   const {loadDan5Model, loadDan5Catalog} = await import('../docs/tizhi/js/v5-dan5-catalog.js?retry');
   const read = Response.prototype.arrayBuffer;
-  const failOnce = new Set([1941, 47730, 205036]);
+  const failOnce = new Set([1941, 47445, 205071]);
   t.mock.method(Response.prototype, 'arrayBuffer', async function () {
     const bytes = await read.call(this);
     if (failOnce.delete(bytes.byteLength)) new Uint8Array(bytes)[0] ^= 1;
@@ -105,4 +105,20 @@ test('a rejected manifest, model or chart table can be retried in the same page'
   assert.equal((await loadDan5Model()).schema, model.schema);
   await assert.rejects(loadDan5Catalog(), /catalog-dan5\.bin\.gz.*SHA-256/);
   assert.equal((await loadDan5Catalog()).md5Index.size, catalog.md5Index.size);
+});
+
+test('adjacent gap differences up to 5 ms count as equal rhythm without hiding real polyrhythms', () => {
+  const make = gaps => {
+    let t = 1000;
+    const rows = [`64,192,${t},1,0`];
+    gaps.forEach((g, i) => {
+      t += g;
+      rows.push(`${64 + 128 * ((i + 1) % 4)},192,${t},1,0`);
+    });
+    return analyzeDan5(header + rows.join('\n'), model.geom5);
+  };
+  const jitter = make(Array.from({length:80}, (_, i) => i % 2 ? 29 : 34)); // |34-29| = 5 ms
+  const poly = make(Array.from({length:80}, (_, i) => i % 2 ? 28 : 34));   // |34-28| = 6 ms (> 5 ms)
+  assert.deepEqual(jitter.features.slice(33, 36), [0, 0, 0]);
+  assert.ok(poly.features[33] > 0.9 && poly.features[35] > 0.9);
 });

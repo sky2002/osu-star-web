@@ -44,8 +44,9 @@ export function gapCoeffsFor({ client = 'stable', rate = 1, mod = null } = {}) {
   return isDt ? GAP_SQRT_COEFFS.stableDt : GAP_SQRT_COEFFS.stableNm;
 }
 
+const CAP = .012, ROOT = Math.sqrt(.2);
 const clip = (x, lo, hi) => Math.max(lo, Math.min(x, hi));
-const clipDelta = delta => clip(delta, -.012, .012);
+const clipDelta = delta => clip(delta, -CAP, CAP);
 
 export function gapSqrtRaw(acc, coeffs) {
   const loss = 1 - clip(Number.isFinite(acc) ? acc : 0, 0, 1);
@@ -72,10 +73,35 @@ export function expectedGapG2c(v1, map, client) {
   return gapSqrtRaw(v1, gapCoeffsFor({client, rate:map.rate})) + chartGapCorrection(map, client);
 }
 
-export function convertV1G2c(v1, map, client, deltaU = 0) {
-  const app = Math.max(0, v1 - Math.max(0, expectedGapG2c(v1, map, client) + clipDelta(deltaU)));
+const bound = (base, drop) => drop >= base ? (1 - 1e-6) * base / drop : 1;
+
+// Guard the decoded S1 residual again after int16 rounding. Keep the square-root
+// coefficient positive, the slope at .8 positive and A320 above zero at +CAP.
+export function expectedGap(v1, map, client) {
+  const {rate, ratioS1:h} = map;
+  if (h?.length !== 6 || (rate !== .75 && rate !== 1 && rate !== 1.5)) return expectedGapG2c(v1, map, client);
+  for (let j = 0; j < 6; j++) if (!Number.isFinite(h[j])) return expectedGapG2c(v1, map, client);
+  const i = client === 'lazer' ? 3 : 0, h0 = h[i], h1 = h[i + 1], h2 = h[i + 2];
+  const q = gapCoeffsFor({client, rate}), correction = chartGapCorrection(map, client);
+  const scale = Math.min(1, bound(q[1], -h1),
+    bound(1 + q[2] + q[1] / (2 * ROOT), -h2 - h1 / (2 * ROOT)),
+    bound(.8 - CAP - (gapSqrtRaw(.8, q) + correction), h0 + ROOT * h1 + .2 * h2));
+  const loss = 1 - clip(v1, 0, 1);
+  return gapSqrtRaw(v1, q) + correction + scale * h0 + scale * h1 * Math.sqrt(loss) + scale * h2 * loss;
+}
+
+function convertGap(v1, gap, client, deltaU) {
+  const app = Math.max(0, v1 - Math.max(0, gap + clipDelta(deltaU)));
   const display = client === 'lazer' ? v1 - (v1 - app) * 16 / 61 : v1;
   return {app, display};
+}
+
+export function convertV1G2c(v1, map, client, deltaU = 0) {
+  return convertGap(v1, expectedGapG2c(v1, map, client), client, deltaU);
+}
+
+export function convertV1(v1, map, client, deltaU = 0) {
+  return convertGap(v1, expectedGap(v1, map, client), client, deltaU);
 }
 
 // A negative gap residual means more MAXs and a higher 320 ACC.
@@ -86,7 +112,7 @@ export function estimateGapOffset(plays, client, mapForPlay) {
     if (ratioClient !== client || !Number.isFinite(v1) || !Number.isFinite(app) ||
         v1 < .8 || v1 > 1 || app < 0 || app > v1) continue;
     const map = mapForPlay(play);
-    if (map) residuals.push(v1 - app - expectedGapG2c(v1, map, client));
+    if (map) residuals.push(v1 - app - expectedGap(v1, map, client));
   }
   const count = residuals.length;
   if (!count) return {deltaU:0, count};
@@ -107,7 +133,7 @@ export function localLazerDeltaU(plays) {
 // Each effect compares two predictions on the same chart. The conversion
 // is nonlinear, so converting a percentage-point difference alone is invalid.
 export function lazerAccuracy(v1, map, deltaU = 0) {
-  const display = value => convertV1G2c(value, map, 'lazer', deltaU).display;
+  const display = value => convertV1(value, map, 'lazer', deltaU).display;
   const acc = display(v1);
   return {acc, difference:effect => acc - display(v1 - effect)};
 }

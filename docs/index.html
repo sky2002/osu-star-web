@@ -9,9 +9,9 @@
   <script>try{document.documentElement.dataset.theme=localStorage.getItem('v5-theme')||''}catch{}</script>
   <title>四轨星图 · osu!mania 4K 谱面评星 V5</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="css/v5.css?v=20261231g">
-  <link rel="stylesheet" href="css/v5-chart.css?v=20261231g">
-  <link rel="stylesheet" href="css/v5-acc-curve.css?v=20261231g">
+  <link rel="stylesheet" href="css/v5.css?v=20261231i">
+  <link rel="stylesheet" href="css/v5-chart.css?v=20261231i">
+  <link rel="stylesheet" href="css/v5-acc-curve.css?v=20261231i">
 </head>
 <body>
   <header id="header"></header>
@@ -147,12 +147,13 @@
           <div id="acc-info" class="help-info muted" hidden>
             <p><strong>预计 ACC 看的是常态发挥，不是反复凹出来的最高分（PB）。</strong>选「当前」看现在上手大概稳打多少；选「巅峰」按你历史最强那段时间的水平来估，仍保留你的四轴偏科。切换后曲包清单的预计 ACC 也会跟着变，但不会改动你的本机档案。</p>
             <p><strong>按同谱复打预测</strong>默认开启，只在「当前」和标准预测下生效。本机有这张谱同倍速的真实完赛记录时，会参考上次 V1 准度和隔了多久来微调预计，并给出平时大概率（约八成）会打到的完赛范围。复打只看真实完赛记录，不是保证重打必涨分；手填和没打完的局不计入，没打过就照常预测。曲包清单按原速查记录，四轴偏科和水平曲线仍按常规预计展示。</p>
-            <p>「V1」是 stable 常规准度。「lazer 305」会结合谱面 OD、键型和你在 lazer 的彩黄比，换算成游戏里显示的 305 准度。只切显示，不改谱面星数和本地档案。</p>
+            <p>「V1」是 stable 常规准度。「lazer 305」会结合谱面 OD、键型和你在 lazer 的彩黄比，换算成游戏里显示的 305 准度。从 PP 推荐进入时，同谱同速还会沿用该卡片的逐音特征控彩修正。若卡片按发挥上沿或不同的复打规则估算，主数字会标明 PP 推荐档位，水平曲线仍展示常规预计。</p>
             <p><strong>谱面星数人人一样，个人星差只用来算你自己的预计 ACC。</strong>前面带「少」字（如「少四连振指」）表示这张谱里这类键型比常见谱少——少你的短板会帮你加分，少你的强项则会略降一点。</p>
             <p>单看每一行是这项键型单独帮你拉高或拉低了多少，四项之间有联动不能直接硬加；真正算进预计 ACC 的总偏科看最下面那行「四项净偏科合计」。「+微量 / -微量」代表变化不到 0.005；预计低于 88% 时，因为平时大多只留过关成绩，实际准度可能掉得更狠。</p>
             <p id="acc-jack"></p>
           </div>
           <div id="cold">
+            <p id="pp-preview" hidden></p>
             <div aria-hidden="true" class="lanes"><b></b><b></b><b></b><b></b><i data-icon="user"></i></div>
             <h3>这张谱，我平时大概能打多少？</h3>
             <p class="muted">手填 1–5 张最近打过的谱，或导入本地成绩，看看常态发挥预计能出多少 ACC、离 96% 还差多远。</p>
@@ -202,8 +203,8 @@
             <select id="dan-group" aria-label="段位参照"><option value="reform">Reform 整段</option><option value="reformSingles">Reform 单曲</option><option value="ln">LN 整段</option></select>
           </div>
           <p id="dan"></p>
-          <p class="muted small">对照 95 张段位参考谱 · 与谱面星分开算，仅供参考</p>
-          <p class="muted small" id="dan-info" hidden>谱面星和段位估算是两套分开算的结果：谱面星看稳打 96% 有多难，段位估算看这张谱的体感接近哪个社区段位（对照 95 张参考谱推算）。段位只作参考，不会影响谱面星数（进阶工具里对应的原始分叫 star_pub 和 z_dan_pub）。</p>
+          <p class="muted small">对照 97 张段位参考谱 · 与谱面星分开算，仅供参考</p>
+          <p class="muted small" id="dan-info" hidden>谱面星和段位估算是两套分开算的结果：谱面星看稳打 96% 有多难，段位估算看这张谱的体感接近哪个社区段位（对照 97 张参考谱推算，ζ 整段和四首单曲均取 emik 版）。段位只作参考，不会影响谱面星数（进阶工具里对应的原始分叫 star_pub 和 z_dan_pub）。</p>
         </section>
       </div>
     </div>
@@ -255,6 +256,6 @@
     <pre id="payload"></pre>
     <button class="primary" id="download">下载 JSON</button>
   </dialog>
-  <script type="module" src="js/v5/app.js?v=20261231g"></script>
+  <script type="module" src="js/v5/app.js?v=20261231i"></script>
 </body>
 </html>

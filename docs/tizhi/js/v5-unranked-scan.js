@@ -191,7 +191,7 @@ export async function scanDirectory(source, {
   await import('./scores-db.js');
   await import('./osr-parser.js');
   const {md5, parseMap} = globalThis.TZ;
-  const describe = await import('./v5-dan5-catalog.js')
+  const describe = await import('./v5-dan5-catalog.js?v=20261231i')
     .then(module => module.loadDan5Describer()).catch(() => null);
   let last = -Infinity, lookup, batch = [], queue = [];
   async function tick() {

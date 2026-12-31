@@ -1,5 +1,5 @@
 import { $, el, notice } from './ui.js';
-import { rateBounds, selectableRates } from './rates.js';
+import { rateBounds, selectableRates } from './rates.js?v=20261231i';
 
 export function wireManual(context, getSelection) {
   const box = $('entries'), dialog = $('manual-dialog');

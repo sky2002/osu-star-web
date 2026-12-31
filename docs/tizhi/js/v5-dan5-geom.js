@@ -186,7 +186,8 @@ function rowPatterns(a, times, mask) {
       sum2 += gap * gap;
       valid++;
       if (lastRatioOK) {
-        const ratio = Math.log2(gap / (times[j - 1] - times[j - 2]));
+        const prevGap = times[j - 1] - times[j - 2];
+        const ratio = Math.abs(gap - prevGap) <= 5 ? 0 : Math.log2(gap / prevGap);
         let bin = 0;
         while (ratio > bounds[bin]) bin++;
         hist[bin]++;

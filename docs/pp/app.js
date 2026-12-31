@@ -2,7 +2,7 @@ import {$, el, icon, setup, signed, starTier} from '../js/v5/ui.js';
 import {AXES, historicalPeak, impactLabel, JACK_DESCRIPTION, profileAtPeak, publicLevel} from '../js/v5/personal-predictor.js';
 import {pendingUnranked, shouldRemindUnranked} from '../js/v5/unranked-reminder.js';
 import {performanceSigma} from './spread.js';
-import {buildPpHistory, verifiedImport} from './history.js?v=20261231g';
+import {buildPpHistory, verifiedImport} from './history.js?v=20261231i';
 
 let worker, state, pendingState, generation = 0, frame, ratesReady = false, loadRates = false;
 let mod = 'nm', client = 'stable', page = 1, basis = 'current', peak;
@@ -79,11 +79,16 @@ function card(row, deltaU) {
   const link = '../#b=' + row.bid + (row.mod === 'nm' ? '' : '&mod=' + row.mod.toUpperCase());
   if (client === 'lazer') {
     curve.href = link + '&client=lazer&od=' + row.od + (basis === 'peak' ? '&basis=peak' : '');
-    // PP uses only the loaded Ranked rates. Keep its offset out of shareable URLs.
-    if (state.profile) curve.onclick = event => {
+    // The PP retry rule and upper estimate can change V1 itself. Capture the
+    // rendered card's mode even if the next worker request is already in flight.
+    const upper = estimateMode === 'upper';
+    curve.onclick = event => {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       try {
-        sessionStorage.setItem('v5-curve-ratio', JSON.stringify({href:curve.href, deltaU}));
+        sessionStorage.setItem('v5-curve-ratio', JSON.stringify({
+          href:curve.href, deltaU, ratioS1:row.ratioS1 ? Array.from(row.ratioS1) : null,
+          v1:row.v1, upper,
+        }));
       } catch { /* The chart page can always estimate from its own local plays. */ }
     };
   } else curve.href = link + (basis === 'peak' ? '&basis=peak' : '');
@@ -238,7 +243,7 @@ function request(number = 1) {
   frame = requestAnimationFrame(() => {
     if (!state) return;
     if (!worker) {
-      worker = new Worker(new URL('./worker.js?v=20261231g', import.meta.url), {type:'module'});
+      worker = new Worker(new URL('./worker.js?v=20261231i', import.meta.url), {type:'module'});
       worker.onmessage = ({data}) => render(data);
       worker.onerror = event => {
         if (event.currentTarget === worker) failure('PP 推荐没加载出来，检查下网络再点重试。');

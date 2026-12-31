@@ -1,6 +1,6 @@
-import {buildRetryIndex, retryKey} from '../js/v5/retry-predictor.js?v=20261231g';
+import {buildRetryIndex, retryKey} from '../js/v5/retry-predictor.js?v=20261231i';
 import {PP_MOD_RATE} from '../js/pp-math.js';
-import {playedKey} from './ratio.js?v=20261231g';
+import {playedKey} from './ratio.js?v=20261231i';
 
 const rates = Object.values(PP_MOD_RATE);
 const fraction = value => Number.isFinite(value) && value >= 0 && value <= 1;

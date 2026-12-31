@@ -7,7 +7,7 @@ export function buildDanScale(refs, group = 'reform') {
   const scale = audit?.scales?.[group]?.s17?.z_dan_pub;
   const { tiers } = scale ?? {};
   if (refs?.version !== 'v5-catalog-r1' || refs.rate !== 1 || refs.odSource !== 'file' ||
-      audit?.scored !== 95 || audit.expected !== 95 || audit.gap !== .05 || !scale?.verified ||
+      audit?.scored !== 97 || audit.expected !== 97 || audit.gap !== .05 || !scale?.verified ||
       !Array.isArray(tiers) || tiers.length < 2 || tiers.some(({ value, pos, label }, i) =>
         !Number.isFinite(value) || !Number.isFinite(pos) || typeof label !== 'string' || !label ||
         (i > 0 && (value - tiers[i - 1].value < audit.gap || pos <= tiers[i - 1].pos)))) {

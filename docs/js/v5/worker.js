@@ -1,4 +1,4 @@
-import { chartRecord, collectCharts } from './worker-files.js';
+import { chartRecord, collectCharts } from './worker-files.js?v=20261231i';
 import { createV5Runtime } from './wasm-loader.js';
 
 const pause = () => new Promise(resolve => setTimeout(resolve, 0));

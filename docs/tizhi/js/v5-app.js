@@ -1,6 +1,6 @@
 import { $, notice, setup } from '../../js/v5/ui.js';
 import { wireImport } from './v5-folders.js';
-import { wireUnranked } from './v5-unranked-panel.js';
+import { wireUnranked } from './v5-unranked-panel.js?v=20261231i';
 
 const charts = new Map();
 let context, local, sample, showJournal, showPending, demoRequest = 0;
@@ -12,7 +12,7 @@ async function render(state) {
   if (!showJournal && !state.total) return;
   try {
     if (!showJournal) {
-      const {createJournal} = await import('./v5-journal.js');
+      const {createJournal} = await import('./v5-journal.js?v=20261231i');
       if (state !== (sample ?? local)) return;
       showJournal ??= createJournal(context);
     }

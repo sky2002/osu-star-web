@@ -1,4 +1,4 @@
-import {scanDirectory} from './v5-unranked-scan.js';
+import {scanDirectory} from './v5-unranked-scan.js?v=20261231i';
 
 // One short-lived scanner per user grant. Wait for the page to consume each
 // batch (including IndexedDB lookups) before walking farther into the tree.

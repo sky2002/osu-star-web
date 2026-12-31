@@ -1,5 +1,5 @@
 import { DEFAULT_PARAMS, evaluateM1, predictAccuracy, publicLevel } from './personal-predictor.js';
-import { lazerAccuracy } from './rates.js';
+import { lazerAccuracy } from './rates.js?v=20261231i';
 
 // replay-spread-r1: median within-player single-play standard deviation, in public stars.
 const spread = .28;
@@ -29,7 +29,7 @@ export function curveSegments(acc, min, max) {
   ].filter(part => part.from < part.to);
 }
 
-export function buildAccCurve({rating, player, params = DEFAULT_PARAMS, method, useLazer, od, rate = 1, deltaU}) {
+export function buildAccCurve({rating, player, params = DEFAULT_PARAMS, method, useLazer, od, rate = 1, ratioS1, deltaU}) {
   if (!rating) return null;
   const {s = 1, star_hm, star_pub} = rating;
   const anchor = star_pub ?? publicLevel(star_hm, params);
@@ -37,7 +37,7 @@ export function buildAccCurve({rating, player, params = DEFAULT_PARAMS, method, 
   const pub = params.star_field === 'star_pub';
   const scale = pub ? 1 : params.pub_scale_a;
   const offset = pub ? 0 : params.pub_scale_b;
-  const map = {rating, od, rate};
+  const map = {rating, od, rate, ratioS1};
   const display = acc => useLazer ? lazerAccuracy(acc, map, deltaU).acc : acc;
   const m1 = eta => evaluateM1(eta, params);
   // Center on the published star to avoid rounding differences between the two stored scales.

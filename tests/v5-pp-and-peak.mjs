@@ -544,11 +544,13 @@ test('real W8 × PP join, exact HT/DT out11, lazy 16 shards, filters, ordered pa
   assert.equal(ht.length, 18664);
   assert.equal(dt.length, 18664);
   assert.equal(all.length, 55988);
+  assert.equal(new Set(all.map(m => m.slot)).size, all.length);
   assert.equal(await library('ht'), ht);
   assert.equal(await library('dt'), dt);
   assert.deepEqual(paths.filter(p => p.includes('by-md5')).map(p => p.split('/').pop()).sort(),
     Array.from('0123456789abcdef', c => c + '.bin.gz'));
-  for (const file of ['pp-index.json.gz','lookup.bin.gz','catalog-metadata.json.gz']) {
+  for (const file of ['pp-index.json.gz','lookup.bin.gz','catalog-metadata.json.gz',
+    'ratio-s1-manifest.json','ratio-s1-int16.bin.gz']) {
     assert.equal(paths.filter(p => p.endsWith(file)).length, 1);
   }
   const target = nm.find(row => row.bid === 193127);
@@ -570,7 +572,10 @@ test('real W8 × PP join, exact HT/DT out11, lazy 16 shards, filters, ordered pa
     near(score(map.rating), predictAccuracy(player, map.rating, {params}).acc);
   }
   if (bridge) {
-    const grouped = [...Map.groupBy(all, m => m.bid).values()];
+    // The historical bridge has no S1 residuals. Keep its full-inventory
+    // totals as a regression test of the no-table path.
+    const g2c = all.map(({ratioS1, ...map}) => map);
+    const grouped = [...Map.groupBy(g2c, m => m.bid).values()];
     let error = 0;
     for (const client of ['stable','lazer']) {
       const du = client === 'stable' ? -.003 : .004;
@@ -582,7 +587,7 @@ test('real W8 × PP join, exact HT/DT out11, lazy 16 shards, filters, ordered pa
       }
       for (const upper of [false,true]) {
         const snapshot = upper ? {...player,level:player.level+B1} : player;
-        const {total} = estimateTotalPp(all, snapshot, params, {client,deltaU:du});
+        const {total} = estimateTotalPp(g2c, snapshot, params, {client,deltaU:du});
         const ref = bridge.total(grouped, player, params, client, du, upper, 1000);
         error = Math.max(error, Math.abs(total - ref));
       }
@@ -600,8 +605,12 @@ test('real W8 × PP join, exact HT/DT out11, lazy 16 shards, filters, ordered pa
     const rows = first.results.concat(second.results);
     const scores = list.map(map => {
       const acc = score(map.rating);
+      // The frozen table has no active guards. Apply its stable residual
+      // directly so sorting and totals are checked independently of the scorer.
+      const [h0,h1,h2] = map.ratioS1, t = 1 - acc;
+      const gap = expectedGapG2c(acc, map, 'stable') + h0 + h1 * Math.sqrt(t) + h2 * t;
       return {bid:map.bid, mod:map.mod, rate:map.rate, acc,
-        pp:maniaPp(map.sr, (bridge?.convert ?? convertV1G2c)(acc, map, 'stable').app, map.nObj)};
+        pp:maniaPp(map.sr, Math.max(0, acc - Math.max(0, gap)), map.nObj)};
     }).filter(r => r.acc >= .88 && r.pp > 0).sort((a,b) => b.pp-a.pp || a.bid-b.bid || a.rate-b.rate);
     const reference = scores.filter(r => r.acc >= .95);
     assert.equal(first.total, reference.length);
@@ -678,7 +687,7 @@ function bruteTotal(best, bid, pp) {
 test('logarithmic gain matches rebuilding the top 1000, including the bonus and displaced scores', t => {
   let seed = 17, error = 0, cases = 0;
   const random = () => (seed = (1664525 * seed + 1013904223) >>> 0) / 2**32;
-  for (const n of [0,1,2,30,999,1000,1001,1379]) {
+  for (const n of [0,1,2,30,999,1000,1001,1379,3200]) {
     const inventory = [], history = new Map(), best = new Map();
     for (let i = 0; i < n; i++) {
       const m = {...rankedMap(i), sr:3+random()*6};
@@ -1078,11 +1087,15 @@ test('PP worker reuses estimates across modes and filters, recomputing personal 
   const old = new Map([[target.playedKey,{lastAcc:.9,lastTs:10,stable:{v1:.9,app:.86}}]]);
   const before = await ask({query,nowMs:expiry-1},{params,profile:base,plays:[],history:old,liftStars});
   assert.ok(before.results.find(x => x.bid===first.bid).acc<first.acc);
+  const beforeLazer = await ask({query,client:'lazer',nowMs:expiry-1});
+  assert.deepEqual((await ask({query,nowMs:expiry-1})).results,before.results);
   const afterExpiry = await ask({query,nowMs:expiry});
   assert.equal(afterExpiry.earned,before.earned);
   assert.notEqual(afterExpiry.estimate,before.estimate);
   near(afterExpiry.results.find(x => x.bid===first.bid).acc,first.acc);
   assert.deepEqual(afterExpiry.estimate,reset.estimate);
+  const afterLazer = await ask({query,client:'lazer',nowMs:expiry});
+  assert.ok(afterLazer.results.find(x => x.bid===first.bid).acc > beforeLazer.results.find(x => x.bid===first.bid).acc);
   assert.equal((await ask({query,nowMs:expiry+1000})).estimate,afterExpiry.estimate);
   const restored = await ask({query},{params,profile:base,plays:[],liftStars});
   near(restored.results.find(x => x.bid === first.bid).acc, first.acc);

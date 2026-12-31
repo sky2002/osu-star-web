@@ -115,7 +115,7 @@ export function createCounter({ store = localStore(), draw = renderCard, curve, 
 
 export async function loadDanScale(fetchFile = globalThis.fetch) {
   const res = await fetchFile(new URL('./dan-references-v5.json', import.meta.url),
-    { mode: 'same-origin', redirect: 'error' });
+    { mode: 'same-origin', redirect: 'error', cache: 'no-cache' });
   if (!res.ok) throw new Error('无法读取段位参照');
   return buildDanScale(await res.json());
 }

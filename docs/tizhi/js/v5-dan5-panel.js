@@ -2,7 +2,7 @@ import {$, el} from '../../js/v5/ui.js';
 import {pendingUnranked} from '../../js/v5/unranked-reminder.js';
 import {needsDan5Scan} from './v5-chart-flags.js';
 import {chartName} from './v5-chart-name.js';
-import {loadDan5Catalog, loadDan5Model} from './v5-dan5-catalog.js';
+import {loadDan5Catalog, loadDan5Model} from './v5-dan5-catalog.js?v=20261231i';
 import {calculateDan5, formatDan} from './v5-dan5-engine.js';
 import {withDan5Ratings} from './v5-import.js';
 

@@ -346,7 +346,7 @@ export function createV5Catalog({
       const rating = block.read(md5, tick(rate))
       if (rating?.s > 0) ratings.push({bid: beatmapId, rating})
     }
-    return {source: info.config.v4_sha256, ratings}
+    return {source: info.config.v4_sha256, versionKey: info.version_key, ratings}
   }
 
   async function search(query, { limit = 50, offset = 0, throwOnFailure = false } = {}) {

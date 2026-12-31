@@ -73,6 +73,39 @@ def retry_catalog(page, base):
     assert page.get_attribute("#pp-estimate", "data-scope") == "all"
 
 
+def retry_ratio_s1(page, base):
+    # Keep lengths unchanged so each retry must reject a bad digest, including
+    # a syntactically valid manifest. A failed download must never enter cache.
+    for index, path in enumerate(pp["RATIO_FILES"]):
+        data = bytearray((e2e.DOCS / path.lstrip("/")).read_bytes())
+        if path.endswith(".json"):
+            data[-1] = ord(" ")
+        else:
+            data[-1] ^= 1
+
+        # A rejected digest terminates the worker. Let its parallel index
+        # reads finish first so the injected failure cannot abort their sockets.
+        pending = []
+        page.route("**" + path + "*", lambda route: pending.append(route), times=1)
+        with page.expect_event("requestfinished", predicate=lambda req: pp["PP_INDEX"] in req.url):
+            if index:
+                page.click("#retry")
+            else:
+                with page.expect_event("requestfinished", predicate=lambda req: "catalog-metadata.json.gz" in req.url):
+                    page.goto(base + "/pp/")
+        deadline = e2e.now() + 5
+        while not pending and e2e.now() < deadline:
+            page.wait_for_timeout(10)
+        assert len(pending) == 1, path
+        pending[0].fulfill(body=bytes(data))
+        error = page.locator("#empty p").filter(has_text=path.rsplit("/", 1)[1])
+        error.wait_for()
+        assert "SHA-256" in error.inner_text()
+        assert not page.locator(pp["CARDS"]).count()
+    page.click("#retry")
+    results(page)
+
+
 if __name__ == "__main__":
     driver = partial(asyncio.create_subprocess_exec, creationflags=subprocess.CREATE_NO_WINDOW)
     with patch("asyncio.create_subprocess_exec", driver), sync_playwright() as pw:
@@ -81,3 +114,6 @@ if __name__ == "__main__":
                 with browser.new_context() as ctx:
                     scenario(ctx.new_page(), site.base)
                     print("PASS", scenario.__name__)
+            with pp["context"](browser, site) as ctx:
+                retry_ratio_s1(ctx.new_page(), site.base)
+                print("PASS", retry_ratio_s1.__name__)

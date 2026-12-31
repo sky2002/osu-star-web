@@ -1,8 +1,8 @@
 import {fetchCachedBytes} from '../../js/v5/wasm-loader.js';
 import {catalogIndex, lookupVersion, lookupSha256} from './v5-chart-flags.js';
 
-const release = '9ef621e5139865985c6126774c2fca568f61600ac081e30f123d26ca2858116c';
-const modelSha256 = 'd26358914de28e5535112a26fe0fc59cd16d40bb9b2ca421e2abc664b07b5fd5';
+const release = '631439e90b61adbd3b8fe97c84360d7c4141fd0cee5785b166ed44827bb849b5';
+const modelSha256 = '0c1166d61d886ed16be2cdaf6c6060d17ac9c313b60043dd985f52a9423a2c68';
 const count = 22668, stride = 12, header = 44;
 const json = bytes => JSON.parse(new TextDecoder().decode(bytes));
 
@@ -32,7 +32,7 @@ const manifest = lazy(async () => {
 
 export const loadDan5Model = lazy(async () => {
   const m = await manifest(), file = m.files['dan5-model.json'];
-  if (file.raw_bytes !== 47730 || file.sha256 !== modelSha256) throw Error('Incompatible dan model release');
+  if (file.raw_bytes !== 47445 || file.sha256 !== modelSha256) throw Error('Incompatible dan model release');
   const model = json(await read(file.filename, file.raw_bytes, file.sha256));
   if (model.catalog_version_key !== lookupVersion || model.schema !== m.schema)
     throw Error('Incompatible dan model');
@@ -43,7 +43,7 @@ export const loadDan5Model = lazy(async () => {
 // for known hashes, including plays at speeds absent from the rating grid.
 export async function loadDan5Describer() {
   const [model, index, {describeDan5}] = await Promise.all([
-    loadDan5Model(), catalogIndex().catch(() => null), import('./v5-dan5-geom.js'),
+    loadDan5Model(), catalogIndex().catch(() => null), import('./v5-dan5-geom.js?v=20261231i'),
   ]);
   return (bytes, md5) => {
     if (index?.official.has(md5)) return;

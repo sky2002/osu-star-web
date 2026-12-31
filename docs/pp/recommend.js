@@ -1,11 +1,11 @@
 import {
   hitCountForClient, loadPpIndex, maniaPp, modReliableFromFlags, PP_MOD_RATE, PP_MODS,
 } from '../js/pp-math.js';
-import {createV5Catalog} from '../js/v5/catalog.js';
+import {createV5Catalog} from '../js/v5/catalog.js?v=20261231i';
 import {createPriorScorer, evaluateM1, normalizeParams, predictAccuracy} from '../js/v5/personal-predictor.js';
-import {predictFromLastAcc} from '../js/v5/retry-predictor.js?v=20261231g';
+import {predictFromLastAcc} from '../js/v5/retry-predictor.js?v=20261231i';
 import {invertM1} from '../tizhi/js/v5-dan5-engine.js';
-import {convertV1G2c, playedKey} from './ratio.js?v=20261231g';
+import {convertV1, loadRatioS1, playedKey} from './ratio.js?v=20261231i';
 
 export const PAGE_SIZE = 30;
 const MIN_V1 = .88;
@@ -26,21 +26,25 @@ export function neutralProfile(target, params) {
   return {paramsVersion:p.version, count:0, level, beta:0, u:[0,0,0,0]};
 }
 
-// The two numeric indexes suffice for scoring. Names/aliases are the existing
-// V5 search table, independently checked against the W8 bid + MD5 pair.
+// Join the PP and ratio indexes to the measured V5 ratings. Names/aliases
+// are independently checked against the W8 bid + MD5 pair.
 export function createPpLibrary({fetchImpl = globalThis.fetch} = {}) {
   const catalog = createV5Catalog({fetchImpl, timeoutMs:20000});
   // As with the V5 catalog, revalidate the pair after a partial deployment.
   // A fresh worker alone cannot evict a stale response from the HTTP cache.
   const fetchIndex = (url, init) => fetchImpl(url, {...init, cache:'no-cache'});
   const cache = new Map();
+  let ratio, nextSlot = 0;
   async function prepare(mod) {
     const rate = PP_MOD_RATE[mod];
-    const [pp, maps, names] = await Promise.all([
+    // All three speeds share one download. A failed read must remain retryable.
+    ratio ??= loadRatioS1({fetchImpl}).catch(error => { ratio = undefined; throw error; });
+    const [pp, maps, names, ratioTable] = await Promise.all([
       loadPpIndex({fetchImpl:fetchIndex}), catalog.ranked(rate), catalog.metadataIndex(),
+      ratio,
     ]);
     if (!pp.index) throw Error(pp.message);
-    if (!names || pp.manifest.all_jsonl_gz?.sha256 !== maps.source) {
+    if (!names || pp.manifest.all_jsonl_gz?.sha256 !== maps.source || ratioTable.versionKey !== maps.versionKey) {
       throw Error('曲目信息缺失或目录版本不一致，请重新加载。');
     }
     const candidates = [];
@@ -50,10 +54,12 @@ export function createPpLibrary({fetchImpl = globalThis.fetch} = {}) {
       const sr = row[srField[mod]];
       if (!(sr > 0)) continue;
       const {item, text} = names.get(rating.md5);
-      if (item.beatmapId !== bid || item.n_obj !== row.nObj || item.n_ln !== row.nLn) {
+      const ratioS1 = ratioTable.get(bid, mod);
+      if (!ratioS1 || item.beatmapId !== bid || item.n_obj !== row.nObj || item.n_ln !== row.nLn) {
         throw Error('曲目与 PP 索引不一致，请重新加载。');
       }
-      candidates.push({bid, mod, rate, sr, rating, item, text:text + ' ' + bid,
+      // The same candidate can appear in a single-speed list and in 'all'.
+      candidates.push({slot:nextSlot++, bid, mod, rate, sr, rating, ratioS1, item, text:text + ' ' + bid,
         playedKey:playedKey(rating.md5, rate), nObj:row.nObj, nLn:row.nLn, od:row.od});
     }
     return candidates;
@@ -86,21 +92,33 @@ function keepBest(byBid, row) {
   if (!old || compare(row, old) < 0) byBid.set(row.map.bid, row);
 }
 
-// A verified zero can be shown as a PB, but earns no weight or bonus.
+// Count every positive PB, but only the first 1,000 scores earn weight.
+// Keep ties at the cutoff until the bid/rate comparison has resolved them.
 function rankedScores(byBid) {
-  return [...byBid.values()].filter(row => row.pp > 0).sort(compare);
-}
-
-function totals(rows) {
-  const count = rows.length, bonus = bonusFor(count);
+  const rows = [];
+  let count = 0, floor = 0;
+  for (const row of byBid.values()) {
+    if (!(row.pp > 0)) continue;
+    count++;
+    if (row.pp < floor) continue;
+    rows.push(row);
+    if (rows.length === 2 * LIMIT) {
+      rows.sort(compare);
+      rows.length = LIMIT;
+      floor = rows[LIMIT - 1].pp;
+    }
+  }
+  rows.sort(compare);
+  rows.length = Math.min(rows.length, LIMIT);
+  const bonus = bonusFor(count);
   // Match the reference summation order, with the site's 1,000-score limit.
   let total = bonus, weighted = 0;
-  for (let k = 0; k < Math.min(count, LIMIT); k++) {
+  for (let k = 0; k < rows.length; k++) {
     const value = rows[k].pp * weights[k];
     total += value;
     weighted += value;
   }
-  return {total, weighted, bonus, count};
+  return {rows, summary:{total, weighted, bonus, count}};
 }
 
 // Scope is the loaded inventory, independent of every list filter.
@@ -115,10 +133,8 @@ export function buildEarned(inventory, history, client = 'stable') {
     byKey.set(map.playedKey, {pp, acc});
     keepBest(byBid, {map, pp, acc});
   }
-  const rows = rankedScores(byBid);
-  const summary = totals(rows);
+  const {rows, summary} = rankedScores(byBid);
   const bonusGain = bonusFor(summary.count + 1) - summary.bonus;
-  rows.length = Math.min(rows.length, LIMIT);
   // Reverse prefix of weighted adjacent gaps. A one-place shift gains
   // (pp[k-1] - pp[k]) * weight[k] at k. Starting from the tail avoids
   // subtracting two near-identical full totals deep in the ranking.
@@ -161,7 +177,7 @@ function createPpScorer(profile, params, {
   const baseline = !peak && retryModel && history && (lift ? createPriorScorer(profile, params) : prior);
   const nowSec = Math.floor(nowMs / 1000);
   const shift = lift * Math.exp(profile.beta);
-  const display = (map, v1) => convertV1G2c(v1, map, client, deltaU).display;
+  const display = (map, v1) => convertV1(v1, map, client, deltaU).display;
   function forecast(map) {
     const entry = baseline && history.get(map.playedKey);
     let v1;
@@ -175,8 +191,8 @@ function createPpScorer(profile, params, {
     }
     v1 ??= prior(map.rating);
     if (!(v1 >= MIN_V1)) return null;
-    const {app, display:acc} = convertV1G2c(v1, map, client, deltaU);
-    return {map, pp:mapPp(map, app, client), acc};
+    const {app, display:acc} = convertV1(v1, map, client, deltaU);
+    return {map, pp:mapPp(map, app, client), acc, v1};
   }
   function boosted(map) {
     return display(map, prior(map.rating)) > display(map, prior(map.rating, true));
@@ -210,7 +226,7 @@ export function estimateTotalPp(maps, profile, params, options = {}) {
   const {forecast} = createPpScorer(profile, params, options);
   const best = new Map(earned.byBid);
   for (const map of maps) keepBest(best, forecast(map));
-  const rows = rankedScores(best);
+  const {rows, summary} = rankedScores(best);
   const rank = Math.min(rows.length, 100);
   const modCounts = {ht:0, nm:0, dt:0};
   for (let k = 0; k < rank; k++) modCounts[rows[k].map.mod]++;
@@ -220,7 +236,7 @@ export function estimateTotalPp(maps, profile, params, options = {}) {
     acc:first.acc,
   } : null;
   const top100 = last ? {rank, pp:last.pp, mod:last.map.mod} : null;
-  return {...totals(rows), top1, top100, modCounts};
+  return {...summary, top1, top100, modCounts};
 }
 
 export function rankPp(maps, profile, params, options = {}) {
@@ -261,10 +277,11 @@ export function rankPp(maps, profile, params, options = {}) {
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   page = Math.max(1, Math.min(pages, page));
   const offset = (page - 1) * PAGE_SIZE;
-  const results = rows.slice(offset, offset + PAGE_SIZE).map(({map, pp, acc, netGain:gain}, i) => {
+  const results = rows.slice(offset, offset + PAGE_SIZE).map(({map, pp, acc, v1, netGain:gain}, i) => {
     const {bid, mod, sr, rating, item, od} = map;
     const old = earned.byBid.get(bid);
     return {rank:offset + i + 1, bid, mod, sr, od, star:rating.star_pub, pp, acc, impact:mainImpact(map),
+      v1, ratioS1:map.ratioS1 ?? null,
       pb:earned.byKey.get(map.playedKey) ?? null, bidPb:old ? {pp:old.pp, mod:old.map.mod} : null,
       netGain:earned.count ? gain ?? netGain(earned, map, pp) : null,
       title:item.title, artist:item.artist, creator:item.creator, version:item.version};

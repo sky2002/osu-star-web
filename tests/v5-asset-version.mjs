@@ -7,7 +7,7 @@ import {V5WorkerClient} from '../docs/js/v5/worker-client.js';
 const docs = new URL('../docs/', import.meta.url);
 const site = new URL('https://example.test/osu-star-web/');
 const read = path => readFileSync(new URL(path, docs), 'utf8');
-// Bump the entry URLs and both Worker URLs together on each incompatible release.
+// Bump the entry URLs and versioned Worker imports together on each incompatible release.
 const stamp = read('index.html').match(/src="js\/v5\/app\.js(\?v=\d{8}[a-z]*)"/)?.[1];
 const pages = [
   ['index.html', 'js/v5/app.js', ['css/v5.css', 'css/v5-chart.css', 'css/v5-acc-curve.css']],
@@ -105,14 +105,39 @@ function checkWorker(workers, file, version = stamp) {
   return workers[0].message;
 }
 
-test('PP worker and its scoring modules share the release stamp with all three pages', () => {
-  for (const [file, dependency] of [
-    ['pp/app.js','./history.js'], ['pp/history.js','../js/v5/retry-predictor.js'],
-    ['pp/history.js','./ratio.js'], ['pp/recommend.js','./ratio.js'], ['pp/worker.js','./ratio.js'],
-    ['pp/worker.js','./recommend.js'], ['pp/worker.js','../js/v5/retry-predictor.js'],
-    ['pp/recommend.js','../js/v5/retry-predictor.js'], ['tizhi/js/v5-unranked.js','./v5-unranked-worker.js'],
+test('The chart, Dan references, journal and PP scoring modules share the release stamp', () => {
+  for (const [file, ...dependencies] of [
+    ['js/v5/app.js', './model/dan-references-v5.json', './rates.js', './acc-curve.js', './chart-retry.js',
+      './retry-predictor.js', './plots.js', './manual.js'],
+    ['js/v5/acc-curve.js', './rates.js'],
+    ['js/v5/chart-retry.js', './rates.js', './retry-predictor.js'],
+    ['js/v5/plots.js', './rates.js'],
+    ['js/v5/manual.js', './rates.js'],
+    ['js/v5/worker-client.js', './worker.js'],
+    ['js/v5/worker.js', './worker-files.js'],
+    ['js/v5/worker-files.js', '../../tizhi/js/v5-dan5-catalog.js'],
+    ['js/pp-math.js', './v5/rates.js'],
+    ['tizhi/js/v5-app.js', './v5-journal.js', './v5-unranked-panel.js'],
+    ['tizhi/js/v5-journal.js', './v5-dan5-panel.js'],
+    ['tizhi/js/v5-dan5-panel.js', './v5-dan5-catalog.js'],
+    ['tizhi/js/v5-dan5-catalog.js', './v5-dan5-geom.js'],
+    ['tizhi/js/v5-unranked-panel.js', './v5-unranked-controls.js'],
+    ['tizhi/js/v5-unranked-controls.js', './v5-unranked.js'],
+    ['tizhi/js/v5-unranked.js', './v5-unranked-worker.js', './v5-unranked-scan.js'],
+    ['tizhi/js/v5-unranked-worker.js', './v5-unranked-scan.js'],
+    ['tizhi/js/v5-unranked-scan.js', './v5-dan5-catalog.js'],
+    ['pp/app.js', './history.js', './worker.js'],
+    ['pp/history.js', '../js/v5/retry-predictor.js', './ratio.js'],
+    ['pp/ratio.js', '../js/v5/rates.js'],
+    ['pp/recommend.js', '../js/v5/catalog.js', '../js/v5/retry-predictor.js', './ratio.js'],
+    ['pp/worker.js', './recommend.js', '../js/v5/retry-predictor.js', './ratio.js'],
   ]) {
-    assert.ok(read(file).includes(dependency + stamp), file + ' → ' + dependency);
+    const urls = [...read(file).matchAll(/['"](\.\.?\/[^'"\s]+)['"]/g)].map(match => match[1]);
+    for (const dependency of dependencies) {
+      const refs = urls.filter(url => url.split('?')[0] === dependency);
+      assert.ok(refs.length, file + ' → ' + dependency);
+      for (const ref of refs) assert.equal(ref, dependency + stamp, file + ' → ' + ref);
+    }
   }
 });
 

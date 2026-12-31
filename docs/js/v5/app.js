@@ -2,17 +2,17 @@ import { $, el, icon, notice, pickFiles, setup, signed, download, starTier, pain
 import { exampleBytes, exampleCurve, exampleRating } from './example.js';
 import { estimateDan } from './dan-scale.js';
 import { JACK_DESCRIPTION, impactLabel, impactReason, predictAccuracy, profileAtPeak, publicLevel } from './personal-predictor.js';
-import { createPlots } from './plots.js';
-import { createAccCurve } from './acc-curve.js';
-import { lazerAccuracy, localLazerDeltaU, missingRates, rateBounds, selectableRates, selectRate } from './rates.js';
+import { createPlots } from './plots.js?v=20261231i';
+import { createAccCurve } from './acc-curve.js?v=20261231i';
+import { lazerAccuracy, localLazerDeltaU, missingRates, rateBounds, selectableRates, selectRate } from './rates.js?v=20261231i';
 import { droppedRecords, fileRecords } from '../app-import.js';
 import { createPackNav } from './pack-nav.js';
-import { buildRetryIndex, formatRetryAge, loadRetryModel } from './retry-predictor.js';
-import { createChartRetry, retryDisplay } from './chart-retry.js';
+import { buildRetryIndex, formatRetryAge, loadRetryModel } from './retry-predictor.js?v=20261231i';
+import { createChartRetry, retryDisplay } from './chart-retry.js?v=20261231i';
 
 let refs;
 function references() {
-  return refs ??= fetch(new URL('./model/dan-references-v5.json', import.meta.url), {
+  return refs ??= fetch(new URL('./model/dan-references-v5.json?v=20261231i', import.meta.url), {
     signal: AbortSignal.timeout?.(8000),
   })
     .then(r => r.ok ? r.json() : null).catch(() => null)
@@ -98,7 +98,7 @@ function getRetryModel() {
 
 function refreshRetry() {
   // The retry toggle and model arrival don't move the level curve cursor.
-  renderPersonal(currentDeltaU());
+  renderPersonal(currentMap());
   estimatePack();
 }
 
@@ -130,23 +130,35 @@ function impactDelta(n, unit = '') {
   return signed(n) + unit;
 }
 
-function currentDeltaU() {
-  return linkedRatio && linkedRatio.chart === selected && linkedRatio.rate === rate ? linkedRatio.deltaU : localDeltaU;
+function currentMap() {
+  return {rating, od:selected?.od, rate, ratioS1:linkedRatio?.ratioS1, deltaU:linkedRatio?.deltaU ?? localDeltaU};
 }
 
 function personal() {
-  const deltaU = currentDeltaU();
-  accCurve.update({...curveOptions, rating, od:selected?.od, rate, deltaU});
-  renderPersonal(deltaU);
+  const map = currentMap();
+  accCurve.update({...curveOptions, ...map});
+  renderPersonal(map);
 }
 
-function renderPersonal(deltaU) {
+function renderPersonal(map) {
   const active = Boolean(predict);
   $('cold').hidden = active;
   $('edit').hidden = !active;
   $('personal').hidden = !active;
   if (retryNote) retryNote.hidden = true;
-  if (!active) return;
+  // The PP page can preview a target level even without a local profile.
+  // Keep that estimate separate from the user's own chart predictions.
+  const preview = $('pp-preview');
+  if (!active) {
+    if (preview) {
+      preview.hidden = !rating || !useLazer || linkedRatio?.v1 == null;
+      if (!preview.hidden) {
+        const value = lazerAccuracy(linkedRatio.v1, map, map.deltaU).acc;
+        preview.textContent = 'PP 试看 · ' + (linkedRatio.upper ? '发挥上沿' : '常态') + ' · lazer 305 ' + percent(value);
+      }
+    }
+    return;
+  }
   $('effects').hidden = !rating?.v || !account.hasAxes;
   if (!rating) {
     $('prediction').textContent = '—';
@@ -154,9 +166,16 @@ function renderPersonal(deltaU) {
     return;
   }
   const result = predict(rating);
-  const map = {od:selected?.od, rate, rating};
+  const {deltaU} = map;
   const repeat = retryInput?.checked && retryLookup?.(result.acc, selected?.md5, rate);
   const adjusted = repeat && retryDisplay(repeat, map, useLazer, deltaU);
+  // PP uses a last-score median with a 90-day guard, whereas this page
+  // models the time since the last play. Preserve both models' predictions.
+  const v1 = repeat ? repeat.acc : result.acc;
+  const fromPp = useLazer && linkedRatio?.v1 != null && usePeak === linkedRatio.peak &&
+    curveOptions.method === 'P1_prior' && (usePeak || !retryLookup || retryInput?.checked) &&
+    (linkedRatio.upper || linkedRatio.v1 !== v1);
+  const shownV1 = fromPp ? linkedRatio.v1 : v1;
   if (repeat && retryNote) {
     $('retry-last').textContent = '上次 V1 ' + percent(repeat.lastAcc) + '（' + formatRetryAge(repeat.ageSec) +
       ' · 已打 ' + repeat.n + ' 次）';
@@ -167,22 +186,24 @@ function renderPersonal(deltaU) {
   // Axis deltas compare the original prediction with and without each axis.
   const shown = useLazer ? lazerAccuracy(result.acc, map, deltaU) : null;
   const difference = acc => shown ? shown.difference(acc) : acc;
-  $('prediction').textContent = adjusted ? percent(adjusted.acc) : percent(shown?.acc ?? result.acc);
-  $('confidence').textContent = result.confidence === 'low' ? '样本少' : '基于 ' + account.matched + ' 局';
+  const forecast = fromPp ? lazerAccuracy(shownV1, map, deltaU).acc : adjusted?.acc ?? shown?.acc ?? result.acc;
+  $('prediction').textContent = percent(forecast);
+  $('confidence').textContent = fromPp ? 'PP 推荐 · ' + (linkedRatio.upper ? '发挥上沿' : '常态') :
+    result.confidence === 'low' ? '样本少' : '基于 ' + account.matched + ' 局';
   $('confidence').title = result.confidence === 'low' ? '目前不到 3 局，估得还不稳' : '';
   const gap = $('gap');
-  const gap96 = repeat ? repeat.acc - .96 : result.gap96;
+  const gap96 = shownV1 - .96;
   if (useLazer) {
-    gap.className = (repeat ? gap96 : result.gapStars) >= 0 ? 'pos' : 'neg';
+    gap.className = (repeat || fromPp ? gap96 : result.gapStars) >= 0 ? 'pos' : 'neg';
     gap.title = 'V5 谱面星按 V1 稳打 96% 来算，lazer 305 准度一般会比 V1 低一点';
-    gap.replaceChildren(el('b', '对应 V1 ' + percent(repeat ? repeat.acc : result.acc)));
+    gap.replaceChildren(el('b', '对应 V1 ' + percent(shownV1)));
   } else {
     gap.className = gap96 >= 0 ? 'pos' : 'neg';
     gap.removeAttribute('title');
     gap.replaceChildren(el('span', gap96 >= 0 ? '高出 96% 线' : '离 96% 还差'), el('b', signed(gap96*100) + '%'));
   }
   // The D quantiles correct accuracy only. The P1 star gap can have the opposite sign.
-  if (!repeat && curveOptions.method === 'P1_prior') gap.append(el('span',signed(result.gapStars) + '★'));
+  if (!repeat && !fromPp && curveOptions.method === 'P1_prior') gap.append(el('span',signed(result.gapStars) + '★'));
   const max = Math.max(.05,...result.impacts.map(x => Math.abs(x.stars)));
   const effects = $('impacts');
   for (const [index,impact] of result.impacts.entries()) {
@@ -311,6 +332,7 @@ function setRate(next, immediate = false, direction = 0) {
   $('comparison').textContent = fromCatalog ? '对比旧模型需要拖入原谱。' : '点「加载并对比」后才会下载对应旧模型。';
   if (dualResult) dualResult.textContent = fromCatalog ? '目录谱不支持双模型复核，拖入原谱后可开启。' : defaultDual;
   rate = speed;
+  if (linkedRatio && linkedRatio.rate !== rate) linkedRatio = undefined;
   if (packItem) {
     packItem.rate = rate;
     packItem.dual = dualInput?.checked ?? false;
@@ -392,7 +414,7 @@ async function stream() {
   $('stream').onclick = stream;
 }
 
-async function selectChart(chart, initialRate = 1) {
+async function selectChart(chart, initialRate = 1, ratio) {
   // A running series belongs to the outgoing chart. Keep its completed
   // points and resume action without starting the entire series on return.
   if (packItem?.loaded) {
@@ -408,6 +430,8 @@ async function selectChart(chart, initialRate = 1) {
   points = packItem?.points ?? new Map();
   rating = display = null;
   selected = chart = packItem?.chart ?? chart;
+  // A PP offset and its residuals belong to just this selection and speed.
+  linkedRatio = ratio && {rate:initialRate, peak:usePeak, ...ratio};
   $('source').textContent = chart.example ? '示例谱面' : chart.source === 'catalog' ? '离线目录' : '本地谱面';
   $('difficulty').textContent = /^4K\b/i.test(chart.version) ? chart.version : '4K  /  ' + (chart.version || '未命名难度');
   $('title').textContent = chart.title || '未命名谱面';
@@ -616,7 +640,7 @@ try {
 // Keep the entry form and the directory off a cold, empty visit.
 async function openManual() {
   try {
-    const {wireManual} = await import('./manual.js');
+    const {wireManual} = await import('./manual.js?v=20261231i');
     if ($('manual').onclick !== openManual) return;
     wireManual(context, () => ({charts,selected,rate,rating}));
     $('manual').click();
@@ -629,7 +653,10 @@ function takeCurveRatio() {
     const raw = sessionStorage.getItem('v5-curve-ratio');
     sessionStorage.removeItem('v5-curve-ratio');
     const saved = JSON.parse(raw);
-    if (saved?.href === location.href && Number.isFinite(saved.deltaU)) return saved.deltaU;
+    if (saved?.href !== location.href || !Number.isFinite(saved?.deltaU)) return;
+    const {deltaU, ratioS1, v1, upper} = saved;
+    if (!Array.isArray(ratioS1) || ratioS1.length !== 6 || !ratioS1.every(Number.isFinite)) return {deltaU};
+    return {deltaU, ratioS1, v1:Number.isFinite(v1) && v1 >= .88 && v1 <= 1 ? v1 : null, upper:upper === true};
   } catch { /* Storage may be blocked. */ }
 }
 
@@ -639,7 +666,7 @@ async function followLink() {
   const bid = query.get('b'), rev = series;
   if (!/^[1-9]\d{0,9}$/.test(bid)) return;
   const lazer = query.get('client') === 'lazer';
-  const deltaU = lazer ? takeCurveRatio() : undefined;
+  const owner = account, ratio = lazer ? takeCurveRatio() : undefined;
   notice('正在读取目录谱面…');
   try {
     const [hit] = await client.search('#mania/' + bid, {
@@ -650,11 +677,10 @@ async function followLink() {
     const rawOd = query.get('od')?.trim(), od = Number(rawOd);
     if (rawOd && Number.isFinite(od) && od >= 0 && od <= 12) hit.od = od;
     const mod = query.get('mod'), speed = mod === 'HT' ? .75 : mod === 'DT' ? 1.5 : 1;
-    linkedRatio = deltaU == null ? undefined : {chart:hit, rate:speed, deltaU};
     useLazer = lazer;
     usePeak = query.get('basis') === 'peak';
     updatePredictions();
-    await selectChart(hit, speed);
+    await selectChart(hit, speed, account === owner ? ratio : undefined);
   } catch (err) { if (err.name !== 'AbortError') notice(err.message,true); }
 }
 window.addEventListener('hashchange', followLink);

@@ -122,10 +122,10 @@ test('W4 单曲按段去重等权，PAV 后以 0.05 合并相邻读数', () => {
   assert.deepEqual(tiers.map(t => [t.position, t.z_dan_pub]), [[1.5, 2.02], [3, 2.09]])
 })
 
-test('W4 的 95 个真实锚谱只含实验段位读数，对应 16 / 14 / 15 个独立档位', () => {
+test('W4 的 97 个真实锚谱只含实验段位读数，对应 16 / 14 / 15 个独立档位', () => {
   const data = JSON.parse(readFileSync(new URL('../docs/js/v5/model/dan-references-v5.json', import.meta.url)))
   const all = [...data.groups, data.reformSingles].flatMap(group => group.entries)
-  assert.equal(new Set(all.map(entry => entry.id)).size, 95)
+  assert.equal(new Set(all.map(entry => entry.id)).size, 97)
   assert.ok(all.every(entry => Number.isFinite(entry.z_dan_pub) && !('star_pub' in entry)))
   // Grouped tiers taken from the independent v5-catalog-r1/dan.py audit.
   for (const [group, count, z, position] of [
@@ -139,3 +139,23 @@ test('W4 的 95 个真实锚谱只含实验段位读数，对应 16 / 14 / 15 �
     assert.equal(estimateDan({ z_dan_pub: z }, data, group).position, position)
   }
 })
+
+test('the website and tosu share the same emik course and four Zeta singles', () => {
+  const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url)));
+  const web = read('../docs/js/v5/model/dan-references-v5.json');
+  const full = read('../tosu/dan-references-v5.json');
+  const model = read('../docs/tizhi/data/dan5-model.json');
+  const anchors = a => [...a.groups, a.reformSingles].flatMap(g => g.entries.map(x => [x.id, x.z_dan_pub]));
+  assert.deepEqual(anchors(web), anchors(full));
+  const course = full.groups.find(g => g.id === 'reform').entries.find(e => e.id === 'reform-zeta');
+  assert.equal(course.beatmap_id, 4123991);
+  assert.equal(model.official[course.md5].k, 5);
+  const songs = full.reformSingles.entries.filter(e => e.dan === 'zeta');
+  assert.deepEqual(songs.map(e => e.beatmap_id), [4689059,4689062,4689060,4689061]);
+  assert.deepEqual(songs.map(e => model.official[e.md5].k), [0,1,2,3]);
+  const mean = songs.reduce((sum, e) => sum + e.z_dan_pub, 0) / songs.length;
+  assert.equal(buildDanScale(web,'reformSingles').at(-1).z_dan_pub, mean);
+  assert.equal(full.audit.scales.reformSingles.s17.z_dan_pub.tiers.at(-1).value, mean);
+  assert.equal(estimateDan(songs[2], web, 'reformSingles').position.toFixed(2), '15.83');
+  assert.equal(estimateDan(songs[2], web).position.toFixed(2), '15.63');
+});

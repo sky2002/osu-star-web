@@ -10,7 +10,11 @@
     "abi_sha256": "80e2078f8f21e2f677dc576d53504b327dd7cc887bddaa6b7d103ad36a2df143",
     "dan_sha256": "8a3cd7d52982b23bad903932735616d26d0285a5f78a2d36e5a5e37f00b621fc",
     "release_sha256": "2eda94e5fddac58ec95cf95d48908c2c09ee9b545ae993519311cf75b7b49d6e",
-    "version_key": "033a73693c7ad297cc224f401e7521a187c44431ef365a3b5565eeec514f0e17"
+    "version_key": "033a73693c7ad297cc224f401e7521a187c44431ef365a3b5565eeec514f0e17",
+    "zeta": {
+      "runtime": "V5 SIMD WASM",
+      "sha256": "da8c55e4393c606a0c89a39983352be9487d201fd4de4a63219c38214d5ed8cb"
+    }
   },
   "rate": 1.0,
   "odSource": "file",
@@ -869,7 +873,7 @@
     }
   ],
   "reformSingles": {
-    "label": "REFORM 官方单曲",
+    "label": "REFORM 单曲",
     "line": "实验性 v5，原速，按文件 OD，公共星与段位读数分别按段取单曲均值",
     "entries": [
       {
@@ -2381,55 +2385,107 @@
         }
       },
       {
-        "id": "single-zeta-tech",
+        "id": "single-zeta-jack",
         "dan": "zeta",
-        "label": "REFORM Finalmaps [Analepsy - Apocalyptic Premonition ( 1.05x // cut ) ~ Zeta Tech ~]",
-        "pattern": "tech",
-        "od": 9.2,
-        "url": "https://osu.ppy.sh/beatmaps/4490035",
-        "beatmap_id": 4490035,
-        "sha256": "0b348ee25c3d76a6706c43be3dea13874f29e72fe4f435328652d40560837789",
-        "md5": "fc534d573bd8d4c1c7c80ccd74a406b1",
+        "label": "REFORM SAMPLE Pack 4 [JACK - Vertex Beta] (emik)",
+        "pattern": "jack",
+        "beatmap_id": 4689059,
+        "url": "https://osu.ppy.sh/beatmaps/4689059",
+        "od": 9.0,
+        "md5": "178c29a03712fcdf629cd47a75a31baf",
+        "sha256": "c5da09f8f339a64a8e20439519781cbaaf95c8d61e08adbea4d93a0fecc0d3b2",
         "s17": {
-          "star_pub": 10.117416813185445,
-          "z_dan_pub": 10.220097650442414
+          "star_pub": 9.51909353014582,
+          "z_dan_pub": 9.739751918646519
         },
         "s29": {
-          "star_pub": 10.044588770308112,
-          "z_dan_pub": 10.140661505212487
+          "star_pub": 9.487954418061348,
+          "z_dan_pub": 9.721049490133247
         },
-        "star": 10.117416813185445,
-        "star_pub": 10.117416813185445,
-        "z_dan_pub": 10.220097650442414,
+        "star": 9.51909353014582,
+        "star_pub": 9.51909353014582,
+        "z_dan_pub": 9.739751918646519,
         "mean": {
-          "star_pub": 10.081002791746778,
-          "z_dan_pub": 10.18037957782745
+          "star_pub": 9.503523974103583,
+          "z_dan_pub": 9.730400704389883
+        }
+      },
+      {
+        "id": "single-zeta-tech",
+        "dan": "zeta",
+        "label": "REFORM SAMPLE Pack 4 [TECH - Weird Autumn] (emik)",
+        "pattern": "tech",
+        "beatmap_id": 4689062,
+        "url": "https://osu.ppy.sh/beatmaps/4689062",
+        "od": 9.0,
+        "md5": "a98b4b0f34252cb389a642688f00e26b",
+        "sha256": "260797df9da1b5a2ac2997ff3861e94968bce1d109bf4749d35345968f880853",
+        "s17": {
+          "star_pub": 9.891886253288154,
+          "z_dan_pub": 9.937730171190145
+        },
+        "s29": {
+          "star_pub": 9.887428158408298,
+          "z_dan_pub": 9.922382817636489
+        },
+        "star": 9.891886253288154,
+        "star_pub": 9.891886253288154,
+        "z_dan_pub": 9.937730171190145,
+        "mean": {
+          "star_pub": 9.889657205848227,
+          "z_dan_pub": 9.930056494413318
         }
       },
       {
         "id": "single-zeta-speed",
         "dan": "zeta",
-        "label": "REFORM Finalmaps [Manabu Namiki - ]-[|/34<#! ~ Zeta Speed ~]",
+        "label": "REFORM SAMPLE Pack 4 [SPEED - Finixe] (emik)",
         "pattern": "speed",
-        "od": 9.2,
-        "url": "https://osu.ppy.sh/beatmaps/4490041",
-        "beatmap_id": 4490041,
-        "sha256": "2420730c2731feae0fc014d6a90c638e6683e298b581c169656bfdda59689483",
-        "md5": "c639942dce58bc3d32dd5db6a7a8f9fd",
+        "beatmap_id": 4689060,
+        "url": "https://osu.ppy.sh/beatmaps/4689060",
+        "od": 9.0,
+        "md5": "c18fb6460f0ba3bf2dd026bdeacb517f",
+        "sha256": "19f13c4edca6e9256d661138c97dd08672e7cbe649a646a10abee7918ab7ab9f",
         "s17": {
-          "star_pub": 10.148121624738994,
-          "z_dan_pub": 10.177444429416964
+          "star_pub": 9.918391325330633,
+          "z_dan_pub": 9.95332801160693
         },
         "s29": {
-          "star_pub": 10.100724164433332,
-          "z_dan_pub": 10.126128092064024
+          "star_pub": 9.785644356883218,
+          "z_dan_pub": 9.82450563189544
         },
-        "star": 10.148121624738994,
-        "star_pub": 10.148121624738994,
-        "z_dan_pub": 10.177444429416964,
+        "star": 9.918391325330633,
+        "star_pub": 9.918391325330633,
+        "z_dan_pub": 9.95332801160693,
         "mean": {
-          "star_pub": 10.124422894586164,
-          "z_dan_pub": 10.151786260740494
+          "star_pub": 9.852017841106925,
+          "z_dan_pub": 9.888916821751184
+        }
+      },
+      {
+        "id": "single-zeta-stamina",
+        "dan": "zeta",
+        "label": "REFORM SAMPLE Pack 4 [STAMINA - Angel Dust] (emik)",
+        "pattern": "stamina",
+        "beatmap_id": 4689061,
+        "url": "https://osu.ppy.sh/beatmaps/4689061",
+        "od": 9.0,
+        "md5": "3cb84b2fa42aeb0afd66f68e47cf7c3e",
+        "sha256": "c763092f3457c03676280fd2bb0546eaac3d39d198cb2e714897598fe88d8943",
+        "s17": {
+          "star_pub": 10.630640929715627,
+          "z_dan_pub": 10.70336670986648
+        },
+        "s29": {
+          "star_pub": 10.64689510499335,
+          "z_dan_pub": 10.694326624087203
+        },
+        "star": 10.630640929715627,
+        "star_pub": 10.630640929715627,
+        "z_dan_pub": 10.70336670986648,
+        "mean": {
+          "star_pub": 10.638768017354488,
+          "z_dan_pub": 10.698846666976841
         }
       }
     ]
@@ -2439,12 +2495,19 @@
     "frozen": "2026-11-23",
     "sha256": "497da42776913a37b3a76294b73806d1163a6e9ab0e57feb514b4c943594c02b",
     "manifest": "archive/data/cnn36-web-r1/tree/inputs-refs.csv",
-    "check": "data/v5-web-r1/check-js/refs.json"
+    "check": "data/v5-web-r1/check-js/refs.json",
+    "zeta": {
+      "course": 4123991,
+      "singles_set": 2213163,
+      "checked": "2026-12-31",
+      "base_sha256": "24bdbb81f6ecd99598f4bf4abf3ead2ee03b02552e003e93e2784ecb31767fe6",
+      "check": "analysis/zeta-speed-r1/export.py"
+    }
   },
   "line": "star 和 star_pub 均取 s17 公共星。z_dan_pub 取 s17 实验段位读数 r2_4p_safe。mean 各字段独立平均，段位均值仅供探索。",
   "audit": {
-    "scored": 95,
-    "expected": 95,
+    "scored": 97,
+    "expected": 97,
     "errors": {},
     "gap": 0.05,
     "scales": {
@@ -6878,8 +6941,8 @@
               {
                 "pos": 16,
                 "label": "Zeta",
-                "n": 2,
-                "value": 10.13276921896222
+                "n": 4,
+                "value": 9.990003009620057
               }
             ],
             "inversions": [
@@ -7010,7 +7073,7 @@
                 "members": [
                   "Zeta"
                 ],
-                "value": 10.13276921896222,
+                "value": 9.990003009620057,
                 "pos": 16.0
               }
             ],
@@ -7134,7 +7197,7 @@
                 "members": [
                   "Zeta"
                 ],
-                "value": 10.13276921896222,
+                "value": 9.990003009620057,
                 "pos": 16.0
               }
             ],
@@ -7235,8 +7298,8 @@
               {
                 "pos": 16,
                 "label": "Zeta",
-                "n": 2,
-                "value": 10.198771039929689
+                "n": 4,
+                "value": 10.083544202827518
               }
             ],
             "inversions": [
@@ -7367,7 +7430,7 @@
                 "members": [
                   "Zeta"
                 ],
-                "value": 10.198771039929689,
+                "value": 10.083544202827518,
                 "pos": 16.0
               }
             ],
@@ -7491,7 +7554,7 @@
                 "members": [
                   "Zeta"
                 ],
-                "value": 10.198771039929689,
+                "value": 10.083544202827518,
                 "pos": 16.0
               }
             ],
@@ -7594,8 +7657,8 @@
               {
                 "pos": 16,
                 "label": "Zeta",
-                "n": 2,
-                "value": 10.072656467370722
+                "n": 4,
+                "value": 9.951980509586553
               }
             ],
             "inversions": [
@@ -7726,7 +7789,7 @@
                 "members": [
                   "Zeta"
                 ],
-                "value": 10.072656467370722,
+                "value": 9.951980509586553,
                 "pos": 16.0
               }
             ],
@@ -7850,7 +7913,7 @@
                 "members": [
                   "Zeta"
                 ],
-                "value": 10.072656467370722,
+                "value": 9.951980509586553,
                 "pos": 16.0
               }
             ],
@@ -7951,8 +8014,8 @@
               {
                 "pos": 16,
                 "label": "Zeta",
-                "n": 2,
-                "value": 10.133394798638255
+                "n": 4,
+                "value": 10.040566140938095
               }
             ],
             "inversions": [],
@@ -8083,7 +8146,7 @@
                 "members": [
                   "Zeta"
                 ],
-                "value": 10.133394798638255,
+                "value": 10.040566140938095,
                 "pos": 16.0
               }
             ],
@@ -8213,7 +8276,7 @@
                 "members": [
                   "Zeta"
                 ],
-                "value": 10.133394798638255,
+                "value": 10.040566140938095,
                 "pos": 16.0
               }
             ],
@@ -8316,8 +8379,8 @@
               {
                 "pos": 16,
                 "label": "Zeta",
-                "n": 2,
-                "value": 10.102712843166472
+                "n": 4,
+                "value": 9.970991759603306
               }
             ],
             "inversions": [
@@ -8448,7 +8511,7 @@
                 "members": [
                   "Zeta"
                 ],
-                "value": 10.102712843166472,
+                "value": 9.970991759603306,
                 "pos": 16.0
               }
             ],
@@ -8572,7 +8635,7 @@
                 "members": [
                   "Zeta"
                 ],
-                "value": 10.102712843166472,
+                "value": 9.970991759603306,
                 "pos": 16.0
               }
             ],
@@ -8673,8 +8736,8 @@
               {
                 "pos": 16,
                 "label": "Zeta",
-                "n": 2,
-                "value": 10.166082919283973
+                "n": 4,
+                "value": 10.062055171882808
               }
             ],
             "inversions": [],
@@ -8805,7 +8868,7 @@
                 "members": [
                   "Zeta"
                 ],
-                "value": 10.166082919283973,
+                "value": 10.062055171882808,
                 "pos": 16.0
               }
             ],
@@ -8935,7 +8998,7 @@
                 "members": [
                   "Zeta"
                 ],
-                "value": 10.166082919283973,
+                "value": 10.062055171882808,
                 "pos": 16.0
               }
             ],

@@ -1,0 +1,90 @@
+{
+  "schema": "ratio-s1/1",
+  "seal": "7820cec65cde7a0c0a2e9bfb5a9d5d687230ebb995e258492bd49febd9f55ff1",
+  "model": "S1-s17-all3",
+  "weights_sha256": "f2c4f04e233f3f25674273b8d8eef24e799bebbdef1f16056f8b16c2d5bc291d",
+  "dll_sha256": "707d5065eac9f69588d37864fa20cf538fb05b694d9df626f47c5b085fd43ba9",
+  "catalog_version_key": "17c90d0a0760ce241bf756b099e0034db74e8c5d4ca9f73844622fdc13179f61",
+  "v4_sha256": "315a769794a90af1107cc8ebf457eef116d37523b13eac36a09c8aa57444695c",
+  "count": 22668,
+  "stride": 40,
+  "header_bytes": 92,
+  "rates": [
+    0.75,
+    1.0,
+    1.5
+  ],
+  "scales": [
+    2.4548150417325726e-07,
+    9.605104008923553e-07,
+    1.989029661454443e-06,
+    1.719429469157332e-07,
+    6.135624860150663e-07,
+    3.058764102745126e-07
+  ],
+  "zero_fallback_bids": [
+    1044345
+  ],
+  "osu_metadata": [
+    {
+      "bid": 1044345,
+      "od": 8.0,
+      "n_obj": 2,
+      "n_ln": 0
+    }
+  ],
+  "reused_charts": 18476,
+  "extracted_charts": 4191,
+  "extraction_key": "9f005b12c78af47318ab1a0cfadeeed1d2261b55da6854a23e849cef2a5d078c",
+  "roundtrip": {
+    "rows": 68004,
+    "nonfinite": 0,
+    "saturation_clips": 0,
+    "guards": [
+      0,
+      0
+    ],
+    "min_sqrt": 0.09077211636567102,
+    "min_slope": 0.9362285015608549,
+    "min_unclipped_a320": 0.737265308527923,
+    "v1": [
+      0.8,
+      1.0
+    ],
+    "deltaU": [
+      -0.012,
+      0.012
+    ],
+    "reliable_ranked": {
+      "rows": 55988,
+      "max_abs_a320": 5.327334645643944e-07,
+      "max_abs_pp": 0.005307627373661805
+    },
+    "ranked_positive_sr": {
+      "rows": 59625,
+      "max_abs_a320": 5.327334645643944e-07,
+      "max_abs_pp": 0.005307627373661805
+    },
+    "all_rows_max_abs_a320": 5.327334645643944e-07,
+    "forward_guards": [
+      0,
+      0
+    ],
+    "licensed_rows": 57,
+    "licensed_max_abs_decoded": 0.0,
+    "licensed_max_abs_fp64": 0.0,
+    "candidate_bank_max_abs_fp64": 0.0,
+    "cross_batch_max_abs_fp64": 5.587935447692871e-09,
+    "candidate_identical_codes": 55428,
+    "passed": true
+  },
+  "files": {
+    "ratio-s1-int16.bin.gz": {
+      "filename": "ratio-s1-int16.bin.gz",
+      "raw_bytes": 906812,
+      "raw_sha256": "0fdee98aaafad4c81f0e13fd516c84cdb2fe7fd875a45135718dad41659afac1",
+      "gzip_bytes": 871570,
+      "gzip_sha256": "141254a19f1fe5b3d63af8f28a5db00073986d98c1e8951dec0874594d497f61"
+    }
+  }
+}

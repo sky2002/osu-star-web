@@ -9,8 +9,8 @@
   <script>try{document.documentElement.dataset.theme=localStorage.getItem('v5-theme')||''}catch{}</script>
   <title>PP 推荐 · 四轨星图 V5</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="../css/v5.css?v=20261231g">
-  <link rel="stylesheet" href="./pp.css?v=20261231g">
+  <link rel="stylesheet" href="../css/v5.css?v=20261231i">
+  <link rel="stylesheet" href="./pp.css?v=20261231i">
 </head>
 <body>
   <header id="header"></header>
@@ -144,7 +144,7 @@
   <dialog id="info">
     <div class="row heading"><h2>推荐怎么算？</h2><button class="close" data-close aria-label="关闭">×</button></div>
     <p><strong>1. 随手打还是冲分？</strong><br>「常态」估你随手一把的表现。「发挥上沿」估好状态冲分的表现（+<span data-lift-stars>—</span>★），上浮幅度参考你的发挥波动，成绩不足时参考人群平均。切档会同步更新满刷总 PP 和推荐列表。<br>V5 根据你的 96% 水平和四轴偏科预测 ACC。「当前水平」会参考同谱同速上一次的准度。若那一局已超过 90 天且准度低于当前预期，就不再用它下调预测。「历史巅峰」按你最强那段时间的水平估算，停用上次准度修正。手记里的手感校准只调整当前水平，试看模式默认无偏科。</p>
-    <p><strong>2. 为什么预计 PP 低于已有 PB？</strong><br>单谱预测不拿历史最佳保底，所以常态可能低于你刷出的最高分。卡片另列已导入的同端同速个人最佳（PB）及那一局的 ACC。若同谱其他倍率的 PP 更高，要超过它才能涨总 PP。<br>stable 和 lazer 都用 320 准度、官方 SR 和物件数算 PP，lazer 还计长条尾判。换算预计 320 准度时会参考 OD、键型和你在这端的彩黄比。显示和筛选 ACC 时，stable 用 ScoreV1，lazer 用 305 准度。所选档位的预计 V1 不到 88% 时跳过该谱的预测。</p>
+    <p><strong>2. 为什么预计 PP 低于已有 PB？</strong><br>单谱预测不拿历史最佳保底，所以常态可能低于你刷出的最高分。卡片另列已导入的同端同速个人最佳（PB）及那一局的 ACC。若同谱其他倍率的 PP 更高，要超过它才能涨总 PP。<br>stable 和 lazer 都用 320 准度、官方 SR 和物件数算 PP，lazer 还计长条尾判。换算预计 320 准度时，会根据 OD、键型和谱面的逐音特征估计控彩难度，再结合你在这端的彩黄比做调整。显示和筛选 ACC 时，stable 用 ScoreV1，lazer 用 305 准度。所选档位的预计 V1 不到 88% 时跳过该谱的预测。</p>
     <p><strong>3. 星差和偏科怎么看？</strong><br>星差是「官方 SR − V5 谱面星」，数值越大通常越容易出 PP。「偏科主因」标出影响最大的一项，绿字表示有利，红字表示不利。「只看偏科加分谱」只留四项合起来能提高 ACC 的谱。两者都用 V5 直接比较，排除复打修正的影响。<br><span id="pp-jack"></span></p>
     <p><strong>4. 算了哪些谱？</strong><br>只收录常规 4K Ranked 谱，已排除 SV 变速谱、故事板谱和超出模型范围的谱。「排除已打过的谱」按谱面与倍速严格对应。离线官方 SR 版本 <span id="sr-version"></span>，目录截至 <span id="cutoff"></span>。实际结算还会受本局彩黄比（320/300 分布）和官方算法更新影响。</p>
     <p><strong>5. 已获、满刷和预计涨总 PP 怎么算？</strong><br>默认「仅 NM 估算」只算原速。加载 HT 和 DT 后改算全 Mod，同一张谱跨倍率只取最高 PP。列表筛选和排序不改变已加载的范围。<br>「已获」只统计当前客户端和范围内已导入的有效成绩，可能与官网总分不同。满刷预计总 PP 会保留同端同速的历史最佳，至少达到本页已获总分。前 1,000 张按 PP 递减排序，第一名全算，往后每一名权重乘 0.95，最后加上 Bonus。<br>默认按单谱预计 PP 排序。切到「预计涨总 PP」只显示能涨分的谱。每张都单独插入已获榜，扣除旧分和后排权重损失，计入新增 Bonus。多张谱的涨幅不能直接相加。</p>
@@ -172,6 +172,6 @@
       </div>
     </article>
   </template>
-  <script type="module" src="./app.js?v=20261231g"></script>
+  <script type="module" src="./app.js?v=20261231i"></script>
 </body>
 </html>

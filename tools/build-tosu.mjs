@@ -28,7 +28,7 @@ const digests = {
   'ssm_v5_fp32_scalar.mjs': 'a619d43dd46cd4ff3389fa1ad0588dda4241fcc9476bed47bfd29e06e5cef82f',
   'ssm_v5_fp32_scalar.wasm': 'b21cd62dc64d757448a4c2ea393f900c24b4dd790f4acc4faa2ad7846a8f3d7e',
   [params]: 'e86e7802cd6ab1f8ab5c9a27a84062ccbd4bca3e47a98add928f80cc581980f2',
-  [dan]: '24bdbb81f6ecd99598f4bf4abf3ead2ee03b02552e003e93e2784ecb31767fe6',
+  [dan]: 'a23205ce818c88d5be57c6028efbdea0ef3f7f79b37b8c0bfb8b39a6de8298e0',
   [lookup]: LOOKUP_MANIFEST.files[lookup].sha256,
   // W19 lazer-realm-wasm-r1/dist/manifest.json, standalone JS reader.
   'realm-reader.mjs': '25e0a9e471bf92fe2b73def18fa254264c68d66b3345a8bbc092266747616808',
@@ -111,20 +111,20 @@ async function loadAssets() {
     throw Error('冻结预测参数校验失败，请核对 s17 权重版本与参数 SHA-256');
   }
 
-  // Pin the web release's 95 ordered [id, z_dan_pub] pairs independently of
+  // Pin the web release's 97 ordered [id, z_dan_pub] pairs independently of
   // the full audited tier fits. A web build or checkout is never needed.
   const catalog = JSON.parse(addAsset(dan, args.dan ?? path.join(src, dan), '段位参照'));
   const anchors = [...catalog.groups.flatMap(group => group.entries), ...catalog.reformSingles.entries];
   const pairs = anchors.map(a => [a.id, a.z_dan_pub]);
-  if (sha256(JSON.stringify(pairs)) !== '542a76d9342159aa08e2f8a0d5f061b83be1894e7b0d5a6bb0aa5619cdd5946d') {
+  if (sha256(JSON.stringify(pairs)) !== '480763397291bbaaf64705fad381a360b712dd8064e10e0b1a083dea68822914') {
     throw Error('段位参照与网页 s17 锚谱不一致');
   }
   const { audit } = catalog;
   if (catalog.provenance.weights_sha256.s17 !== S17_SHA256 || catalog.rate !== 1 || catalog.odSource !== 'file' ||
-      audit.scored !== 95 || audit.expected !== 95 || Object.keys(audit.errors).length ||
-      anchors.length !== 95 || new Set(anchors.map(a => a.md5)).size !== 95 ||
+      audit.scored !== 97 || audit.expected !== 97 || Object.keys(audit.errors).length ||
+      anchors.length !== 97 || new Set(anchors.map(a => a.md5)).size !== 97 ||
       anchors.some(a => !Number.isFinite(a.s17.z_dan_pub) || a.z_dan_pub !== a.s17.z_dan_pub)) {
-    throw Error('段位参照必须包含 95 张独立的 s17 原速锚谱');
+    throw Error('段位参照必须包含 97 张独立的 s17 原速锚谱');
   }
   for (const group of ['reform', 'ln', 'reformSingles']) buildDanScale(catalog, group);
 

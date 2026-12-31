@@ -774,10 +774,10 @@ test('P1-1: the strict 88% threshold precedes display rounding and is independen
   }
 });
 
-test('W2 uses only audited 1x s17 z_dan_pub tiers from 95 unique anchors in three monotone scales', async () => {
+test('W2 uses only audited 1x s17 z_dan_pub tiers from 97 unique anchors in three monotone scales', async () => {
   const anchors = [...refs.groups.flatMap(group => group.entries), ...refs.reformSingles.entries];
-  assert.equal(anchors.length, 95);
-  assert.equal(new Set(anchors.map(a => a.md5)).size, 95);
+  assert.equal(anchors.length, 97);
+  assert.equal(new Set(anchors.map(a => a.md5)).size, 97);
   assert.ok(anchors.every(a => a.s17.z_dan_pub === a.z_dan_pub));
   assert.equal(refs.provenance.weights_sha256.s17, S17_SHA256);
   assert.deepEqual(await loadDanScale((path, options) => {

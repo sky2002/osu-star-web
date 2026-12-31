@@ -1,7 +1,11 @@
 """Run python -B tests/v5-rates-browser.py with the V5 browser test dependencies."""
+import asyncio
 import importlib.util
 import os
+import subprocess
+from functools import partial
 from pathlib import Path
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location("pp", Path(__file__).with_name("v5-pp-browser.py"))
@@ -36,7 +40,9 @@ def stable_peak_curve(page, server):
 
 if __name__ == "__main__":
     os.environ.setdefault("V5_PLAYWRIGHT_LAUNCH", "1")
-    with pp.sync_playwright() as pw, e2e.installed(pw, e2e.BROWSERS["Chrome"]) as browser:
-        with e2e.site("/osu-star-web") as server, pp.context(browser, server) as ctx:
+    driver = partial(asyncio.create_subprocess_exec, creationflags=subprocess.CREATE_NO_WINDOW)
+    with patch("asyncio.create_subprocess_exec", driver), pp.sync_playwright() as pw:
+        with (e2e.installed(pw, e2e.BROWSERS["Chrome"]) as browser,
+              e2e.site("/osu-star-web") as server, pp.context(browser, server) as ctx):
             stable_peak_curve(ctx.new_page(), server)
     print("PASS stable peak curves HT DT NM")

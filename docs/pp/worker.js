@@ -1,15 +1,15 @@
 import {
   buildEarned, createPpLibrary, estimateTotalPp, neutralProfile, playedKeys, rankPp, RETRY_AGE_SEC,
-} from './recommend.js?v=20261231g';
-import {estimatePersonalDeltaU} from './ratio.js?v=20261231g';
+} from './recommend.js?v=20261231i';
+import {estimatePersonalDeltaU} from './ratio.js?v=20261231i';
 import {normalizeParams} from '../js/v5/personal-predictor.js';
 import {getLoadedPpIndex} from '../js/pp-math.js';
-import {loadRetryModel} from '../js/v5/retry-predictor.js?v=20261231g';
+import {loadRetryModel} from '../js/v5/retry-predictor.js?v=20261231i';
 
 const library = createPpLibrary();
-const indexes = new Map(), accounts = new Map(), estimates = new Map();
+const indexes = new Map(), accounts = new Map(), estimates = new Map(), forecasts = new Map();
 let latest, params, profile, liftStars, plays, played, history, scope = 'nm';
-let cachedAt, expires, activeKey, forecastCache;
+let cachedAt, expires;
 
 function account(inventory, client) {
   const key = scope + '/' + client;
@@ -32,7 +32,7 @@ function account(inventory, client) {
 function checkAge(nowSec) {
   if (nowSec >= cachedAt && nowSec < expires) return;
   estimates.clear();
-  activeKey = null;
+  forecasts.clear();
   cachedAt = nowSec;
   expires = Infinity;
   for (const entry of history?.values() ?? []) {
@@ -72,12 +72,13 @@ self.onmessage = async ({data}) => {
     const nowMs = options.nowMs ?? Date.now();
     checkAge(Math.floor(nowMs / 1000));
     const key = [scope, client, player.level, peakLevel, lift, deltaU].join('/');
-    // Keep at most one inventory of forecasts. Pages, searches and sort
-    // switches reuse it; the small per-mode summaries can stay cached.
-    if (key !== activeKey) {
-      activeKey = key;
-      forecastCache = new Map();
+    // Keep one set of predictions per client. A dense slot per candidate
+    // avoids hashing 55,988 objects on every filter, page or client switch.
+    if (forecasts.get(client)?.key !== key) {
+      const rows = [];
+      forecasts.set(client, {key, get:map => rows[map.slot], set:(map, row) => { rows[map.slot] = row; }});
     }
+    const forecastCache = forecasts.get(client);
     const scoring = {client, deltaU, history, retryModel, lift, peakLevel, nowMs, earned, forecastCache};
     let estimate = estimates.get(key), estimateMs = 0;
     if (!estimate) {

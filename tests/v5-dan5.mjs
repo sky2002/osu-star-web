@@ -31,7 +31,7 @@ const frozen = await readFile(url('../docs/js/v5/model/frozen_v5_plugin_params.j
 const params = normalizeParams(JSON.parse(frozen));
 const model = await loadDan5Model(), catalog = await loadDan5Catalog();
 // Read only in Node, directly from the sibling export. Never serve this file.
-const external = url('../../osu-diff/data/player-dan5-r3/web_export/parity-fixtures.json');
+const external = url('../../osu-diff/data/dan5-rhythm-r1/web_export/parity-fixtures.json');
 const fixtures = existsSync(external) ? JSON.parse(await readFile(external)) : null;
 // Standalone web checkouts lack the research export. Keep unrelated V5 tests runnable.
 const parity = fixtures ? test : test.skip;
@@ -43,12 +43,12 @@ const vectorError = (xs, ys) => {
 
 test('pinned release bytes and all 22,668 rows align with the original lookup', async () => {
   const meta = await data('dan5-manifest.json'), m = JSON.parse(meta);
-  assert.equal(hash(meta), '9ef621e5139865985c6126774c2fca568f61600ac081e30f123d26ca2858116c');
+  assert.equal(hash(meta), '631439e90b61adbd3b8fe97c84360d7c4141fd0cee5785b166ed44827bb849b5');
   assert.equal(meta.length, 1941);
-  assert.equal(m.files['dan5-model.json'].raw_bytes, 47730);
-  assert.equal(m.files['dan5-model.json'].sha256, 'd26358914de28e5535112a26fe0fc59cd16d40bb9b2ca421e2abc664b07b5fd5');
-  assert.equal(m.files['catalog-dan5.bin.gz'].sha256, '2a9295c6780fc999e1bf70c90f5fff8cdc02b3230dee79e1fa0fdaa6cc4eb679');
-  assert.deepEqual(m.official_counts, {course:29, single:77, ln:15});
+  assert.equal(m.files['dan5-model.json'].raw_bytes, 47445);
+  assert.equal(m.files['dan5-model.json'].sha256, '0c1166d61d886ed16be2cdaf6c6060d17ac9c313b60043dd985f52a9423a2c68');
+  assert.equal(m.files['catalog-dan5.bin.gz'].sha256, 'e3fe96c4bb9a0a6117468119952e61be02c897b996a677fcdad6a3f096c4b90a');
+  assert.deepEqual(m.official_counts, {course:29, single:74, ln:15});
   assert.equal(hash(frozen), m.m1_params_sha256);
   if (fixtures) assert.equal(m.catalog_version_key, fixtures.catalog_version_key);
   assert.equal(model.catalog_version_key, m.catalog_version_key);
@@ -178,7 +178,8 @@ parity('12 end-to-end profiles, every qualifying attempt, fallback, course and o
     assert.equal(result.course.grade, expected.course.dan, id);
     close(result.course.z_dan_pub, expected.course.z_dan_pub);
     assert.deepEqual(result.official.map(({md5, k, group, dan, label}) => ({md5, k, group, dan, label})),
-      expected.official, id);
+      // The frozen r3 fixture still contains the former Finalmaps Speed clear.
+      expected.official.filter(p => p.md5 !== 'c639942dce58bc3d32dd5db6a7a8f9fd'), id);
     const credited = rows.flatMap((p, i) => creditPlay(p, model, catalog, params).map(r => ({i, ...r})))
       .sort((a, b) => a.k - b.k || a.i - b.i);
     assert.equal(credited.length, expected.credited.length);
@@ -445,8 +446,8 @@ function officialPlay(k, grade, acc, at = Date.UTC(2025, 0, 1)) {
 
 test('all official REFORM courses and four subjects cover 1st–Eta, LN covers 1st–15th', () => {
   const entries = Object.values(model.official);
-  assert.equal(entries.length, 29 + 77 + 15);
-  for (const [group, count] of [['course',29], ['single',77], ['ln',15]]) {
+  assert.equal(entries.length, 29 + 74 + 15);
+  for (const [group, count] of [['course',29], ['single',74], ['ln',15]]) {
     assert.equal(entries.filter(item => item.group === group).length, count);
   }
   for (let k = 0; k < 6; k++) {
@@ -459,6 +460,28 @@ function localPlay(title, dur, version = '') {
   return {title, version, md5:hash(title + version, 'md5'), rate:1, acc:97, source:'stable',
     rating:{...rating, z_dan_pub:5, dan5:{w:[1,0,0,0,0], od:8, dur, lnFrac:0, vibro:0}}};
 }
+
+test('emik Zeta and its four singles grant only their own clears, including Finixe as 乱', async t => {
+  const ids = ['178c29a03712fcdf629cd47a75a31baf', 'a98b4b0f34252cb389a642688f00e26b',
+    'c18fb6460f0ba3bf2dd026bdeacb517f', '3cb84b2fa42aeb0afd66f68e47cf7c3e'];
+  const courseId = '7fab4c2623aac25d74f9300bfc4394c1';
+  const expected = [...ids, courseId].sort();
+  assert.deepEqual(Object.keys(model.official).filter(m => model.official[m].dan === 16).sort(), expected);
+  const plays = [...ids, courseId].map(md5 => ({...localPlay('Zeta', 145), md5, acc:96}));
+  const result = calculateDan5(plays, profile, model, catalog, params);
+  assert.equal(result.course.official.md5, courseId);
+  assert.deepEqual(result.skills.slice(0,4).map(s => s.official.md5), ids);
+  assert.ok(result.skills.every(s => !s.have));
+  for (const change of [{acc:95.99}, {rate:1.5}, {source:'manual'}, {failed:true}]) {
+    assert.deepEqual(calculateDan5(plays.map(p => ({...p,...change})), profile, model, catalog, params).official, []);
+  }
+  const old = ['6874be90ddd6e242e810f66d0025b3f7','c639942dce58bc3d32dd5db6a7a8f9fd'];
+  assert.deepEqual(calculateDan5(old.map(md5 => ({...plays[2],md5})), profile, model, catalog, params).official, []);
+  const get = panelDOM(t);
+  await createDan5Panel({})({profile, plays, matched:plays.length, params}, plays);
+  assert.match(get('dan5-course').textContent, /实过 REFORM Zeta · 96\.0%/);
+  assert.match(get('dan5-cards').children[2].textContent, /实过 REFORM Zeta 乱 · 96\.0%/);
+});
 
 test('both REFORM 6th badges render at 1× without adding representative songs', async t => {
   const plays = [

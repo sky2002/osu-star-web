@@ -33,6 +33,7 @@ DESKTOP = {"width": 1360, "height": 960}
 MOBILE = {"width": 390, "height": 844}
 SHARD = "/js/v5/model/catalog/by-md5/"
 PP_INDEX = "/catalog/v4/pp-index.json.gz"
+RATIO_FILES = ("/pp/data/ratio-s1-manifest.json", "/pp/data/ratio-s1-int16.bin.gz")
 CARDS = "#results .pp-card"
 GAIN = '#pp-sort button[data-sort="gain"]'
 PP = '#pp-sort button[data-sort="pp"]'
@@ -583,7 +584,7 @@ def verify_backfill(ctx, server, client):
             expected = page.evaluate("""async ([{profile, plays}, params]) => {
                 const {exampleRating} = await import('./js/v5/example.js');
                 const {predictAccuracy} = await import('./js/v5/personal-predictor.js');
-                const {convertV1G2c, expectedGapG2c} = await import('./js/v5/rates.js');
+                const {convertV1G2c, expectedGapG2c} = await import('./js/v5/rates.js?v=20261231i');
                 const residuals = plays.map(({play:p}) => p.ratioV1 - p.ratioApp -
                     expectedGapG2c(p.ratioV1, p, 'lazer')).sort((a,b) => a-b);
                 const map = {rating:exampleRating(1), rate:1, od:8};
@@ -681,10 +682,11 @@ def verify_recorded_best(ctx, server):
         assert not playable.locator(".gain").count()
         # The last run was over 90 days ago and below this player's prior.
         # V5 directly predicts 96.9515 / 97.9479%, with pure axis contrasts.
-        expected = {"typical": (426.0, 96.95, "+1.29%"), "upper": (467.3, 97.95, "+0.91%")}
+        # S1-s17 int16 at the +.012 offset changes only the 320 ACC and PP.
+        expected = {"typical": (428.4, 96.95, "+1.29%"), "upper": (468.1, 97.95, "+0.91%")}
         actual = (pp, acc, playable.locator(".influence b span").inner_text())
         assert actual == expected[mode], actual
-        assert estimate(page) == {"typical": 8866, "upper": 9565}[mode]
+        assert estimate(page) == {"typical": 8889, "upper": 9588}[mode]
 
     check_list("typical")
     check_insertions(page)
@@ -773,6 +775,27 @@ def verify_recorded_best(ctx, server):
     assert earned_pp(page) == 6927 and estimate_ms(page) == 0
     layouts(page)
 
+    # The chart has a stale low retry. Its normal chart-page retry must not
+    # replace the PP forecast, either at the lifted level or at the prior.
+    snapshot = migration_snapshot(page)
+    page.fill("#query", "")
+    page.click('button[data-mod="nm"]')
+    results(page)
+    for mode, label, v1, display in [("upper", "发挥上沿", "97.95%", "97.36%"),
+                                    ("typical", "常态", "96.95%", "96.32%")]:
+        if mode == "typical":
+            pp_link(page)
+            page.uncheck("#exclude-played")
+        page.click('button[data-client="lazer"]')
+        results(page, client="lazer")
+        assert page.get_attribute("#pp-estimate", "data-estimate-mode") == mode
+        assert playable.locator(".expected b").inner_text() == display
+        follow_lazer_card(page, server, playable)
+        wait(page, "s => document.querySelector('#confidence').textContent === s", "PP 推荐 · " + label)
+        assert page.inner_text("#prediction") == display
+        assert "对应V1" + v1 in re.sub(r"\s+", "", page.inner_text("#gap"))
+        assert migration_snapshot(page) == snapshot
+
 
 def verify_curve(page, rate):
     card = page.locator(CARDS).first
@@ -807,7 +830,7 @@ def verify_curve(page, rate):
     assert readings() == current and stored_profiles(page) == before
 
 
-def follow_lazer_card(page, server, card):
+def follow_lazer_card(page, server, card, *, preview=False):
     bid, mod = card.get_attribute("data-bid"), card.get_attribute("data-mod")
     od = card.locator(".credits").inner_text().rsplit("OD ", 1)[1]
     star = card.locator(".comparison strong").inner_text()
@@ -816,14 +839,21 @@ def follow_lazer_card(page, server, card):
     query = parse_qs(urlsplit(link.get_attribute("href")).fragment)
     assert query["b"] == [bid] and query["client"] == ["lazer"] and query["od"] == [od], query
     assert query.get("mod", ["NM"]) == [mod.upper()]
+    assert set(query) <= {"b", "client", "od", "mod", "basis"}, query
     start = len(server.log)
     link.click()
     e2e.ready(page, {"nm": 1, "ht": .75, "dt": 1.5}[mod], "离线目录")
-    assert PP_INDEX not in e2e.paths(server.log[start:])
+    assert not set(e2e.paths(server.log[start:])).intersection((PP_INDEX, *RATIO_FILES))
+    assert page.evaluate("sessionStorage.getItem('v5-curve-ratio')") is None
     assert page.get_attribute("#acc-lazer", "aria-pressed") == "true"
     assert page.get_attribute("#acc-stable", "aria-pressed") == "false"
     assert page.inner_text("#star") + "★" == star
-    assert page.inner_text("#prediction") == expected, (bid, expected, page.inner_text("#prediction"))
+    if preview:
+        assert page.is_visible("#cold") and page.is_hidden("#personal")
+        assert page.is_visible("#pp-preview") and page.inner_text("#pp-preview").endswith(expected)
+    else:
+        assert page.is_hidden("#pp-preview")
+        assert page.inner_text("#prediction") == expected, (bid, expected, page.inner_text("#prediction"))
 
 
 def verify_lazer_curve(page, server, payload):
@@ -889,6 +919,18 @@ def verify_lazer_curve(page, server, payload):
     page.select_option("#method", "P1_prior")
     assert page.inner_text("#personal") == lazer
     assert not server.log[start:], e2e.paths(server.log[start:])
+    # This player's HT link carries a nonzero S1 row but no lazer history.
+    # The frozen row gives 96.09%. G2c gives 96.05% at HT and 84.38% at NM.
+    assert bid == "5540799"
+    page.click("#acc-curve-panel summary")
+    page.locator("#acc-curve-body").wait_for()
+    for rate, expected in ((None, "96.09%"), (1, "84.38%"), (.75, "96.05%")):
+        if rate is not None:
+            page.click(f'button[data-rate="{rate}"]')
+            e2e.ready(page, rate, "离线目录")
+        assert page.inner_text("#prediction") == expected, (rate, page.inner_text("#prediction"))
+        assert page.inner_text("#acc-curve-pin").endswith(expected)
+    assert not set(e2e.paths(server.log[start:])).intersection((PP_INDEX, *RATIO_FILES))
     pp_link(page)
     page.click('button[data-basis="peak"]')
     page.click('button[data-client="lazer"]')
@@ -966,6 +1008,7 @@ def recommendations(ctx, server):
     assert page.is_visible("#target") and page.input_value("#min-acc") == "95"
     preview = estimate(page, "nm", "按试看水平")
     assert PP_INDEX in e2e.paths(log) and not any(SHARD in p for p in e2e.paths(log))
+    assert all(e2e.paths(log).count(path) == 1 for path in RATIO_FILES)
     page.fill("#target", "3.1")
     wait(page, "n => +document.querySelector('#results').dataset.total !== n", int(neutral["total"]))
     assert estimate(page, "nm", "按试看水平") < preview
@@ -985,6 +1028,10 @@ def recommendations(ctx, server):
     e2e.mobile(page)
     page.click("#info [data-close]")
     page.click("#theme")
+    page.click('button[data-client="lazer"]')
+    results(page, client="lazer")
+    follow_lazer_card(page, server, page.locator(CARDS).first, preview=True)
+    pp_link(page)
     screenshots = bool(server.mount)
     payload, current = journal(page, base, screenshots)
     snapshot = migration_snapshot(page, seed=True)

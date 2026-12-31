@@ -24,18 +24,18 @@ async function scan(source, options) {
   if (typeof Worker === 'undefined' ||
       (source.kind === 'directory' && !(globalThis.FileSystemDirectoryHandle &&
         source instanceof FileSystemDirectoryHandle))) {
-    const {scanDirectory} = await import('./v5-unranked-scan.js');
+    const {scanDirectory} = await import('./v5-unranked-scan.js?v=20261231i');
     return scanDirectory(source, {...options, forModel:true});
   }
   let parts;
   if (source.kind !== 'directory') {
-    const {fileParts} = await import('./v5-unranked-scan.js');
+    const {fileParts} = await import('./v5-unranked-scan.js?v=20261231i');
     parts = fileParts(source, targets, async () => {
       await new Promise(resolve => setTimeout(resolve, 0));
       await checkpoint();
     });
   }
-  const worker = new Worker(new URL('./v5-unranked-worker.js?v=20261231g', import.meta.url), {type:'module'});
+  const worker = new Worker(new URL('./v5-unranked-worker.js?v=20261231i', import.meta.url), {type:'module'});
   let abort, consuming;
   try {
     await new Promise((resolve, reject) => {

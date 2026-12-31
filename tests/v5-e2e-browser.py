@@ -122,14 +122,14 @@ def installed(playwright, exe):
     # Use Playwright's pipe transport on hosts where the standalone CDP
     # process fails at startup. Keep the same installed browser and headless UI.
     if os.environ.get("V5_PLAYWRIGHT_LAUNCH") == "1":
-        with playwright.chromium.launch(executable_path=exe, headless=True) as browser:
+        with playwright.chromium.launch(executable_path=exe, headless=True, args=["--disable-gpu"]) as browser:
             browser.new_page()
             yield browser
         return
     # Explicit creation flags apply to both the Playwright driver and the browser.
     # A fresh profile prevents connecting to a user's active browsing session.
     with tempfile.TemporaryDirectory(prefix="v5-e2e-") as folder:
-        args = [str(exe), "--headless=new", "--no-first-run", "--no-default-browser-check",
+        args = [str(exe), "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
                 "--disable-background-networking", "--disable-component-update", "--disable-sync",
                 "--disable-extensions", "--disable-background-mode", "--remote-debugging-port=0",
                 "--user-data-dir=" + folder, "about:blank"]
@@ -656,7 +656,7 @@ def choose(page, query, difficulty):
     assert page.locator("#segments svg").get_attribute("aria-valuenow") is None
     assert page.locator("#dual").is_disabled() and page.locator("#compare").is_disabled()
     assert page.locator(".dan #dan").is_visible() and "段位" not in page.inner_text(".public")
-    assert "95" in page.inner_text(".dan")
+    assert "97 张段位参考谱" in page.inner_text(".dan")
     return [search_ms, elapsed(start)]
 
 
@@ -810,7 +810,10 @@ def realm_import(page, base, log):
     fixture = DATA / "lazer-realm-wasm-r1/fixtures/standard.realm"
     if fixture.is_file():
         select(fixture.read_bytes())
-        page.locator("#players button").filter(has_text="V5 fixture").click()
+        page.click("#choose-none")
+        page.locator('#players input[value="V5 fixture"]').check()
+        assert page.locator("#players input:checked").count() == 1
+        page.click("#choose-confirm")
         wait(page, "document.querySelector('#summary').textContent.includes('已匹配 3 局')")
         assert page.inner_text("#name") == "V5 fixture"
         assert page.inner_text("#sources .lazer-counts") == "lazer 换算 3 局"
