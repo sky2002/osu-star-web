@@ -1,9 +1,9 @@
-import { $, el, paintBar, signed, starTier } from '../../js/v5/ui.js';
+import { $, el, paintBar, signed, starTier } from '../../js/v5/ui.js?v=20261231j';
 import { AXES, JACK_DESCRIPTION, historicalPeak, publicLevel } from '../../js/v5/personal-predictor.js';
-import { createCalibrationPanel } from './v5-calibration-panel.js';
-import { catalogIndex } from './v5-chart-flags.js';
-import { chartName } from './v5-chart-name.js';
-import { withDan5Ratings } from './v5-import.js';
+import { createCalibrationPanel } from './v5-calibration-panel.js?v=20261231j';
+import { catalogIndex } from './v5-chart-flags.js?v=20261231j';
+import { chartName } from './v5-chart-name.js?v=20261231j';
+import { withDan5Ratings } from './v5-import.js?v=20261231j';
 
 const dayMs = 86400000, pageSize = 12;
 let current;
@@ -181,12 +181,12 @@ function render(state, calibration) {
       ? 'SV 变速谱、故事板谱和未打完的局不会算进水平，请导入常规 4K 谱的完整过关成绩。'
       : '现有成绩的判定数与整谱对不上，未算进水平。请导入完整成绩或手填准度。';
   } else {
-    $('starter-title').textContent = total ? '还缺原谱，暂时算不出星数' : '从一局成绩开始';
+    $('starter-title').textContent = total ? '成绩已读入，还没匹配到星数' : '从一局成绩开始';
     $('starter-copy').textContent = !total
       ? '只要有 1 局有效成绩，就能在评星页看单谱预计 ACC。手头没有成绩文件，也可以直接手填几局最近打的谱。'
       : plays.some(p => p.needsReplay)
         ? '旧档案里的待重判成绩需要重新导入 .osr 回放，搭配对应的 .osu / .osz 原谱就能重算准度。'
-        : '把对应的 .osu / .osz 拖进来（或在上面展开「补算未收录谱与改速谱」选曲包目录），然后点「重新匹配」。改速成绩在目录里没有对应倍速时，也需要原谱才能算。';
+        : '联网后先点「最近成绩」旁的「重新匹配」。如果目录里没有这张谱或这个倍速，再用上方的「补算未收录谱与改速谱」。';
   }
   showRecent(plays);
 }
@@ -211,9 +211,10 @@ export function createJournal(context) {
     // Share one read with the optional panel. Keep the visible page count
     // if the user already opened more rows while the catalog was loading.
     const stale = () => ticket !== revision;
-    const view = !state.demo && state.plays.some(p => !p.version)
+    let partial = false;
+    const view = !state.demo && state.matched && state.plays.some(p => !p.version)
       ? catalogIndex().catch(() => null)
-        .then(index => withDan5Ratings(state.plays, context, index, stale))
+        .then(index => withDan5Ratings(state.plays, context, index, stale, () => { partial = true; }))
         .catch(() => state.plays)
         .then(plays => {
           if (!stale() && plays !== state.plays) showRecent(plays, $('rows').childElementCount);
@@ -221,13 +222,13 @@ export function createJournal(context) {
         }) : undefined;
     // Keep history, calibration and export usable if only the optional
     // five-skill module failed to download. Retry on the next snapshot.
-    if (dan5) return dan5(state, view);
+    if (dan5) return dan5(state, view, () => partial);
     $('dan5').hidden = true;
     if (!state.matched) return view;
-    return import('./v5-dan5-panel.js?v=20261231i').then(({createDan5Panel}) => {
+    return import('./v5-dan5-panel.js?v=20261231j').then(({createDan5Panel}) => {
       if (ticket !== revision) return;
       dan5 = createDan5Panel(context);
-      return dan5(state, view);
+      return dan5(state, view, () => partial);
     }).catch(() => {
       if (ticket !== revision) return;
       $('dan5-details').hidden = true;

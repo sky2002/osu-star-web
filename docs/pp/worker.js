@@ -1,10 +1,10 @@
 import {
   buildEarned, createPpLibrary, estimateTotalPp, neutralProfile, playedKeys, rankPp, RETRY_AGE_SEC,
-} from './recommend.js?v=20261231i';
-import {estimatePersonalDeltaU} from './ratio.js?v=20261231i';
+} from './recommend.js?v=20261231j';
+import {estimatePersonalDeltaU} from './ratio.js?v=20261231j';
 import {normalizeParams} from '../js/v5/personal-predictor.js';
-import {getLoadedPpIndex} from '../js/pp-math.js';
-import {loadRetryModel} from '../js/v5/retry-predictor.js?v=20261231i';
+import {getLoadedPpIndex} from '../js/pp-math.js?v=20261231j';
+import {loadRetryModel} from '../js/v5/retry-predictor.js?v=20261231j';
 
 const library = createPpLibrary();
 const indexes = new Map(), accounts = new Map(), estimates = new Map(), forecasts = new Map();

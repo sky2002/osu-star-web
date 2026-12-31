@@ -195,18 +195,22 @@ test('a star-only row without a count stays pending until a local chart disquali
 
 test('P1-B: failed W8 metadata keeps even out11 hits pending, retry fits exactly 422 judgements only', async t => {
   let attempts = 0;
-  const catalog = createV5Catalog({fetchImpl: async url => {
+  const catalog = createV5Catalog({retries:0, fetchImpl: async url => {
     if (url.includes('catalog-metadata') && ++attempts === 1) return new Response(null, {status: 503});
     return new Response(await readFile(new URL(url)));
   }});
   const ctx = await context(t, {}, false, () => catalog);
   const result = await importHistory([database([{total: 2}, {id: 2, total: 422}], railgun)], ctx);
+  assert.equal(result.catalogFailed, true);
+  assert.match(result.warnings[0], /谱面目录没下载成功.*重新匹配/);
+  assert.doesNotMatch(result.warnings.join(' '), /待补原谱|还没找到对应/);
   assert.equal(result.pending, 2);
   assert.equal(result.profile, null);
   assert.ok(result.plays.every(play => !play.rating && !play.incomplete));
   assert.equal(await ctx.store.getRating(railgun, 1), null);
   const recovered = await refreshHistory(ctx);
   assert.equal(attempts, 2);
+  assert.equal(recovered.catalogFailed, false);
   assert.equal(recovered.matched, 1);
   assert.equal(recovered.pending, 0);
   assert.equal(recovered.incomplete, 1);
@@ -220,6 +224,37 @@ test('P1-B: failed W8 metadata keeps even out11 hits pending, retry fits exactly
   const offline = await refreshHistory({store: ctx.store});
   assert.deepEqual(offline.profile, recovered.profile);
   assert.equal((await ctx.store.getProfile()).count, 1);
+});
+
+test('failed detail shard keeps verified NM and retries only pending plays without reimporting', async t => {
+  let down = true;
+  const catalog = createV5Catalog({retries:0, fetchImpl: async url => {
+    if (down && url.includes('/by-md5/2.bin.gz')) throw Error('offline');
+    return new Response(await readFile(new URL(url)));
+  }});
+  const ctx = await context(t, {}, false, () => catalog);
+  const first = await importHistory([database([{total:422}, {id:2, mods:64, total:422}], railgun)], ctx);
+  assert.equal(first.catalogFailed, true);
+  assert.deepEqual([first.matched, first.pending, first.profile.count], [1, 1, 1]);
+  const saved = await ctx.store.listPlays();
+  assert.deepEqual(saved.map(p => [p.rate, !!p.rating]), [[1, true], [1.5, false]]);
+  down = false;
+  const restored = await refreshHistory(ctx);
+  assert.deepEqual([restored.catalogFailed, restored.matched, restored.pending], [false, 2, 0]);
+  assert.deepEqual(restored.plays[0], saved[0]);
+  assert.notEqual(restored.plays[1].rating.star_pub, saved[0].rating.star_pub);
+});
+
+test('a broken worker cannot discard parsed scores or masquerade as an empty catalog', async t => {
+  const ctx = await context(t, {[md5]: {n_obj:2, nm:rating}});
+  const broken = {async lookupMany() { throw Error('worker closed'); }};
+  const first = await importHistory([database([{}])], {...ctx, client:broken});
+  assert.equal(first.catalogFailed, false);
+  assert.equal(first.workerFailed, true);
+  assert.equal(first.pending, 1);
+  assert.match(first.warnings[0], /刷新页面后重新匹配/);
+  assert.doesNotMatch(first.warnings.join(' '), /没下载成功|待补原谱|还没找到对应/);
+  assert.equal((await refreshHistory(ctx)).matched, 1);
 });
 
 test('P1-B: old unverified plays and cached out11 cannot bypass validation on refit or manual entry', async t => {

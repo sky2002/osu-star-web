@@ -369,7 +369,7 @@ for (const locks of [true, false]) {
       let predictorRequested = false;
       const hook = registerHooks({
         resolve(specifier, context, nextResolve) {
-          if (context.parentURL === ui.href && specifier.endsWith('/v5-import.js'))
+          if (context.parentURL === ui.href && specifier.split('?')[0].endsWith('/v5-import.js'))
             return {url:cached, shortCircuit:true};
           // Only the importer is cached. Resolve all its dependencies locally.
           if (context.parentURL === cached) {
@@ -414,7 +414,7 @@ test('mixed cache with the 3d888d7 store disables automatic upgrades and unchang
       if (context.parentURL === ui.href && specifier === './profile-store.js') {
         return {url:'v5-old:/docs/js/v5/profile-store.js', shortCircuit:true};
       }
-      if (context.parentURL === ui.href && specifier.endsWith('/v5-import.js')) importerRequested = true;
+      if (context.parentURL === ui.href && specifier.split('?')[0].endsWith('/v5-import.js')) importerRequested = true;
       return nextResolve(specifier, context);
     },
   });

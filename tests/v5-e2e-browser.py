@@ -48,6 +48,8 @@ GRID = [.5, .75, 1, 1.25, 1.5, 1.75, 2]
 LEGACY = re.compile(r"^/(?:model/|vendor/ort/|js/(?:v5/legacy|engine|new-star|reader)\.js)|\.onnx$")
 S17 = "/js/v5/model/weights_s17_g1_4ax_pub_fp32.bin"
 S29 = S17.replace("s17", "s29")
+CATALOG = ("/js/v5/model/catalog/manifest.json", "/js/v5/model/catalog/lookup.bin.gz",
+           "/js/v5/model/catalog-metadata.json.gz")
 now = time.perf_counter
 
 
@@ -205,6 +207,50 @@ def load(page, url):
     # The ready time excludes this guard against late worker/network requests.
     page.wait_for_timeout(300)
     return ms
+
+
+def check_preload(page, log, start, *, cold=True):
+    # The first paint must not wait for the worker. Count its traffic only
+    # after the last verified response is available in Cache Storage.
+    wait(page, """async paths => {
+        const cache = await caches.open('osu-star-v5-assets');
+        const urls = (await cache.keys()).map(r => new URL(r.url).pathname);
+        return paths.every(path => urls.some(url => url.endsWith(path)));
+    }""", CATALOG)
+    assert page.is_hidden("#catalog-warning")
+    rows = log[start:]
+    no_models(rows, cold=True)
+    requests = paths(rows)
+    assets = [p for p in requests if "/model/catalog" in p]
+    assert sorted(assets) == (sorted(CATALOG) if cold else []), requests
+    assert not any(p.endswith(("worker-total.js", "worker-pool.js")) or "/pp/" in p
+                   or "pp-index" in p or "pp-math" in p for p in requests), requests
+
+
+@contextmanager
+def broken_catalog(page, path):
+    # Serve truncated HTTP 200 responses until reconnection. This exercises
+    # integrity failures without suppressing unrelated browser/HTTP errors.
+    attempts = []
+    pattern = "**" + path + "*"
+
+    def truncate(route):
+        attempts.append(now())
+        route.fulfill(body="short")
+
+    page.context.route(pattern, truncate)
+    try:
+        yield attempts
+    finally:
+        page.context.unroute(pattern, truncate)
+
+
+def check_catalog_warning(page, attempts):
+    page.locator("#catalog-warning").wait_for()
+    assert "谱面目录没下载成功" in page.inner_text("#catalog-warning")
+    assert page.is_visible("#catalog-retry")
+    assert len(attempts) == 3, attempts
+    assert attempts[1] - attempts[0] >= .4 and attempts[2] - attempts[1] >= .9, attempts
 
 
 def mobile(page):
@@ -662,7 +708,6 @@ def choose(page, query, difficulty):
 
 def searches(page, log, metrics):
     records = catalog_records()
-    n = len(log)
     cases = [("Blue Zenith", "FOUR DIMENSIONS", 697605),
              ("Galaxy Collapse", "Cataclysmic Hypernova", 992512),
              ("1044345", "Delete Upon Download", 1044345),
@@ -671,12 +716,7 @@ def searches(page, log, metrics):
     for query, diff, bid in cases:
         before = len(log)
         timings.append(choose(page, query, diff))
-        if len(timings) > 1:
-            assert before == len(log), paths(log[before:])
-        else:
-            metrics["catalog"] = traffic(log[n:], round(sum(timings[0]), 1))
-            assert set(paths(log[n:])) == {"/js/v5/catalog.js", "/js/v5/model/catalog/manifest.json",
-                "/js/v5/model/catalog/lookup.bin.gz", "/js/v5/model/catalog-metadata.json.gz"}, paths(log[n:])
+        assert before == len(log), paths(log[before:])
         r = records[bid]
         initial = readout(page)
         assert initial["star_pub"] == r[4] and initial["z_dan_pub"] == r[8]
@@ -738,7 +778,7 @@ def check_export(download, count):
     return payload
 
 
-def scores_import(page, log, *, recover=False):
+def scores_import(page, log, *, recover_at=None):
     # Independent cold path through the real scores.db parser, with a named
     # synthetic owner. Neither the input nor the exported profile is saved here.
     def field(s):
@@ -746,10 +786,8 @@ def scores_import(page, log, *, recover=False):
 
     md5 = catalog_records()[193127][1].hex()
     mods = [0, 64]  # NM and DT, same 422-object map
-    if recover:
-        # A truncated first response passes HTTP but fails integrity. The
-        # 2-judgement play must never be included, even before the retry.
-        page.context.route("**/catalog-metadata.json.gz*", lambda r: r.fulfill(body="short"), times=1)
+    if recover_at:
+        # The 2-judgement play must never be included, even before the retry.
         mods.append(0)
     data = bytearray(struct.pack("<ii", 20250101, 1) + field(md5) + struct.pack("<i", len(mods)))
     for i, mod in enumerate(mods):
@@ -759,15 +797,25 @@ def scores_import(page, log, *, recover=False):
                             638900000000000000 + i * 864000000000, -1, 0)
     n = len(log)
     start = now()
-    page.set_input_files("#history-files", dict(name="scores.db", mimeType="application/octet-stream",
-                                                buffer=bytes(data)))
-    if recover:
-        wait(page, "document.querySelector('#summary').textContent.includes('待匹配 3 局')")
-        assert page.is_disabled("#tosu") and "已匹配 0 局" in page.inner_text("#summary")
-        assert page.inner_text("#rows").count("待匹配") == 3
+    sample = dict(name="scores.db", mimeType="application/octet-stream", buffer=bytes(data))
+    if recover_at:
+        with broken_catalog(page, CATALOG[2]) as attempts:
+            load(page, recover_at + "/tizhi/")
+            check_catalog_warning(page, attempts)
+            n, start = len(log), now()
+            page.set_input_files("#history-files", sample)
+            wait(page, "document.querySelector('#summary').textContent.includes('待匹配 3 局')")
+            assert page.is_disabled("#tosu") and "已匹配 0 局" in page.inner_text("#summary")
+            assert page.inner_text("#rows").count("待匹配") == 3
+            assert "谱面目录没下载成功" in page.inner_text("#status")
+            assert "不用再导入" in page.inner_text("#status")
+            assert "缺原谱" not in page.inner_text("#starter-title")
         page.click("#retry")
+    else:
+        page.set_input_files("#history-files", sample)
     wait(page, "document.querySelector('#summary').textContent.includes('已匹配 2 局')")
-    if recover:
+    if recover_at:
+        page.locator("#catalog-warning").wait_for(state="hidden")
         assert "未完局 1 局" in page.inner_text("#summary") and page.is_hidden("#retry")
         assert page.inner_text("#rows").count("未完局") == 1
     # The summary paints before the separate five-skill assets finish loading.
@@ -779,7 +827,7 @@ def scores_import(page, log, *, recover=False):
     assert page.inner_text("#name") == "V5-Tester"
     assert "1.50×" in page.inner_text("#rows") and "1.00×" in page.inner_text("#rows")
     shards = [p for p in paths(log[n:]) if "/by-md5/" in p]
-    assert shards == [f"/js/v5/model/catalog/by-md5/{c}.bin.gz" for c in "0123456789abcdef"], shards
+    assert sorted(shards) == [f"/js/v5/model/catalog/by-md5/{c}.bin.gz" for c in "0123456789abcdef"], shards
     assert not any(md5 in p for p in paths(log[n:]))
     with page.expect_download() as pending:
         page.click("#tosu")
@@ -791,8 +839,9 @@ def scores_import(page, log, *, recover=False):
 def realm_import(page, base, log):
     # The Realm bridge must remain lazy even after a successful stable import.
     modules = ["/tizhi/js/realm-v5-adapter.mjs", "/tizhi/js/realm-reader.mjs"]
+    start = len(log)
     load(page, base + "/tizhi/")
-    assert not set(paths(log)).intersection(modules)
+    assert not set(paths(log[start:])).intersection(modules)
     n = len(log)
 
     def select(data):
@@ -1010,13 +1059,88 @@ def bookmarks(page, base):
     assert page.url == base + "/#manual"
 
 
-def search_retry(page, base):
-    load(page, base + "/")
-    page.context.route("**/catalog/manifest.json", lambda r: r.fulfill(body="{}"), times=1)
-    page.fill("#search", "Blue Zenith")
-    wait(page, "document.querySelector('#results').textContent.includes('离线目录暂不可用')")
-    page.press("#search", "Enter")
+def search_retry(page, base, log):
+    start = len(log)
+    with broken_catalog(page, CATALOG[0]) as attempts:
+        load(page, base + "/")
+        check_catalog_warning(page, attempts)
+        page.fill("#search", "Blue Zenith")
+        wait(page, "document.querySelector('#results').textContent.includes('谱面目录没下载成功')")
+        assert "没找到" not in page.inner_text("#results")
+        assert not any(p in CATALOG[1:] for p in paths(log[start:]))
+        page.click("#title")
+    page.click("#catalog-retry")
+    page.locator("#catalog-warning").wait_for(state="hidden")
+    check_preload(page, log, start)
+    page.click("#search")
     page.locator("#results button").filter(has_text="FOUR DIMENSIONS").first.wait_for()
+
+
+def manual_and_rate_retry(page, base):
+    with broken_catalog(page, CATALOG[2]) as attempts:
+        load(page, base + "/")
+        check_catalog_warning(page, attempts)
+        page.click("#manual")
+        page.fill("#entry-search", "Blue Zenith")
+        wait(page, "document.querySelector('#entry-results').textContent.includes('谱面目录没下载成功')")
+        assert "没找到" not in page.inner_text("#entry-results")
+    page.locator("#entry-results button").filter(has_text="重新搜索").click()
+    page.locator("#entry-results button").filter(has_text="FOUR DIMENSIONS").first.wait_for()
+    assert page.is_hidden("#catalog-warning")
+    page.keyboard.press("Escape")
+    choose(page, "Blue Zenith", "FOUR DIMENSIONS")
+    with broken_catalog(page, "/js/v5/model/catalog/by-md5/") as attempts:
+        page.click("button[data-rate='1.5']")
+        page.locator("#rate-retry").wait_for()
+        assert len(attempts) == 3 and "谱面目录没下载成功" in page.inner_text("#status")
+    page.click("#rate-retry")
+    ready(page, 1.5, "离线目录")
+    assert not page.is_visible("#rate-retry")
+
+
+def realm_catalog_retry(page, base):
+    # Mirror the reported 0/199 with only a synthetic Realm. The 99 custom
+    # speeds must remain pending even after the 100 Ranked plays recover.
+    db = subprocess.check_output(["node", "--input-type=module", "-e", """
+        import {scoreRealm} from './realm-fixture.mjs';
+        const rows = Array.from({length:199}, (_,time) => ({time, mods:JSON.stringify(
+            time < 99 ? [{acronym:'DT', settings:{speed_change:1.1}}] : [])}));
+        process.stdout.write(Buffer.from(await scoreRealm(rows).arrayBuffer()));
+    """], cwd=Path(__file__).resolve().parent, creationflags=subprocess.CREATE_NO_WINDOW)
+    with broken_catalog(page, CATALOG[1]) as attempts:
+        load(page, base + "/tizhi/")
+        check_catalog_warning(page, attempts)
+        page.set_input_files("#local-files", dict(name="client.realm", mimeType="application/octet-stream", buffer=db))
+        wait(page, "document.querySelector('#status').textContent.includes('0 / 199')")
+        status = page.inner_text("#status")
+        assert "谱面目录没下载成功" in status and "不用再导入" in status, status
+        assert "待补原谱" not in status and "缺原谱" not in page.inner_text("#starter-title")
+        # On a cold page the journal module is loaded after the status line.
+        page.locator("#retry").wait_for()
+        mobile(page)
+    page.click("#status button")
+    wait(page, "document.querySelector('#status').textContent.includes('100 / 199')")
+    assert "99 局改速" in page.inner_text("#status")
+    assert "没下载成功" not in page.inner_text("#status") and page.is_hidden("#catalog-warning")
+    assert "待匹配 99 局" in page.inner_text("#summary")
+    page.locator("#dan5-cards .dan5-card").nth(4).wait_for()
+
+
+def automatic_retry(page, base, log):
+    start, attempts = len(log), []
+
+    def fail_once(route):
+        attempts.append(now())
+        if len(attempts) == 1:
+            route.fulfill(body="short")
+        else:
+            route.continue_()
+
+    page.context.route("**" + CATALOG[2] + "*", fail_once)
+    load(page, base + "/")
+    check_preload(page, log, start)
+    assert len(attempts) == 2 and attempts[1] - attempts[0] >= .4, attempts
+    choose(page, "Blue Zenith", "FOUR DIMENSIONS")
 
 
 def sweep(page, log):
@@ -1231,11 +1355,9 @@ def run_browser(browser, server, screenshots=False):
         cold = context()
         page = cold.new_page()
         ms = load(page, base + "/")
+        check_preload(page, log, start_log)
         metrics["v5"] = traffic(log[start_log:], ms)
-        no_models(log[start_log:], cold=True)
-        assert not any(p.endswith(("worker-total.js", "worker-pool.js")) for p in paths(log[start_log:]))
-        assert not any("catalog" in p or "/pp/" in p or "pp-index" in p or "pp-math" in p
-                       for p in paths(log[start_log:]))
+        metrics["catalog"] = traffic([r for r in log[start_log:] if r["path"] in CATALOG], None)
         metrics["mobile_empty"] = [mobile(page)]
         local_charts(page, log, metrics)
         cold.close()
@@ -1244,18 +1366,23 @@ def run_browser(browser, server, screenshots=False):
         history = context()
         journal = history.new_page()
         ms = load(journal, base + "/tizhi/")
+        check_preload(journal, log, n)
         metrics["tizhi"] = traffic(log[n:], ms)
-        no_models(log[n:], cold=True)
         assert journal.is_visible("#starter") and journal.is_disabled("#tosu")
         metrics["mobile_empty"].append(mobile(journal))
         metrics["scores_import"] = scores_import(journal, log)
         history.close()
-        retry = context()
-        journal = retry.new_page()
-        load(journal, base + "/tizhi/")
-        metrics["retry_import"] = scores_import(journal, log, recover=True)
-        search_retry(retry.new_page(), base)
-        retry.close()
+        # Every failure starts from an empty Cache Storage.
+        with context() as retry:
+            metrics["retry_import"] = scores_import(retry.new_page(), log, recover_at=base)
+        with context() as retry:
+            realm_catalog_retry(retry.new_page(), base)
+        with context() as retry:
+            manual_and_rate_retry(retry.new_page(), base)
+        with context() as retry:
+            automatic_retry(retry.new_page(), base, log)
+        with context() as retry:
+            search_retry(retry.new_page(), base, log)
         main = context()
         journal = main.new_page()
         load(journal, base + "/tizhi/")

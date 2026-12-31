@@ -1,4 +1,4 @@
-import { $, el, notice, starTier } from './ui.js';
+import { $, el, notice, starTier } from './ui.js?v=20261231j';
 
 const normalize = text => text.normalize('NFKC').toLowerCase();
 const packName = path => path.replace(/\.osz$/i, '');

@@ -9,9 +9,9 @@
   <script>try{document.documentElement.dataset.theme=localStorage.getItem('v5-theme')||''}catch{}</script>
   <title>四轨星图 · osu!mania 4K 谱面评星 V5</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="css/v5.css?v=20261231i">
-  <link rel="stylesheet" href="css/v5-chart.css?v=20261231i">
-  <link rel="stylesheet" href="css/v5-acc-curve.css?v=20261231i">
+  <link rel="stylesheet" href="css/v5.css?v=20261231j">
+  <link rel="stylesheet" href="css/v5-chart.css?v=20261231j">
+  <link rel="stylesheet" href="css/v5-acc-curve.css?v=20261231j">
 </head>
 <body>
   <header id="header"></header>
@@ -33,7 +33,8 @@
       <input type="file" multiple hidden id="maps" accept=".osu,.osz">
       <input type="file" multiple hidden id="folders" webkitdirectory>
     </section>
-    <p id="status" role="status" class="notice" hidden></p>
+    <p id="catalog-warning" class="notice warn" role="status" hidden>谱面目录没下载成功，请检查网络后重试。<button type="button" id="catalog-retry" class="text">重新下载</button></p>
+    <div id="status" role="status" class="notice" hidden></div>
     <section class="pack" hidden id="pack" aria-label="当前曲包">
       <div class="pack-head">
         <h2><i data-icon="layers"></i>谱面清单<span id="pack-title"></span></h2>
@@ -256,6 +257,6 @@
     <pre id="payload"></pre>
     <button class="primary" id="download">下载 JSON</button>
   </dialog>
-  <script type="module" src="js/v5/app.js?v=20261231i"></script>
+  <script type="module" src="js/v5/app.js?v=20261231j"></script>
 </body>
 </html>

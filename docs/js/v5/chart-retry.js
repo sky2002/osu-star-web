@@ -1,5 +1,5 @@
-import {lazerAccuracy} from './rates.js?v=20261231i';
-import {predictRetry, retryKey} from './retry-predictor.js?v=20261231i';
+import {lazerAccuracy} from './rates.js?v=20261231j';
+import {predictRetry, retryKey} from './retry-predictor.js?v=20261231j';
 
 // The card and original-speed pack rows share this lookup. Only an actual
 // match needs the model, which can still be loading on the first render.

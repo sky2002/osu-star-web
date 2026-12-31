@@ -1,5 +1,5 @@
 import { DEFAULT_PARAMS, evaluateM1, predictAccuracy, publicLevel } from './personal-predictor.js';
-import { lazerAccuracy } from './rates.js?v=20261231i';
+import { lazerAccuracy } from './rates.js?v=20261231j';
 
 // replay-spread-r1: median within-player single-play standard deviation, in public stars.
 const spread = .28;

@@ -105,32 +105,53 @@ function checkWorker(workers, file, version = stamp) {
   return workers[0].message;
 }
 
+test('The catalog manifest pin covers the exact shipped bytes', () => {
+  const bytes = readFileSync(new URL('js/v5/model/catalog/manifest.json', docs));
+  const helper = read('js/v5/catalog-retry.js');
+  assert.ok(helper.includes("sha256:'" + createHash('sha256').update(bytes).digest('hex') + "'"));
+  assert.ok(helper.includes('bytes:' + bytes.length + ','));
+});
+
 test('The chart, Dan references, journal and PP scoring modules share the release stamp', () => {
+  assert.equal(stamp, '?v=20261231j');
   for (const [file, ...dependencies] of [
     ['js/v5/app.js', './model/dan-references-v5.json', './rates.js', './acc-curve.js', './chart-retry.js',
-      './retry-predictor.js', './plots.js', './manual.js'],
+      './retry-predictor.js', './plots.js', './manual.js', './pack-nav.js', './ui.js', './catalog-retry.js'],
+    ['js/v5/ui.js', './worker-client.js', '../../tizhi/js/v5-import.js'],
+    ['js/v5/pack-nav.js', './ui.js'],
+    ['js/v5/catalog.js', './catalog-retry.js'],
     ['js/v5/acc-curve.js', './rates.js'],
     ['js/v5/chart-retry.js', './rates.js', './retry-predictor.js'],
-    ['js/v5/plots.js', './rates.js'],
-    ['js/v5/manual.js', './rates.js'],
+    ['js/v5/plots.js', './rates.js', './ui.js'],
+    ['js/v5/manual.js', './rates.js', './ui.js', '../../tizhi/js/v5-import.js'],
     ['js/v5/worker-client.js', './worker.js'],
-    ['js/v5/worker.js', './worker-files.js'],
+    ['js/v5/worker.js', './worker-files.js', './catalog.js', './catalog-retry.js'],
     ['js/v5/worker-files.js', '../../tizhi/js/v5-dan5-catalog.js'],
-    ['js/pp-math.js', './v5/rates.js'],
-    ['tizhi/js/v5-app.js', './v5-journal.js', './v5-unranked-panel.js'],
-    ['tizhi/js/v5-journal.js', './v5-dan5-panel.js'],
-    ['tizhi/js/v5-dan5-panel.js', './v5-dan5-catalog.js'],
-    ['tizhi/js/v5-dan5-catalog.js', './v5-dan5-geom.js'],
-    ['tizhi/js/v5-unranked-panel.js', './v5-unranked-controls.js'],
-    ['tizhi/js/v5-unranked-controls.js', './v5-unranked.js'],
-    ['tizhi/js/v5-unranked.js', './v5-unranked-worker.js', './v5-unranked-scan.js'],
+    ['js/pp-math.js', './v5/rates.js', './v5/catalog-retry.js'],
+    ['tizhi/js/v5-app.js', './v5-journal.js', './v5-unranked-panel.js', './v5-folders.js', './v5-import.js', '../../js/v5/ui.js'],
+    ['tizhi/js/v5-folders.js', '../../js/v5/ui.js'],
+    ['tizhi/js/v5-calibration.js', './v5-import.js'],
+    ['tizhi/js/v5-calibration-panel.js', '../../js/v5/ui.js', './v5-calibration.js'],
+    ['tizhi/js/v5-chart-name.js', '../../js/v5/ui.js'],
+    ['tizhi/js/v5-chart-flags.js', '../../js/v5/catalog-retry.js'],
+    ['tizhi/js/v5-import.js', './v5-chart-flags.js', './v5-calibration.js'],
+    ['tizhi/js/v5-journal.js', './v5-dan5-panel.js', './v5-import.js', './v5-chart-flags.js',
+      './v5-chart-name.js', './v5-calibration-panel.js', '../../js/v5/ui.js'],
+    ['tizhi/js/v5-dan5-panel.js', './v5-dan5-catalog.js', './v5-chart-flags.js', './v5-chart-name.js',
+      './v5-import.js', '../../js/v5/ui.js'],
+    ['tizhi/js/v5-dan5-catalog.js', './v5-dan5-geom.js', './v5-chart-flags.js', '../../js/v5/catalog-retry.js'],
+    ['tizhi/js/v5-unranked-panel.js', './v5-unranked-controls.js', '../../js/v5/ui.js'],
+    ['tizhi/js/v5-unranked-controls.js', './v5-unranked.js', '../../js/v5/ui.js'],
+    ['tizhi/js/v5-unranked.js', './v5-unranked-worker.js', './v5-unranked-scan.js', '../../js/v5/catalog-retry.js',
+      '../../js/v5/worker-client.js', './v5-import.js', './v5-chart-flags.js'],
     ['tizhi/js/v5-unranked-worker.js', './v5-unranked-scan.js'],
-    ['tizhi/js/v5-unranked-scan.js', './v5-dan5-catalog.js'],
-    ['pp/app.js', './history.js', './worker.js'],
-    ['pp/history.js', '../js/v5/retry-predictor.js', './ratio.js'],
-    ['pp/ratio.js', '../js/v5/rates.js'],
-    ['pp/recommend.js', '../js/v5/catalog.js', '../js/v5/retry-predictor.js', './ratio.js'],
-    ['pp/worker.js', './recommend.js', '../js/v5/retry-predictor.js', './ratio.js'],
+    ['tizhi/js/v5-unranked-scan.js', './v5-dan5-catalog.js', '../../js/v5/catalog-retry.js'],
+    ['pp/app.js', './history.js', './worker.js', '../js/v5/ui.js'],
+    ['pp/history.js', '../js/v5/retry-predictor.js', './ratio.js', '../js/pp-math.js'],
+    ['pp/ratio.js', '../js/v5/rates.js', '../js/v5/catalog-retry.js'],
+    ['pp/recommend.js', '../js/v5/catalog.js', '../js/v5/retry-predictor.js', './ratio.js',
+      '../js/pp-math.js', '../js/v5/catalog-retry.js'],
+    ['pp/worker.js', './recommend.js', '../js/v5/retry-predictor.js', './ratio.js', '../js/pp-math.js'],
   ]) {
     const urls = [...read(file).matchAll(/['"](\.\.?\/[^'"\s]+)['"]/g)].map(match => match[1]);
     for (const dependency of dependencies) {

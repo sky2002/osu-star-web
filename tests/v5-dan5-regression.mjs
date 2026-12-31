@@ -91,7 +91,7 @@ test('loose files, archives and directory scans retain good descriptions after b
   }
 });
 
-test('a rejected manifest, model or chart table can be retried in the same page', async t => {
+test('a corrupt five-skill manifest, model and chart table recover automatically', async t => {
   const {loadDan5Model, loadDan5Catalog} = await import('../docs/tizhi/js/v5-dan5-catalog.js?retry');
   const read = Response.prototype.arrayBuffer;
   const failOnce = new Set([1941, 47445, 205071]);
@@ -100,11 +100,30 @@ test('a rejected manifest, model or chart table can be retried in the same page'
     if (failOnce.delete(bytes.byteLength)) new Uint8Array(bytes)[0] ^= 1;
     return bytes;
   });
-  await assert.rejects(loadDan5Model(), /dan5-manifest\.json.*SHA-256/);
+  assert.equal((await loadDan5Model()).schema, model.schema);
+  assert.equal((await loadDan5Catalog()).md5Index.size, catalog.md5Index.size);
+  assert.equal(failOnce.size, 0);
+});
+
+test('persistent five-skill corruption rejects all readers and allows a later same-page retry', async t => {
+  const {loadDan5Model, loadDan5Catalog} = await import('../docs/tizhi/js/v5-dan5-catalog.js?persistent');
+  const read = Response.prototype.arrayBuffer;
+  const attempts = new Map();
+  t.mock.method(Response.prototype, 'arrayBuffer', async function () {
+    const bytes = await read.call(this);
+    const count = (attempts.get(bytes.byteLength) ?? 0) + 1;
+    attempts.set(bytes.byteLength, count);
+    if (count <= 3) new Uint8Array(bytes)[0] ^= 1;
+    return bytes;
+  });
+  const failure = {code:'V5_CATALOG', message:/dan5-manifest\.json.*SHA-256/};
+  await Promise.all([assert.rejects(loadDan5Model(), failure), assert.rejects(loadDan5Catalog(), failure)]);
+  assert.equal(attempts.get(1941), 3);
   await assert.rejects(loadDan5Model(), /dan5-model\.json.*SHA-256/);
   assert.equal((await loadDan5Model()).schema, model.schema);
   await assert.rejects(loadDan5Catalog(), /catalog-dan5\.bin\.gz.*SHA-256/);
   assert.equal((await loadDan5Catalog()).md5Index.size, catalog.md5Index.size);
+  assert.deepEqual([...attempts], [[1941, 4], [47445, 4], [205071, 4]]);
 });
 
 test('adjacent gap differences up to 5 ms count as equal rhythm without hiding real polyrhythms', () => {

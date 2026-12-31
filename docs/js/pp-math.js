@@ -1,12 +1,14 @@
 // Pure osu!mania 4K PP math, empirical gap_sqrt ScoreV1 <-> 320-acc conversion,
 // offline calibration, pp-index.json.gz validation/loading, and fast local filter/sort engine (DOM-free).
 import { ladderLabel, ladderStar, logSlope, reverseNote, yOf } from './acc-ladder.js';
-import { GAP_SQRT_COEFFS, gapCoeffsFor, gapSqrtRaw } from './v5/rates.js?v=20261231i';
+import { GAP_SQRT_COEFFS, gapCoeffsFor, gapSqrtRaw } from './v5/rates.js?v=20261231j';
+import { fetchCatalogBytes } from './v5/catalog-retry.js?v=20261231j';
 import {
   ALLOWED_MODEL_VERSIONS,
   catalogBase,
   fetchJsonWithTimeout,
   getCatalogManifest,
+  parseJsonBytes,
 } from './v4-catalog.js';
 
 export { GAP_SQRT_COEFFS, gapCoeffsFor, gapSqrtRaw };
@@ -552,6 +554,7 @@ export async function loadPpIndex({
   fetchImpl = globalThis.fetch,
   baseUrl = null,
   timeoutMs = PP_INDEX_TIMEOUT_MS,
+  retry = null,
   useCache = true,
 } = {}) {
   if (typeof fetchImpl !== 'function') {
@@ -559,12 +562,14 @@ export async function loadPpIndex({
   }
   if (useCache && !baseUrl && ppIndexPromise) return ppIndexPromise;
 
-  const task = (async () => {
+  async function readIndex(signal) {
+    const fetchIndex = signal ? (url, init) => fetchImpl(url, { ...init, signal }) : fetchImpl;
     const manifest = await getCatalogManifest({
-      fetchImpl,
+      fetchImpl: fetchIndex,
       baseUrl,
-      timeoutMs: Math.min(timeoutMs, 8000),
-      useCache,
+      timeoutMs: retry ? timeoutMs : Math.min(timeoutMs, 8000),
+      // Each retry needs a fresh pair if a deployment changed the revision.
+      useCache: useCache && !retry,
     });
     if (!manifest) {
       return { status: 'error', manifest: null, index: null, message: '静态目录清单加载失败，请检查网络后重试。' };
@@ -586,7 +591,19 @@ export async function loadPpIndex({
       : 'pp-index.json.gz';
     const url = new URL(`${pathRel}?r=${encodeURIComponent(manifest.rev)}`, catalogBase(baseUrl));
     const expectedSha256 = manifest.pp_index.sha256 || null;
-    const doc = await fetchJsonWithTimeout(url, fetchImpl, timeoutMs, { expectedSha256 });
+    // A V5 retry refreshes the manifest, but can reuse bytes verified against
+    // this exact revision and digest. Legacy callers retain the V4 reader.
+    let doc;
+    if (signal && expectedSha256) {
+      const bytes = await fetchCatalogBytes(url, {
+        version: manifest.rev, sha256: expectedSha256, bytes: manifest.pp_index.size_bytes,
+        signal, fetch: (href, init) => fetchImpl(new URL(href), init),
+      });
+      signal.throwIfAborted();
+      doc = await parseJsonBytes(bytes, { timeoutMs });
+    } else {
+      doc = await fetchJsonWithTimeout(url, fetchIndex, timeoutMs, { expectedSha256 });
+    }
     const expectedCount = isInt(manifest.pp_index.count) && manifest.pp_index.count > 0
       ? manifest.pp_index.count
       : (isInt(manifest.count) && manifest.count > 0 ? manifest.count : null);
@@ -594,25 +611,35 @@ export async function loadPpIndex({
     if (!index) {
       return {
         status: 'error',
+        ...(retry && doc ? { mismatch: true } : {}),
         manifest,
         index: null,
         message: 'PP 索引校验未通过（版本、条数或完整性校验失败），请稍后重试。',
       };
     }
-    if (useCache && !baseUrl) loadedPpIndex = index;
     return { status: 'ok', manifest, index, message: '' };
-  })().then(out => {
-    if (out.status !== 'ok' && useCache && !baseUrl && ppIndexPromise === task) {
-      ppIndexPromise = null;
-      loadedPpIndex = null;
+  }
+
+  // All mods share one retry sequence. Only the winning attempt can publish
+  // an index, even if an earlier fetch ignores abort and resolves late.
+  const request = retry ? retry(async signal => {
+    const out = await readIndex(signal);
+    if (out.status === 'error') throw Object.assign(Error(out.message), { outcome: out });
+    return out;
+  }, { timeoutMs }) : readIndex();
+  const task = request.then(out => {
+    if (useCache && !baseUrl && ppIndexPromise === task) {
+      if (out.status !== 'ok') ppIndexPromise = null;
+      loadedPpIndex = out.index;
     }
     return out;
-  }, () => {
+  }, error => {
     if (useCache && !baseUrl && ppIndexPromise === task) {
       ppIndexPromise = null;
       loadedPpIndex = null;
     }
-    return { status: 'error', manifest: null, index: null, message: 'PP 索引加载异常，请稍后重试。' };
+    return error?.outcome ?? { status: 'error', manifest: null, index: null,
+      message: 'PP 索引加载异常，请稍后重试。', ...(retry ? { cause: error } : {}) };
   });
 
   if (useCache && !baseUrl) ppIndexPromise = task;

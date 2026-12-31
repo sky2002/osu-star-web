@@ -70,7 +70,7 @@ export async function collectCharts(files, { check, checkpoint, progress }, scop
   const records = new Map(), issues = [];
   // The journal alone needs the optional classifier. Directory scans already
   // describe their maps before handing them to the inference workers.
-  const describe = scope === 'history' && await import('../../tizhi/js/v5-dan5-catalog.js?v=20261231i')
+  const describe = scope === 'history' && await import('../../tizhi/js/v5-dan5-catalog.js?v=20261231j')
     .then(module => module.loadDan5Describer()).catch(() => null);
   let processed = 0, skipped = 0;
   function issue(name, error) {

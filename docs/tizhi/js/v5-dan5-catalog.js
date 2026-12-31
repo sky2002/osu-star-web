@@ -1,5 +1,5 @@
-import {fetchCachedBytes} from '../../js/v5/wasm-loader.js';
-import {catalogIndex, lookupVersion, lookupSha256} from './v5-chart-flags.js';
+import {catalogError, fetchCatalogBytes, withCatalogRetry} from '../../js/v5/catalog-retry.js?v=20261231j';
+import {catalogIndex, lookupVersion, lookupSha256} from './v5-chart-flags.js?v=20261231j';
 
 const release = '631439e90b61adbd3b8fe97c84360d7c4141fd0cee5785b166ed44827bb849b5';
 const modelSha256 = '0c1166d61d886ed16be2cdaf6c6060d17ac9c313b60043dd985f52a9423a2c68';
@@ -15,12 +15,16 @@ function lazy(load) {
 async function read(filename, bytes, sha256) {
   const url = new URL('../data/' + filename, import.meta.url);
   url.searchParams.set('r', release);
-  const options = {version:release, sha256, bytes, signal:AbortSignal.timeout(8000)};
+  const options = {version:release, sha256, bytes};
   if (url.protocol === 'file:' && globalThis.process?.versions?.node) {
     const {readFile} = await import('node:fs/promises');
     options.fetch = async () => new Response(await readFile(url));
   }
-  return fetchCachedBytes(url, options);
+  try {
+    return await withCatalogRetry(signal => fetchCatalogBytes(url, {...options, signal}));
+  } catch (error) {
+    throw catalogError(undefined, error);
+  }
 }
 
 const manifest = lazy(async () => {
@@ -43,7 +47,7 @@ export const loadDan5Model = lazy(async () => {
 // for known hashes, including plays at speeds absent from the rating grid.
 export async function loadDan5Describer() {
   const [model, index, {describeDan5}] = await Promise.all([
-    loadDan5Model(), catalogIndex().catch(() => null), import('./v5-dan5-geom.js?v=20261231i'),
+    loadDan5Model(), catalogIndex().catch(() => null), import('./v5-dan5-geom.js?v=20261231j'),
   ]);
   return (bytes, md5) => {
     if (index?.official.has(md5)) return;

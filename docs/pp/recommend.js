@@ -1,11 +1,12 @@
 import {
   hitCountForClient, loadPpIndex, maniaPp, modReliableFromFlags, PP_MOD_RATE, PP_MODS,
-} from '../js/pp-math.js';
-import {createV5Catalog} from '../js/v5/catalog.js?v=20261231i';
+} from '../js/pp-math.js?v=20261231j';
+import {createV5Catalog} from '../js/v5/catalog.js?v=20261231j';
+import {catalogError, withCatalogRetry} from '../js/v5/catalog-retry.js?v=20261231j';
 import {createPriorScorer, evaluateM1, normalizeParams, predictAccuracy} from '../js/v5/personal-predictor.js';
-import {predictFromLastAcc} from '../js/v5/retry-predictor.js?v=20261231i';
+import {predictFromLastAcc} from '../js/v5/retry-predictor.js?v=20261231j';
 import {invertM1} from '../tizhi/js/v5-dan5-engine.js';
-import {convertV1, loadRatioS1, playedKey} from './ratio.js?v=20261231i';
+import {convertV1, loadRatioS1, playedKey} from './ratio.js?v=20261231j';
 
 export const PAGE_SIZE = 30;
 const MIN_V1 = .88;
@@ -29,7 +30,7 @@ export function neutralProfile(target, params) {
 // Join the PP and ratio indexes to the measured V5 ratings. Names/aliases
 // are independently checked against the W8 bid + MD5 pair.
 export function createPpLibrary({fetchImpl = globalThis.fetch} = {}) {
-  const catalog = createV5Catalog({fetchImpl, timeoutMs:20000});
+  const catalog = createV5Catalog({fetchImpl});
   // As with the V5 catalog, revalidate the pair after a partial deployment.
   // A fresh worker alone cannot evict a stale response from the HTTP cache.
   const fetchIndex = (url, init) => fetchImpl(url, {...init, cache:'no-cache'});
@@ -40,12 +41,13 @@ export function createPpLibrary({fetchImpl = globalThis.fetch} = {}) {
     // All three speeds share one download. A failed read must remain retryable.
     ratio ??= loadRatioS1({fetchImpl}).catch(error => { ratio = undefined; throw error; });
     const [pp, maps, names, ratioTable] = await Promise.all([
-      loadPpIndex({fetchImpl:fetchIndex}), catalog.ranked(rate), catalog.metadataIndex(),
-      ratio,
+      loadPpIndex({fetchImpl:fetchIndex, timeoutMs:30000, retry:withCatalogRetry}),
+      catalog.ranked(rate), catalog.metadataIndex({throwOnFailure:true}), ratio,
     ]);
+    if (pp.status === 'error' && !pp.mismatch) throw catalogError(undefined, pp.cause);
     if (!pp.index) throw Error(pp.message);
-    if (!names || pp.manifest.all_jsonl_gz?.sha256 !== maps.source || ratioTable.versionKey !== maps.versionKey) {
-      throw Error('曲目信息缺失或目录版本不一致，请重新加载。');
+    if (pp.manifest.all_jsonl_gz?.sha256 !== maps.source || ratioTable.versionKey !== maps.versionKey) {
+      throw Error('PP 索引、控彩表与谱面目录版本不一致，请稍后重试。');
     }
     const candidates = [];
     for (const {bid, rating} of maps.ratings) {
@@ -53,10 +55,10 @@ export function createPpLibrary({fetchImpl = globalThis.fetch} = {}) {
       if (!row || !modReliableFromFlags(row.flags, mod) || !row.nObj) continue;
       const sr = row[srField[mod]];
       if (!(sr > 0)) continue;
-      const {item, text} = names.get(rating.md5);
+      const {item, text} = names.get(rating.md5) ?? {};
       const ratioS1 = ratioTable.get(bid, mod);
-      if (!ratioS1 || item.beatmapId !== bid || item.n_obj !== row.nObj || item.n_ln !== row.nLn) {
-        throw Error('曲目与 PP 索引不一致，请重新加载。');
+      if (!ratioS1 || !item || item.beatmapId !== bid || item.n_obj !== row.nObj || item.n_ln !== row.nLn) {
+        throw Error('曲目与 PP 索引不一致，请稍后重试。');
       }
       // The same candidate can appear in a single-speed list and in 'all'.
       candidates.push({slot:nextSlot++, bid, mod, rate, sr, rating, ratioS1, item, text:text + ' ' + bid,

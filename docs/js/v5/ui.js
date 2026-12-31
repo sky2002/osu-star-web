@@ -1,5 +1,5 @@
 import { paintSky } from './skyline.js';
-import { V5WorkerClient } from './worker-client.js';
+import { V5WorkerClient } from './worker-client.js?v=20261231j';
 import { openProfileStore } from './profile-store.js';
 import { AXES, DEFAULT_PARAMS, needsSolverUpgrade, normalizeParams, SOLVER_VERSION } from './personal-predictor.js';
 import { fetchCachedBytes } from './wasm-loader.js';
@@ -63,6 +63,70 @@ export function notice(text = '', error = false) {
   $('status').hidden = !text;
   $('status').classList.toggle('warn', error);
 }
+
+// Local hits stay selectable while the directory retries. Append new buttons
+// without replacing an existing selection or stealing its keyboard focus.
+export function createChartSearch(client, input, menu, {dialog, buttonFor, empty, footer}) {
+  const localScope = dialog ? 'entry-local' : 'search';
+  const directoryScope = dialog ? 'entry-directory' : 'catalogSearch';
+  const limit = dialog ? 12 : 25;
+  let timer, revision = 0;
+  function closeResults() {
+    clearTimeout(timer);
+    revision++;
+    menu.hidden = true;
+    input.setAttribute('aria-expanded','false');
+    client.cancel(localScope);
+    client.cancel(directoryScope);
+  }
+  function search() {
+    closeResults();
+    const query = input.value.trim(), rev = revision;
+    if (!query) return;
+    menu.hidden = false;
+    input.setAttribute('aria-expanded','true');
+    const pending = el('p','正在搜索…');
+    menu.replaceChildren(pending);
+    const current = () => rev === revision && input.value.trim() === query &&
+      (!dialog || dialog.open) && pending.parentElement === menu;
+    timer = setTimeout(async () => {
+      const local = client.search(query,{scope:localScope,limit}).catch(() => null);
+      const directory = client.search(query,{
+        scope:directoryScope, catalog:true, withCurve:true, limit, throwOnFailure:true,
+      }).catch(() => null);
+      const seen = new Set();
+      function append(rows) {
+        for (const chart of rows) {
+          if ((dialog && chart.chartId === 'example') || seen.has(chart.md5)) continue;
+          seen.add(chart.md5);
+          pending.before(buttonFor(chart));
+        }
+      }
+      const localRows = await local;
+      if (!current()) return;
+      if (localRows) append(localRows);
+      pending.textContent = '正在搜索目录…';
+      const rows = await directory;
+      if (!current()) return;
+      if (rows) append(rows);
+      pending.remove();
+      if (!rows || !localRows) {
+        const retry = el('button','重新搜索');
+        retry.type = 'button';
+        retry.onclick = event => { event.stopPropagation(); search(); };
+        const message = localRows ? '谱面目录没下载成功，只搜了本机的谱。联网后可以再试一次。'
+          : '本机谱面搜索失败，请重试或刷新页面。';
+        menu.append(el('p',message), retry);
+      } else {
+        if (!seen.size) menu.append(el('p',empty));
+        if (footer) menu.append(el('p',footer));
+      }
+    },160);
+  }
+  input.oninput = search;
+  return {search, closeResults};
+}
+
 export function pickFiles(button, input, handler) {
   $(button).onclick = () => $(input).click();
   $(input).onchange = e => {
@@ -246,6 +310,53 @@ async function calibration() {
 export async function setup({journal = false, pp = false, onState, onDrop, getCharts, onCharts}) {
   shell(journal, pp);
   let client;
+  const warning = $('catalog-warning'), retryButton = $('catalog-retry');
+  let workerFailed = false;
+  function offerReload() {
+    const button = retryButton ?? el('button','','text');
+    button.type = 'button';
+    button.textContent = '刷新页面';
+    button.disabled = false;
+    button.onclick = () => location.reload();
+    if (warning) {
+      warning.replaceChildren('算星功能没能正常运行，请检查网络后刷新页面。', button);
+      warning.hidden = false;
+    } else $('status').append(' ', button);
+  }
+  function getClient() {
+    if (!client) {
+      client = new V5WorkerClient();
+      client.onCatalogReady = () => { if (warning && !workerFailed) warning.hidden = true; };
+      // A dead worker also held any locally opened charts. A catalog-only
+      // retry cannot restore that state, so offer an actual page reload.
+      client.onWorkerFailure = () => {
+        workerFailed = true;
+        if (!warning || $('match-retry') || $('rate-retry') || $('linked-retry'))
+          notice('算星功能没能正常运行，请联网后刷新页面。', true);
+        offerReload();
+      };
+    }
+    return client;
+  }
+  // PP already loads its own NM list on startup. Other pages reuse the
+  // chart worker for search and imports. Never hold up the page or the form.
+  async function preload() {
+    if (retryButton) retryButton.disabled = true;
+    try {
+      await getClient().preloadCatalog();
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+      if ($('match-retry') || workerFailed) return;
+      if (warning) warning.hidden = false;
+      else notice('谱面目录没下载成功，请检查网络后刷新页面。', true);
+    } finally {
+      if (retryButton) retryButton.disabled = false;
+    }
+  }
+  if (!pp && typeof Worker !== 'undefined') {
+    if (retryButton) retryButton.onclick = preload;
+    void preload();
+  }
   const {params, key} = await calibration();
   const store = await openProfileStore({modelVersion:'s17-da70da5a/' + key});
   let revision = 0, latestRefresh, busy = false;
@@ -254,7 +365,7 @@ export async function setup({journal = false, pp = false, onState, onDrop, getCh
   $('local-info').textContent = local;
   if (!store.persistent) $('storage').textContent = local;
   if (key === 'future-plugin-r1') $('storage').append(' · 个人预测暂用备用参数');
-  const context = {store, params, get client() { return client ??= new V5WorkerClient(); },
+  const context = {store, params, get client() { return getClient(); },
     choosePlayer, reviewIdConflicts:true, onProgress: msg => notice(msg)};
   // A save notification can supersede the initial read. Keep setup waiting
   // until the latest snapshot has actually reached onState.
@@ -274,13 +385,13 @@ export async function setup({journal = false, pp = false, onState, onDrop, getCh
     // Older previews could fit imported plays without an object count. Check
     // their cached counts locally before displaying or exporting that fit.
     if ((rev === 1 || upgrade) && plays.some(p => p.source !== 'manual' && p.rating && !p.verifiedTotal)) {
-      const {refreshHistory} = await import('../../tizhi/js/v5-import.js');
+      const {refreshHistory} = await import('../../tizhi/js/v5-import.js?v=20261231j');
       await refreshHistory({store, params, verifyCounts:true});
       return rev === revision ? refresh() : latestRefresh;
     }
     if (upgrade && plays.some(p => p.rating)) {
       try {
-        const {upgradeProfile} = await import('../../tizhi/js/v5-import.js');
+        const {upgradeProfile} = await import('../../tizhi/js/v5-import.js?v=20261231j');
         const updated = await upgradeProfile({store, params});
         if (rev !== revision) return latestRefresh;
         if (updated) return refresh();
@@ -309,14 +420,31 @@ export async function setup({journal = false, pp = false, onState, onDrop, getCh
     busy = true;
     notice('正在本地读取成绩…');
     try {
-      const api = await import('../../tizhi/js/v5-import.js');
+      const api = await import('../../tizhi/js/v5-import.js?v=20261231j');
       const options = {...context, charts:getCharts?.() ?? []};
       const outcome = await (retry ? api.refreshHistory(options) : api.importHistory(files, options));
       if (outcome.importedCharts?.length) onCharts?.(outcome.importedCharts);
       await refresh();
       const text = outcome.total ? '已匹配 ' + outcome.matched + ' / ' + outcome.total + ' 局'
         : '已读入 ' + outcome.importedCharts.length + ' 张谱面，接着拖入成绩文件或回放即可。';
-      notice([text, ...outcome.warnings].join(' '));
+      if (outcome.workerFailed || workerFailed) {
+        notice([text, ...outcome.warnings].join(' '), true);
+        offerReload();
+      } else if (outcome.catalogFailed && outcome.pending > 0) {
+        if (warning) warning.hidden = true;
+        const [reason, ...other] = outcome.warnings;
+        notice(text + '。' + reason, true);
+        const button = el('button', '重新匹配', 'text');
+        button.id = 'match-retry';
+        button.type = 'button';
+        button.onclick = () => history([], true);
+        $('status').append(' ', button);
+        if (other.length) {
+          const more = el('details', '');
+          more.append(el('summary','查看其他导入提示'), ...other.map(note => el('p', note)));
+          $('status').append(more);
+        }
+      } else notice([text, ...outcome.warnings].join(' '), outcome.catalogFailed);
     } catch (err) { notice(err.name === 'AbortError' ? '导入已取消' : err.message, true); }
     finally { busy = false; }
   }

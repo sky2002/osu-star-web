@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import test from 'node:test';
 import {gunzipSync} from 'node:zlib';
 import {unzipSync} from '../docs/vendor/fflate/fflate.mjs';
@@ -31,7 +33,9 @@ const frozen = await readFile(url('../docs/js/v5/model/frozen_v5_plugin_params.j
 const params = normalizeParams(JSON.parse(frozen));
 const model = await loadDan5Model(), catalog = await loadDan5Catalog();
 // Read only in Node, directly from the sibling export. Never serve this file.
-const external = url('../../osu-diff/data/dan5-rhythm-r1/web_export/parity-fixtures.json');
+const reference = process.env.V5_REFERENCE_ROOT;
+const fixturePath = 'data/dan5-rhythm-r1/web_export/parity-fixtures.json';
+const external = reference ? pathToFileURL(resolve(reference, fixturePath)) : url('../../osu-diff/' + fixturePath);
 const fixtures = existsSync(external) ? JSON.parse(await readFile(external)) : null;
 // Standalone web checkouts lack the research export. Keep unrelated V5 tests runnable.
 const parity = fixtures ? test : test.skip;
@@ -549,6 +553,22 @@ test('official passes keep the best real grade, date and accuracy independently 
 
 const at = Date.UTC(2025, 2, 1);
 const oldPlay = {md5:'2af9474cdc00229d9cbc30b7a5d9dd57', rate:1, rating, acc:97, at, source:'stable'};
+test('五科目录缺失只在影响段位时提醒，保留可读的原速成绩', async () => {
+  const rows = [oldPlay, {...oldPlay, rate:1.5}];
+  let notices = 0;
+  const client = {lookupMany: async (requests, opts) => {
+    assert.equal(opts.throwOnFailure, true);
+    throw Object.assign(Error('offline'), {code:'V5_CATALOG', rows:requests.map(r =>
+      r.rate === 1 ? {...rating, z_dan_pub:1.5} : null)});
+  }};
+  const recovered = await withDan5Ratings(rows, {client}, catalog, () => false, () => notices++);
+  assert.equal(recovered[0].rating.z_dan_pub, 1.5);
+  assert.equal(recovered[1], rows[1]);
+  assert.equal(notices, 1);
+  await withDan5Ratings([recovered[0]], {client}, catalog, () => false, () => notices++);
+  assert.equal(notices, 1);
+});
+
 test('old archives hydrate once per speed from verified cache then exact grid without writing or refitting', async () => {
   const local = {...oldPlay, md5:'b'.repeat(32), ratingSource:'unranked'};
   const plays = [oldPlay, {...oldPlay, at:at+1}, {...oldPlay, rate:1.5}, local];

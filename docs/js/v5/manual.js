@@ -1,10 +1,10 @@
-import { $, el, notice } from './ui.js';
-import { rateBounds, selectableRates } from './rates.js?v=20261231i';
+import { $, createChartSearch, el, notice } from './ui.js?v=20261231j';
+import { rateBounds, selectableRates } from './rates.js?v=20261231j';
 
 export function wireManual(context, getSelection) {
   const box = $('entries'), dialog = $('manual-dialog');
   const search = $('entry-search'), results = $('entry-results');
-  let options, timer;
+  let options;
   const name = c => c.title + ' · ' + c.version;
   function add(chart) {
     if (box.childElementCount >= 5) return;
@@ -42,11 +42,18 @@ export function wireManual(context, getSelection) {
     $('add').disabled = box.childElementCount >= 5;
     return row;
   }
+  const {closeResults} = createChartSearch(context.client, search, results, {
+    dialog,
+    empty:'目录里没找到这张谱，可以直接拖入原谱，或选「直接填星数」。',
+    buttonFor(c) {
+      const button = el('button',name(c));
+      button.type = 'button';
+      button.onclick = () => choose(c);
+      return button;
+    },
+  });
   function resetSearch() {
-    clearTimeout(timer);
-    context.client.cancel('entry-local');
-    context.client.cancel('entry-directory');
-    results.hidden = true;
+    closeResults();
     search.value = '';
   }
   function choose(chart) {
@@ -66,27 +73,6 @@ export function wireManual(context, getSelection) {
     target.querySelector('.speed input').value = '1.00';
     target.querySelector('.accuracy').focus();
   }
-  search.oninput = () => {
-    clearTimeout(timer);
-    const query = search.value.trim();
-    results.hidden = !query;
-    if (!query) return;
-    results.replaceChildren(el('p','正在搜索…'));
-    timer = setTimeout(async () => {
-      const lists = await Promise.all(['entry-local','entry-directory'].map(scope=>
-        context.client.search(query,{scope,catalog:scope==='entry-directory',withCurve:true,limit:12}).catch(()=>[])));
-      if (search.value.trim() !== query || !dialog.open) return;
-      const matches = new Map();
-      for (const c of lists.flat()) if (c.chartId !== 'example' && !matches.has(c.md5)) matches.set(c.md5,c);
-      results.replaceChildren(...Array.from(matches.values(),c=>{
-        const button = el('button',name(c));
-        button.type = 'button';
-        button.onclick = () => choose(c);
-        return button;
-      }));
-      if (!matches.size) results.append(el('p','目录里没找到这张谱，可以直接拖入原谱，或选「直接填星数」。'));
-    },160);
-  };
   search.onkeydown = e => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -124,7 +110,7 @@ export function wireManual(context, getSelection) {
           ? rating : await context.client.infer(id,speed,{scope:'manual',catalog:chart.source === 'catalog'});
         rows.push({acc, rate:speed, md5:chart.md5, title:chart.title, version:chart.version, rating:features});
       }
-      const {addManualPlays} = await import('../../tizhi/js/v5-import.js');
+      const {addManualPlays} = await import('../../tizhi/js/v5-import.js?v=20261231j');
       if (!dialog.open) return;
       const result = await addManualPlays(rows,context);
       await context.refresh();

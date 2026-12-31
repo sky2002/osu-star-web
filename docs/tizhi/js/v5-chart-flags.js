@@ -1,4 +1,4 @@
-import {fetchCachedBytes} from '../../js/v5/wasm-loader.js';
+import {catalogError, fetchCatalogBytes, withCatalogRetry} from '../../js/v5/catalog-retry.js?v=20261231j';
 
 // The public catalog returns ratings without the per-chart warning byte.
 // Pin the W8 light table from model/catalog/manifest.json and reuse the
@@ -14,17 +14,17 @@ function hex(bytes) {
   return result;
 }
 
-async function readIndex() {
+async function readIndex(signal) {
   const options = {
     version:lookupVersion, bytes:1709443, sha256:lookupSha256,
-    signal: AbortSignal.timeout(8000),
+    signal,
   };
   if (url.protocol === 'file:' && globalThis.process?.versions?.node) {
     const {readFile} = await import('node:fs/promises');
     options.fetch = async () => new Response(await readFile(url));
   }
   const [{gunzipSync}, packed] = await Promise.all([
-    import('../../vendor/fflate/fflate.mjs'), fetchCachedBytes(url, options),
+    import('../../vendor/fflate/fflate.mjs'), fetchCatalogBytes(url, options),
   ]);
   const bytes = gunzipSync(packed);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
@@ -49,9 +49,9 @@ async function readIndex() {
 
 let cached;
 export async function catalogIndex() {
-  return cached ??= readIndex().catch(error => {
+  return cached ??= withCatalogRetry(readIndex).catch(error => {
     cached = undefined;
-    throw error;
+    throw catalogError(undefined, error);
   });
 }
 

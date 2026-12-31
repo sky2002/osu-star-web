@@ -1,6 +1,7 @@
-import {V5WorkerClient} from '../../js/v5/worker-client.js';
-import {catalogIndex, needsDan5Scan} from './v5-chart-flags.js';
-import {refreshHistory, rejudgeScanned} from './v5-import.js';
+import {V5WorkerClient} from '../../js/v5/worker-client.js?v=20261231j';
+import {waitForCatalog} from '../../js/v5/catalog-retry.js?v=20261231j';
+import {catalogIndex, needsDan5Scan} from './v5-chart-flags.js?v=20261231j';
+import {refreshHistory, rejudgeScanned} from './v5-import.js?v=20261231j';
 
 const noop = () => {};
 const sha = /^[a-f\d]{64}$/i;
@@ -24,18 +25,18 @@ async function scan(source, options) {
   if (typeof Worker === 'undefined' ||
       (source.kind === 'directory' && !(globalThis.FileSystemDirectoryHandle &&
         source instanceof FileSystemDirectoryHandle))) {
-    const {scanDirectory} = await import('./v5-unranked-scan.js?v=20261231i');
+    const {scanDirectory} = await import('./v5-unranked-scan.js?v=20261231j');
     return scanDirectory(source, {...options, forModel:true});
   }
   let parts;
   if (source.kind !== 'directory') {
-    const {fileParts} = await import('./v5-unranked-scan.js?v=20261231i');
+    const {fileParts} = await import('./v5-unranked-scan.js?v=20261231j');
     parts = fileParts(source, targets, async () => {
       await new Promise(resolve => setTimeout(resolve, 0));
       await checkpoint();
     });
   }
-  const worker = new Worker(new URL('./v5-unranked-worker.js?v=20261231i', import.meta.url), {type:'module'});
+  const worker = new Worker(new URL('./v5-unranked-worker.js?v=20261231j', import.meta.url), {type:'module'});
   let abort, consuming;
   try {
     await new Promise((resolve, reject) => {
@@ -138,7 +139,14 @@ async function pendingTargets(plays, index, {store, client, stats, checkpoint, a
     // Retry a missing catalog join using the fixed, privacy-preserving bulk
     // lookup. Never send per-MD5 queries or substitute nearby speeds.
     await checkpoint();
-    const hits = await client().lookupMany(catalog.map(({md5,rate}) => ({md5,rate})));
+    let hits;
+    try {
+      hits = await client().lookupMany(catalog.map(({md5,rate}) => ({md5,rate})), {throwOnFailure:true});
+    } catch (error) {
+      if (error.code !== 'V5_CATALOG') throw error;
+      stats.warnings.push('谱面目录没下载成功。能找到原谱的成绩会继续用原谱计算。');
+      hits = error.rows ?? [];
+    }
     const recovered = [];
     catalog.forEach((row, i) => {
       const {md5,rate} = row;
@@ -177,7 +185,7 @@ export async function runUnranked(source, {
   const width = Math.min(workerLimit(), Math.max(1, Math.floor(concurrency) || 1));
   const running = new Map(), retractions = new Map(), waiting = new Set();
   const all = mode === 'all', dan5ByMd5 = new Map(), charts = [];
-  let cleared = false, failedReplay = false, start = 0, paused = 0, failure;
+  let cleared = false, indexReady = false, failedReplay = false, start = 0, paused = 0, failure;
   function stop() {
     if (active.aborted) return;
     controller.abort();
@@ -228,8 +236,10 @@ export async function runUnranked(source, {
     report();
     await checkpoint();
     const [index, plays, player] = await Promise.all([
-      catalogIndex(), store.listPlays(), !all && store.getPlayer(),
+      waitForCatalog(catalogIndex(), active), store.listPlays(), !all && store.getPlayer(),
     ]);
+    active.throwIfAborted();
+    indexReady = true;
     const wanted = await pendingTargets(plays, index, {store, client, stats, checkpoint, all, dan5ByMd5});
     // Only hashes are needed by the scanner; score history stays on the page.
     const targets = all ? null : new Map(Array.from(wanted, ([id,{beatmapFileHash,replayFileHashes}]) =>
@@ -399,14 +409,16 @@ export async function runUnranked(source, {
       })));
     }
   } finally { unsubscribe(); }
-  if (!cleared) {
+  // Nothing could have been committed before the index was available.
+  // A refit here would restart a failed or cancelled directory read.
+  if (!cleared && indexReady) {
     for (const [id, change] of rejudged) if (excluded.has(change.before.md5)) rejudged.delete(id);
     stats.phase = 'fit';
     report();
     const outcome = await refreshHistory({store, params, excluded, rejudged, dan5ByMd5, charts, recoverSources:true});
     if (failedReplay) stats.warnings.push('部分回放未通过校验，保留六档换算准度。');
     if (rejudged.size) stats.warnings.push('已按 ScoreV1 重判 ' + rejudged.size + ' 局。');
-    stats.warnings.push(...outcome.warnings.filter(w => /校准|判定数与整谱|特殊谱标记/.test(w)));
+    stats.warnings.push(...outcome.warnings.filter(w => /校准|判定数与整谱|谱面目录没下载成功/.test(w)));
   }
   if (failure) throw failure;
   stats.phase = active.aborted ? 'stopped' : 'done';

@@ -9,8 +9,8 @@
   <script>try{document.documentElement.dataset.theme=localStorage.getItem('v5-theme')||''}catch{}</script>
   <title>四轨手记 · osu!mania 4K 个人档案 V5</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="../css/v5.css?v=20261231i">
-  <link rel="stylesheet" href="../css/v5-tizhi-lazer.css?v=20261231i">
+  <link rel="stylesheet" href="../css/v5.css?v=20261231j">
+  <link rel="stylesheet" href="../css/v5-tizhi-lazer.css?v=20261231j">
 </head>
 <body class="journal">
   <header id="header"></header>
@@ -33,7 +33,7 @@
           <p class="small">也支持 .osu / .osz 原谱、采集包 ZIP 或 scores.json。只在本地读取，不上传。</p>
         </div>
         <div id="ingest-info" class="help-info muted" hidden>
-          <p><strong>内置离线目录</strong>：已内置 22,668 张 Ranked / Loved 4K 谱，导入成绩后断网也能直接匹配星数。</p>
+          <p>打开页面后会在后台下载<strong>谱面目录</strong>，收录 22,668 张 Ranked / Loved 4K 谱。成绩只在本机匹配。</p>
           <p><strong>为什么建议 lazer 连同 files/ 一起拖</strong>：只拖 client.realm 时，lazer 成绩按六档判定计数折算成 ScoreV1 准度；把 files/ 一起拖进来后，浏览器会按文件校验值（SHA-256）关联原谱与 .osr 回放，逐键按 ScoreV1 重判，结果更准。</p>
           <p><strong>自动过滤范围</strong>：SV 变速谱、故事板谱、非 4K 谱和未打完的局不会算进水平和偏科。</p>
         </div>
@@ -74,7 +74,8 @@
       </div>
       <p class="warn small" id="unranked-error" role="alert" hidden></p>
     </details>
-    <p class="notice" id="status" role="status" hidden></p>
+    <p id="catalog-warning" class="notice warn" role="status" hidden>谱面目录没下载成功，请检查网络后重试。<button type="button" id="catalog-retry" class="text">重新下载</button></p>
+    <div class="notice" id="status" role="status" hidden></div>
     <section class="row journal-bar">
       <div>
         <h2 id="name">我的档案</h2>
@@ -88,8 +89,8 @@
     </section>
     <aside id="unranked-banner" class="panel row heading" aria-labelledby="unranked-title" hidden>
       <div>
-        <strong id="unranked-title">还有 <span id="unranked-count"></span> 局 Unranked 或改速成绩未计入档案</strong>
-        <p class="small">很多高星谱不在官方目录里，补算后水平和偏科会更准。只算你打过的缺星谱，一般只需几十秒。</p>
+        <strong id="unranked-title">还有 <span id="unranked-count"></span> 局待匹配</strong>
+        <p class="small">先点「最近成绩」旁的「重新匹配」。目录里没有的谱或倍速，可以选谱面文件夹补算。</p>
       </div>
       <button id="unranked-start" class="primary" aria-controls="unranked"><i data-icon="folder"></i>立即补算未收录谱</button>
     </aside>
@@ -133,7 +134,8 @@
         <p>长条取前 20 首直接平均，不够 4 首先按历史巅峰水平和偏科粗估。下面列表会按不同倍速分列你打过的所有合格长条谱，但算分时同歌只认最高那局；优先看 ScoreV2 准度，只有 ScoreV1 时过线标准更严。</p>
         <p>综合整段按历史巅峰水平和偏科估算。段位只作练图参考，不影响谱面星数；只有原速打过官方段位谱且达到 96% 才会标「实过」（长条只认 ScoreV2 准度）。</p>
       </div>
-      <p id="dan5-error" class="small warn" role="status" hidden>五科段位没加载出来，刷新一下试试。</p>
+      <p id="dan5-error" class="small warn" role="status" hidden>五科段位没加载出来，请检查网络后刷新页面。</p>
+      <p id="dan5-partial" class="small warn" role="status" hidden>谱面目录没下载成功，部分成绩还没算进五科段位。联网后刷新页面再看。</p>
       <div id="dan5-cards"></div>
       <details id="dan5-details">
         <summary id="dan5-summary">展开各科合格谱面</summary>
@@ -152,6 +154,6 @@
     </section>
     <footer></footer>
   </main>
-  <script type="module" src="js/v5-app.js?v=20261231i"></script>
+  <script type="module" src="js/v5-app.js?v=20261231j"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
-import { rateBounds, selectRate } from './rates.js?v=20261231i';
-import { starTier } from './ui.js';
+import { rateBounds, selectRate } from './rates.js?v=20261231j';
+import { starTier } from './ui.js?v=20261231j';
 
 // The two SVGs keep their axes, paths and cursors between Worker messages.
 const H = 158, left = 33, right = 21, top = 36, base = H - 25;

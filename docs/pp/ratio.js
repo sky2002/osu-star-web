@@ -1,8 +1,8 @@
-import {fetchCachedBytes} from '../js/v5/wasm-loader.js';
-import {estimateGapOffset} from '../js/v5/rates.js?v=20261231i';
+import {catalogError, fetchCatalogBytes, withCatalogRetry} from '../js/v5/catalog-retry.js?v=20261231j';
+import {estimateGapOffset} from '../js/v5/rates.js?v=20261231j';
 export {
   G2C_COEFFS, chartGapCorrection, expectedGapG2c, convertV1G2c, expectedGap, convertV1,
-} from '../js/v5/rates.js?v=20261231i';
+} from '../js/v5/rates.js?v=20261231j';
 
 const release = 'cbb5faad3a04617c0fb8fdd45db1fbb72d88ab595f080450fadd90f594cb26b4';
 const versionKey = '17c90d0a0760ce241bf756b099e0034db74e8c5d4ca9f73844622fdc13179f61';
@@ -45,16 +45,23 @@ export function decodeRatioS1(raw, scales) {
   return {versionKey, count, get};
 }
 
-export async function loadRatioS1({fetchImpl} = {}) {
+export async function loadRatioS1({fetchImpl, timeoutMs, retries, retryDelayMs} = {}) {
   async function read(filename, bytes, sha256) {
     const url = new URL('./data/' + filename, import.meta.url);
     url.searchParams.set('r', release);
-    const options = {version:release, bytes, sha256, fetch:fetchImpl, signal:AbortSignal.timeout(20000)};
+    const options = {version:release, bytes, sha256, fetch:fetchImpl};
     if (!fetchImpl && url.protocol === 'file:' && globalThis.process?.versions?.node) {
       const {readFile} = await import('node:fs/promises');
       options.fetch = async () => new Response(await readFile(url));
     }
-    return fetchCachedBytes(url, options);
+    // Retry each pinned asset independently. A bad download must never turn
+    // into a prediction without S1, even when the exact byte length matches.
+    try {
+      return await withCatalogRetry(signal => fetchCatalogBytes(url, {...options, signal}),
+        {timeoutMs, retries, retryDelayMs});
+    } catch (cause) {
+      throw catalogError(undefined, cause);
+    }
   }
   const bytes = await read('ratio-s1-manifest.json', 2354, release);
   const m = JSON.parse(new TextDecoder().decode(bytes));

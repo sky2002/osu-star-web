@@ -1,10 +1,9 @@
 // Only the initial registration sends bytes. Other requests carry IDs and numbers.
 const cancelled = () => new DOMException('计算已取消', 'AbortError');
 
-// ui.js imports this client without a query. Even a cached copy should start
-// the Worker for the current page's module entry on the next release.
+// Even a cached client should start the worker for the current page's entry.
 function workerUrl() {
-  const url = new URL('./worker.js?v=20261231i', import.meta.url);
+  const url = new URL('./worker.js?v=20261231j', import.meta.url);
   const entry = globalThis.document?.querySelector?.('script[type="module"][src]')?.src;
   const version = entry && new URL(entry).searchParams.get('v');
   if (version) url.searchParams.set('v', version);
@@ -24,11 +23,25 @@ function seriesLimit() {
 
 export class V5WorkerClient {
   #worker;
+  #failure;
   #next = 0;
   #pending = new Map();
 
   constructor({ worker, runtimeOptions, catalogOptions } = {}) {
-    this.#worker = worker || new Worker(workerUrl(), { type: 'module' });
+    const unavailable = () => {
+      if (this.#failure) return;
+      this.#failure = new Error('算星功能没能正常运行，请联网后刷新页面。');
+      this.close(this.#failure);
+      this.onWorkerFailure?.();
+    };
+    try {
+      this.#worker = worker || new Worker(workerUrl(), { type: 'module' });
+    } catch {
+      // Some browser policies reject worker creation synchronously. Let the
+      // page attach its reload handler and keep access to the saved profile.
+      queueMicrotask(unavailable);
+      return;
+    }
     this.#worker.onmessage = ({ data }) => {
       const task = this.#pending.get(data.id);
       if (!task) return; // Dropped locally, even if an old WASM call just finished.
@@ -39,21 +52,25 @@ export class V5WorkerClient {
       }
       this.#pending.delete(data.id);
       if (data.type === 'error') {
-        task.reject(Object.assign(new Error(data.message), { name: data.name, code: data.code }));
-      } else task.resolve(task.points ?? data.value);
+        task.reject(Object.assign(new Error(data.message), { name: data.name, code: data.code, rows:data.rows }));
+      } else {
+        task.resolve(task.points ?? data.value);
+        if (task.directory) this.onCatalogReady?.();
+      }
     };
-    this.#worker.onerror = event => this.close(new Error(event.message || '计算线程启动失败'));
-    this.#worker.onmessageerror = () => this.close(new Error('无法读取计算结果'));
+    this.#worker.onerror = this.#worker.onmessageerror = unavailable;
     this.#worker.postMessage({ op: 'configure', runtimeOptions, catalogOptions });
   }
 
   #request(op, args, scope, progress, transfer = []) {
-    if (!this.#worker) return Promise.reject(new Error('计算线程已关闭'));
+    if (!this.#worker) return Promise.reject(this.#failure ?? new Error('计算线程已关闭'));
     const id = ++this.#next;
     // A new generation of the same scope supersedes both queued and active work.
     this.#discard(scope);
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, { scope, resolve, reject, progress, points: args.stream ? [] : null });
+      const directory = op === 'preloadCatalog' || (args.throwOnFailure &&
+        (op === 'search' && args.catalog && !(args.limit <= 0) || op === 'lookup' && args.rows.length));
+      this.#pending.set(id, { scope, resolve, reject, progress, directory, points: args.stream ? [] : null });
       try {
         this.#worker.postMessage({ id, scope, op, ...args }, transfer);
       } catch (error) {
@@ -109,8 +126,12 @@ export class V5WorkerClient {
     return this.#request('catalogCurve', { md5 }, scope);
   }
 
-  lookupMany(rows, { scope = 'lookup' } = {}) {
-    return this.#request('lookup', { rows }, scope);
+  preloadCatalog() {
+    return this.#request('preloadCatalog', {}, 'preloadCatalog');
+  }
+
+  lookupMany(rows, { scope = 'lookup', throwOnFailure = false } = {}) {
+    return this.#request('lookup', { rows, throwOnFailure }, scope);
   }
 
   legacy(chartId, rate = 1, { model, od, scope = 'legacy' } = {}) {

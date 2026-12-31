@@ -126,6 +126,36 @@ function directory(files) {
   return {root, listed, opened};
 }
 
+test('Stop releases a cold scan while another reader keeps the shared chart index download', async t => {
+  const ctx = await setup(t), controller = new AbortController();
+  const started = Promise.withResolvers(), release = Promise.withResolvers(), stages = [];
+  const read = Response.prototype.arrayBuffer;
+  let reads = 0;
+  t.mock.method(Response.prototype, 'arrayBuffer', async function () {
+    const bytes = await read.call(this);
+    if (bytes.byteLength === 1709443) {
+      reads++;
+      started.resolve();
+      await release.promise;
+    }
+    return bytes;
+  });
+  const scan = runUnranked([], {...ctx, signal:controller.signal, onProgress:s => stages.push(s.phase)});
+  await Promise.race([started.promise, scan]);
+  const other = runUnranked([], ctx);
+  try {
+    controller.abort();
+    const result = await Promise.race([scan, new Promise(resolve => setImmediate(resolve))]);
+    assert.equal(result?.phase, 'stopped');
+    assert.deepEqual(stages, ['scan', 'stopped']);
+  } finally {
+    release.resolve();
+    await scan;
+    assert.equal((await other).phase, 'done');
+  }
+  assert.equal(reads, 1);
+});
+
 test('Songs/ screens headers and both storyboards, computes only distinct played MD5/rate pairs', async t => {
   const ctx = await setup(t);
   const target = chart('Played'), unused = chart('Unplayed'), md5 = hash(target);

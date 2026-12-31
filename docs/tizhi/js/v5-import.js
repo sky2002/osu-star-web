@@ -1,7 +1,7 @@
 // Shared by both V5 previews. Journal ACC is a percentage (96.5) and times
 // are UTC milliseconds. Native ratioV1/ratioApp are separate fractions.
 import {accountCandidates, bindAccount, displayName, localAccounts, onlineId} from './v5-accounts.js';
-import {offsetProfile} from './v5-calibration.js';
+import {offsetProfile} from './v5-calibration.js?v=20261231j';
 import {fitProfile, needsSolverUpgrade, SOLVER_VERSION} from '../../js/v5/personal-predictor.js';
 
 const noop = () => {};
@@ -54,11 +54,16 @@ function solve(plays, params, calibration, {sync = false} = {}) {
   return finish();
 }
 
-function summary(plays, player, profile, warnings, importedCharts = [], demo = false) {
+function summary(plays, player, profile, warnings, importedCharts = [],
+    {demo = false, catalogFailed = false, workerFailed = false} = {}) {
   const matched = plays.filter(matchedPlay).length;
   const incomplete = plays.filter(p => p.incomplete).length;
   const pending = plays.length - matched - incomplete;
-  if (pending) {
+  if (workerFailed) {
+    warnings.unshift('谱面匹配功能没能正常运行。成绩已读入，请刷新页面后重新匹配。');
+  } else if (catalogFailed) {
+    warnings.unshift('谱面目录没下载成功。' + (pending ? '成绩已读入，联网后点「重新匹配」就行，不用再导入。' : ''));
+  } else if (pending) {
     const missing = plays.filter(p => !p.incomplete && !p.rating && (p.rate < .5 || p.rate > 2 || p.rate * 4 % 1));
     warnings.push(missing.length
       ? `有 ${missing.length} 局改速成绩待补原谱，拖入对应的 .osu / .osz 或在上方展开补算，会按实际倍速算星。`
@@ -66,7 +71,8 @@ function summary(plays, player, profile, warnings, importedCharts = [], demo = f
   }
   const partial = plays.filter(p => usable(p.rating) && !complete(p.rating)).length;
   if (partial) warnings.push(`有 ${partial} 局只填了星数（缺少谱面特征），只用来估总水平，不参与四轴偏科估算。`);
-  return {profile, player, total: plays.length, matched, pending, incomplete, warnings, plays, importedCharts, demo};
+  return {profile, player, total: plays.length, matched, pending, incomplete, warnings, plays,
+    importedCharts, demo, catalogFailed:catalogFailed && !workerFailed, workerFailed};
 }
 
 async function selectPlayer(scores, owner, saved, previous, options, warnings) {
@@ -285,7 +291,7 @@ function withName(play, chart) {
 
 // A read-only view for both journal lists. Names belong to the MD5, but
 // ratings must match the exact speed. Never wake the solver here.
-export async function withDan5Ratings(plays, context, catalog, stale = () => false) {
+export async function withDan5Ratings(plays, context, catalog, stale = () => false, incompleteCatalog = noop) {
   const needed = new Map(), needsAxes = new Set(), needsRating = new Set();
   const names = new Map(), needsName = new Set();
   function request(md5, rate) {
@@ -339,10 +345,15 @@ export async function withDan5Ratings(plays, context, catalog, stale = () => fal
   }
   if (missing.length) {
     let ratings;
-    try { ratings = await context.client?.lookupMany(missing, {scope:'dan5-lookup'}); }
-    catch { /* Keep local names and exact cached readings when the catalog is unavailable. */ }
+    let failed = false;
+    try { ratings = await context.client?.lookupMany(missing, {scope:'dan5-lookup', throwOnFailure:true}); }
+    catch (error) {
+      failed = error.name !== 'AbortError';
+      if (error.code === 'V5_CATALOG') ratings = error.rows;
+    }
     if (stale()) return plays;
     if (ratings) missing.forEach((request, i) => take(request, ratings[i]));
+    if (failed && missing.some(row => needsRating.has(key(row)))) incompleteCatalog();
   }
   if (!hits.size && !names.size) return plays;
   return plays.map(play => {
@@ -357,7 +368,8 @@ export async function withDan5Ratings(plays, context, catalog, stale = () => fal
   });
 }
 
-async function ratingsFor(rows, charts, {store, client, onProgress = noop, dan5ByMd5, recoverSources}, warnings, excluded) {
+async function ratingsFor(rows, charts, {store, client, onProgress = noop, dan5ByMd5, recoverSources},
+    warnings, excluded, issues) {
   const result = new Map();
   const outstanding = new Map(), namesOnly = new Map();
   const split = new Set(), needsZ = new Set();
@@ -440,13 +452,21 @@ async function ratingsFor(rows, charts, {store, client, onProgress = noop, dan5B
   }
   if (missing.length && client?.lookupMany) {
     onProgress('正在本地目录中匹配谱面与倍速…');
+    let ratings;
     try {
-      const ratings = await client.lookupMany(missing, {scope: 'history-lookup'});
-      for (const [i, rating] of ratings.entries()) remember(missing[i], rating);
+      ratings = await client.lookupMany(missing, {scope: 'history-lookup', throwOnFailure:true});
     } catch (error) {
       if (error.name === 'AbortError') throw error;
-      warnings.push('离线目录暂不可用，将使用已导入的谱面。');
+      if (error.code === 'V5_CATALOG') {
+        issues.catalogFailed = true;
+        ratings = error.rows;
+      } else {
+        // Save the parsed plays even if the worker itself needs a reload.
+        issues.workerFailed = true;
+      }
     }
+    // A missing speed table doesn't invalidate other speeds or local charts.
+    for (const [i, rating] of (ratings ?? []).entries()) remember(missing[i], rating);
   }
   const local = required.filter(row => {
     if (!charts.has(row.md5) || excluded.has(row.md5)) return false;
@@ -563,17 +583,17 @@ function addScores(rows, selected) {
   }
 }
 
-async function screenCharts(rows, charts, client, excluded, warnings) {
+async function screenCharts(rows, charts, client, excluded, issues) {
   const external = new Set();
   for (const p of rows.values()) if (p.source !== 'manual') external.add(p.md5);
   if (external.size) {
     try {
-      const {catalogExclusions} = await import('./v5-chart-flags.js');
+      const {catalogExclusions} = await import('./v5-chart-flags.js?v=20261231j');
       const flags = await catalogExclusions();
       for (const md5 of external) if (flags.has(md5)) excluded.add(md5);
     } catch {
       // Never accept new catalog-only reads if the warning flags are unavailable.
-      warnings.push('目录特殊谱标记暂不可用，仅匹配已检查的本地谱面。');
+      issues.catalogFailed = true;
       for (const p of rows.values()) if (!charts.has(p.md5) && !p.verifiedTotal) p.unchecked = true;
     }
   }
@@ -678,7 +698,8 @@ async function merge(parsed, options, batch) {
   const excluded = replace ? new Set() : session.excluded;
   for (const md5 of parsed.excluded ?? []) excluded.add(md5);
   for (const play of previous) if (play.excluded) excluded.add(play.md5);
-  await screenCharts(rows, charts, client, excluded, warnings);
+  const issues = {};
+  await screenCharts(rows, charts, client, excluded, issues);
   const dirty = await rejudge(rows.values(), charts, {...options, player, accounts}, warnings, files, batch.replays);
   for (const [id, {before, acc, accV2, total}] of options.rejudged ?? []) {
     const p = rows.get(id);
@@ -689,7 +710,7 @@ async function merge(parsed, options, batch) {
     rows.set(id, applyRejudge({...p}, {acc, total, accV2}));
     dirty.add(id);
   }
-  const ratings = await ratingsFor(rows.values(), charts, options, warnings, excluded);
+  const ratings = await ratingsFor(rows.values(), charts, options, warnings, excluded, issues);
   const sources = options.recoverSources && await previousSources(previous, store);
   const plays = [], updates = [], enriched = new Set();
   let partial = 0, filtered = 0;
@@ -762,7 +783,7 @@ async function merge(parsed, options, batch) {
     const matched = bindings && selected.some(row => savedRows.has(row.id));
     if (matched && JSON.stringify(accounts) !== JSON.stringify(savedAccounts))
       await store.saveSnapshot({player, accounts, expect});
-    return summary(plays, matched ? player : owner, saved, warnings, importedCharts);
+    return summary(plays, matched ? player : owner, saved, warnings, importedCharts, issues);
   }
   // Importing an unrelated pending play or an identical score must not
   // discard calibration. A changed fit needs a new historical baseline.
@@ -799,7 +820,7 @@ async function merge(parsed, options, batch) {
       retained += file.size;
     }
   }
-  return summary(plays, player, profile, warnings, importedCharts);
+  return summary(plays, player, profile, warnings, importedCharts, issues);
 }
 
 /** stable/lazer history, collector ZIPs, original charts and hashed files/. */
@@ -823,7 +844,7 @@ export async function importHistory(files, options) {
       let needsScan;
       if (plays.length) {
         try {
-          const {catalogIndex, needsDan5Scan} = await import('./v5-chart-flags.js');
+          const {catalogIndex, needsDan5Scan} = await import('./v5-chart-flags.js?v=20261231j');
           const index = await catalogIndex();
           needsScan = p => (!p.version && !index.official.has(p.md5)) || needsDan5Scan(p, index);
         } catch { /* Local imports can still use saved provenance offline. */ }
@@ -864,5 +885,5 @@ export async function previewDemo({params} = {}) {
   const {demoPlays} = await import('./v5-import-reader.js');
   const plays = await demoPlays();
   return summary(plays, plays[0].player, await solve(plays, params),
-    ['模拟谱面与成绩，仅供体验，不会写入个人档案。'], [], true);
+    ['模拟谱面与成绩，仅供体验，不会写入个人档案。'], [], {demo:true});
 }

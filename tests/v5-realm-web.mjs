@@ -441,7 +441,7 @@ if (root) {
       }
     });
     const origin = 'http://127.0.0.1:' + server.address().port;
-    browser = await chromium.launch({channel:'chrome', headless:true});
+    browser = await chromium.launch({channel:'chrome', headless:true, args:['--disable-gpu']});
     const ctx = await browser.newContext({colorScheme:'dark', locale:'zh-CN', viewport:{width:1440,height:1080}});
     ctx.setDefaultTimeout(15000);
     ctx.on('page', p => p.on('pageerror', e => errors.push(e.message)));
@@ -452,10 +452,28 @@ if (root) {
     });
     const page = await ctx.newPage();
     await page.goto(origin + '/tizhi/', {waitUntil:'networkidle'});
-    const bytes = requests.reduce((sum, r) => sum + r.bytes, 0);
-    t.diagnostic(`Chrome ${browser.version()} · ${requests.length} cold requests · ${bytes} bytes`);
-    assert.ok(bytes <= 202764, 'W17 empty journal response body budget');
-    assert.ok(!requests.some(r => /realm-|v5-calibration|v5-import|lookup\.bin|\.wasm$/.test(r.path)));
+    const catalog = requests.filter(r => r.path.includes('/model/catalog'));
+    assert.deepEqual(catalog.map(r => r.path).sort(), [
+      '/js/v5/model/catalog-metadata.json.gz', '/js/v5/model/catalog/lookup.bin.gz',
+      '/js/v5/model/catalog/manifest.json',
+    ]);
+    assert.ok(await page.isHidden('#catalog-warning'));
+    // The empty page and the background worker share wasm-loader.js.
+    // Charge the first copy to the page, counting a second fetch only once.
+    const worker = new Set([
+      '/js/v5/worker.js', '/js/v5/worker-files.js', '/js/v5/catalog.js', '/js/v5/catalog-retry.js',
+      '/js/md5.js', '/js/ui-lib.js', '/js/dan-reference.js', '/js/dan-estimate.js',
+      '/js/osu.js', '/js/pyutil.js', '/vendor/fflate/fflate.mjs',
+    ]);
+    const loader = requests.find(r => r.path === '/js/v5/wasm-loader.js');
+    const scripts = requests.filter(r => worker.has(r.path) || r !== loader && r.path === loader?.path);
+    const size = rows => rows.reduce((sum, r) => sum + r.bytes, 0);
+    const pageBytes = size(requests) - size(catalog) - size(scripts);
+    t.diagnostic(`Chrome ${browser.version()} · ${requests.length} cold requests · ${pageBytes} page + ` +
+      `${size(scripts)} worker + ${size(catalog)} catalog bytes`);
+    assert.ok(pageBytes <= 250 * 1024, 'empty journal response body budget including predictor-r1');
+    assert.ok(size(scripts) <= 220 * 1024, 'catalog worker script budget');
+    assert.ok(!requests.some(r => /realm-|v5-calibration|v5-import|\.wasm$|weights_|worker-(pool|total)|\/pp\/|pp-index/.test(r.path)));
     assert.match(await page.getAttribute('#local-files', 'accept'), /\.realm\b/);
 
     // CDP supplies native filesystem entries, including Chrome's directory reader.
@@ -466,7 +484,11 @@ if (root) {
         await cdp.send('Input.dispatchDragEvent', {type, x:x+20, y:y+20,
           data:{items:[], files:[resolve(path)], dragOperationsMask:1}});
       }
-      if (player) await page.locator('#players button').filter({hasText:player}).click();
+      if (player) {
+        await page.click('#choose-none');
+        await page.locator('#players input[value="' + player + '"]').check();
+        await page.click('#choose-confirm');
+      }
     }
     const text = selector => page.innerText(selector);
     const axes = () => page.locator('#affinity-bars b').allTextContents();

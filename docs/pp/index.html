@@ -9,8 +9,8 @@
   <script>try{document.documentElement.dataset.theme=localStorage.getItem('v5-theme')||''}catch{}</script>
   <title>PP 推荐 · 四轨星图 V5</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="../css/v5.css?v=20261231i">
-  <link rel="stylesheet" href="./pp.css?v=20261231i">
+  <link rel="stylesheet" href="../css/v5.css?v=20261231j">
+  <link rel="stylesheet" href="./pp.css?v=20261231j">
 </head>
 <body>
   <header id="header"></header>
@@ -28,21 +28,21 @@
         <a id="profile-link" href="../tizhi/">四轨手记 ↗</a>
       </div>
     </section>
-    <p id="status" role="status" class="notice" hidden></p>
+    <div id="status" role="status" class="notice" hidden></div>
     <section id="preview" class="panel" hidden aria-label="首次使用">
       <div id="preview-import"><b>还没导入个人档案</b>
         <p>① 先去 <a href="../tizhi/">四轨手记</a> 导入成绩（stable 拖 scores.db，lazer 先退游戏再拖 client.realm）。</p>
         <p>② 回来就能看按你偏科排的 PP 推荐；现在也可以先拖右边滑块按星数试看。</p>
       </div>
       <div id="preview-pending" hidden><b>成绩已导入，还缺谱面星数</b>
-        <p>补算后就能按你的水平和偏科推荐。现在可以先拖动滑块，按目标星数试看。</p>
+        <p>先去四轨手记点「重新匹配」。现在也可以拖动滑块，按目标星数试看。</p>
       </div>
       <label for="target">目标 96% 水平 <output id="target-value" for="target"></output>
         <input id="target" type="range" min="0.5" max="11" value="4.5" step="0.05">
       </label>
     </section>
     <p class="notice" id="unranked-reminder" hidden>
-      还有 <b id="unranked-count"></b> 局 Unranked 或改速成绩还没补算，高星水平和偏科可能估偏。
+      还有 <b id="unranked-count"></b> 局待匹配。先去四轨手记点「重新匹配」，仍缺星数的可以用原谱补算。
       <a href="../tizhi/#unranked">去四轨手记补算 →</a>
     </p>
     <section class="panel" id="pp-estimate" aria-labelledby="estimate-heading" hidden>
@@ -172,6 +172,6 @@
       </div>
     </article>
   </template>
-  <script type="module" src="./app.js?v=20261231i"></script>
+  <script type="module" src="./app.js?v=20261231j"></script>
 </body>
 </html>

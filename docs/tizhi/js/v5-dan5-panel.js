@@ -1,10 +1,10 @@
-import {$, el} from '../../js/v5/ui.js';
+import {$, el} from '../../js/v5/ui.js?v=20261231j';
 import {pendingUnranked} from '../../js/v5/unranked-reminder.js';
-import {needsDan5Scan} from './v5-chart-flags.js';
-import {chartName} from './v5-chart-name.js';
-import {loadDan5Catalog, loadDan5Model} from './v5-dan5-catalog.js?v=20261231i';
+import {needsDan5Scan} from './v5-chart-flags.js?v=20261231j';
+import {chartName} from './v5-chart-name.js?v=20261231j';
+import {loadDan5Catalog, loadDan5Model} from './v5-dan5-catalog.js?v=20261231j';
 import {calculateDan5, formatDan} from './v5-dan5-engine.js';
-import {withDan5Ratings} from './v5-import.js';
+import {withDan5Ratings} from './v5-import.js?v=20261231j';
 
 const names = ['叠', '技', '乱', '切', '长条'];
 const previewSize = 50;
@@ -145,9 +145,11 @@ export function createDan5Panel(context) {
   $('dan5-tabs').replaceChildren(...tabs);
   details.ontoggle = () => select(selected);
 
-  return async (state, view) => {
+  return async (state, view, partialView = () => false) => {
     const ticket = ++revision;
     box.hidden = true;
+    const warning = $('dan5-partial');
+    if (warning) warning.hidden = true;
     result = null;
     cards = [];
     $('dan5-cards').replaceChildren();
@@ -163,8 +165,10 @@ export function createDan5Panel(context) {
       // The demo contains its own descriptions, so it needs no public chart table.
       const [model, catalog] = await Promise.all([loadDan5Model(), state.demo ? null : loadDan5Catalog()]);
       if (ticket !== revision) return;
+      let partial = false;
       const plays = state.demo ? state.plays :
-        await (view ?? withDan5Ratings(state.plays, context, catalog, () => ticket !== revision));
+        await (view ?? withDan5Ratings(state.plays, context, catalog,
+          () => ticket !== revision, () => { partial = true; }));
       if (ticket !== revision) return;
       result = calculateDan5(plays, state.profile, model, catalog, state.params);
       const {course, skills} = result;
@@ -180,6 +184,7 @@ export function createDan5Panel(context) {
       $('dan5-cards').replaceChildren(...cards);
       details.hidden = false;
       $('dan5-error').hidden = true;
+      if (warning) warning.hidden = !(partial || partialView());
       select(selected);
       if (!state.demo) showHint(plays, result, catalog, context);
     } catch {

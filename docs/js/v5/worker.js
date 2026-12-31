@@ -1,5 +1,6 @@
-import { chartRecord, collectCharts } from './worker-files.js?v=20261231i';
+import { chartRecord, collectCharts } from './worker-files.js?v=20261231j';
 import { createV5Runtime } from './wasm-loader.js';
+import { catalogError, waitForCatalog, withCatalogRetry } from './catalog-retry.js?v=20261231j';
 
 const pause = () => new Promise(resolve => setTimeout(resolve, 0));
 const cancelled = () => new DOMException('计算已取消', 'AbortError');
@@ -101,8 +102,14 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
   helperIdleMs,
   catalogFactory = async (options, attempt) => {
     // Browsers can remember a rejected module import for the worker's lifetime.
-    const url = attempt ? './catalog.js?retry=' + attempt : './catalog.js';
-    return (await import(url)).createV5Catalog(options);
+    const url = new URL('./catalog.js?v=20261231j', import.meta.url);
+    const stamp = new URL(import.meta.url).searchParams.get('v');
+    if (stamp) url.searchParams.set('v', stamp);
+    const module = await withCatalogRetry((signal, retry) => {
+      if (attempt || retry) url.searchParams.set('retry', attempt + '-' + retry);
+      return import(url.href);
+    }).catch(() => { throw catalogError(); });
+    return module.createV5Catalog(options);
   },
   legacy = async (...args) => (await import('./legacy.js')).inferLegacy(...args),
 }) {
@@ -116,6 +123,13 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
     attempt++;
     throw error;
   });
+
+  // A local chart can be calculated without the catalog. Limit just this
+  // reader's wait, leaving the shared download running for strict callers.
+  const optionalRead = (job, read) => withCatalogRetry(async signal => {
+    const dir = await waitForCatalog(catalog(), signal);
+    return read(dir, signal);
+  }, {signal:job.signal, timeoutMs:1500, retries:0}).catch(() => []);
 
   function remove(record) {
     for (const controller of record.series ?? []) controller.abort();
@@ -247,7 +261,8 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
       const record = charts.get(m.chartId);
       pool.touch(record, true);
       const md5 = record?.chart.md5 ?? m.chartId;
-      const rows = await catalog().then(dir => dir.curve(md5)).catch(() => []);
+      const rows = record ? await optionalRead(job, (dir, signal) => dir.curve(md5, {signal}))
+        : await (await catalog()).curve(md5, {signal:job.signal, throwOnFailure:true});
       const stars = new Map(rows.map(row => [row.rate, row]));
       const rates = m.rates ?? Array.from({ length: 376 }, (_, i) => (25 + i) / 100);
       items = Array.from(rates, validRate).map(rate => ({
@@ -257,9 +272,11 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
       const rate = validRate(m.rate);
       items = m.chartIds.map(chartId => ({ chartId, rate, record: charts.get(chartId) }));
       const keys = items.map(({ chartId, record }) => ({ md5: record?.chart.md5 ?? chartId, rate }));
-      const rows = await catalog().then(dir => dir.lookupMany(keys, {
-        isCancelled: job.isCancelled, withMetadata: false,
-      })).catch(() => []);
+      const lookup = (dir, signal) => dir.lookupMany(keys, {
+        signal, isCancelled: job.isCancelled, withMetadata: false,
+      });
+      const rows = items.every(item => item.record) ? await optionalRead(job, lookup)
+        : await lookup(await catalog(), job.signal);
       items.forEach((item, i) => { item.hit = rows[i]; });
     }
     job.check();
@@ -340,16 +357,18 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
         const accepted = Array.from(records.values(), record => install(record, m.scope));
         return { charts: accepted, skipped, issues };
       }
+      case 'preloadCatalog':
+        return (await catalog()).preload();
       case 'lookup':
-        return (await catalog()).lookupMany(m.rows, job);
+        return (await catalog()).lookupMany(m.rows, {...job, throwOnFailure:m.throwOnFailure});
       case 'catalogCurve':
-        return (await catalog()).curve(m.md5);
+        return optionalRead(job, (dir, signal) => dir.curve(m.md5, {signal}));
       case 'search': {
         const { query, limit, offset = 0 } = m;
         if (limit <= 0) return [];
         if (m.catalog) {
           const directory = await catalog();
-          const hits = await directory.search(query, { limit, offset, throwOnFailure: m.throwOnFailure });
+          const hits = await directory.search(query, { limit, offset, signal:job.signal, throwOnFailure: m.throwOnFailure });
           const rows = hits.map(row => ({ ...row, chartId: row.md5, source: 'catalog' }));
           if (m.withCurve) {
             // Search already loaded the light table. Send the menu's measured
@@ -377,7 +396,7 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
         if (!record) {
           if (m.scope === 'history') throw needChart();
           pool.touch(null, true);
-          const hit = !m.dual && await (await catalog()).lookup(m.chartId, rate);
+          const hit = !m.dual && await (await catalog()).lookup(m.chartId, rate, {signal:job.signal, throwOnFailure:true});
           if (!hit) throw needChart();
           return hit;
         }
@@ -434,7 +453,8 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
     } catch (error) {
       if (signal.aborted) error = cancelled();
       else controller.abort(); // Stop any sibling points before reporting an error.
-      postMessage({ id: m.id, type: 'error', name: error.name, code: error.code, message: error.message });
+      postMessage({ id: m.id, type: 'error', name: error.name, code: error.code, message: error.message,
+        ...(error.code === 'V5_CATALOG' && error.rows ? {rows:error.rows} : {}) });
     } finally {
       if (scopes.get(m.scope) === controller) scopes.delete(m.scope);
     }

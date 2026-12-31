@@ -1,4 +1,4 @@
-import { $, acceptHistoryFile, notice, pickFiles } from '../../js/v5/ui.js';
+import { $, acceptHistoryFile, notice, pickFiles } from '../../js/v5/ui.js?v=20261231j';
 
 // Capture every entry while the browser still grants access to the drop.
 function fromDrop(transfer) {

@@ -1,25 +1,25 @@
-import { $, el, icon, notice, pickFiles, setup, signed, download, starTier, paintBar } from './ui.js';
+import { $, createChartSearch, el, icon, notice, pickFiles, setup, signed, download, starTier, paintBar } from './ui.js?v=20261231j';
 import { exampleBytes, exampleCurve, exampleRating } from './example.js';
 import { estimateDan } from './dan-scale.js';
 import { JACK_DESCRIPTION, impactLabel, impactReason, predictAccuracy, profileAtPeak, publicLevel } from './personal-predictor.js';
-import { createPlots } from './plots.js?v=20261231i';
-import { createAccCurve } from './acc-curve.js?v=20261231i';
-import { lazerAccuracy, localLazerDeltaU, missingRates, rateBounds, selectableRates, selectRate } from './rates.js?v=20261231i';
+import { createPlots } from './plots.js?v=20261231j';
+import { createAccCurve } from './acc-curve.js?v=20261231j';
+import { lazerAccuracy, localLazerDeltaU, missingRates, rateBounds, selectableRates, selectRate } from './rates.js?v=20261231j';
 import { droppedRecords, fileRecords } from '../app-import.js';
-import { createPackNav } from './pack-nav.js';
-import { buildRetryIndex, formatRetryAge, loadRetryModel } from './retry-predictor.js?v=20261231i';
-import { createChartRetry, retryDisplay } from './chart-retry.js?v=20261231i';
+import { createPackNav } from './pack-nav.js?v=20261231j';
+import { buildRetryIndex, formatRetryAge, loadRetryModel } from './retry-predictor.js?v=20261231j';
+import { createChartRetry, retryDisplay } from './chart-retry.js?v=20261231j';
+import { withCatalogRetry } from './catalog-retry.js?v=20261231j';
 
 let refs;
 function references() {
-  return refs ??= fetch(new URL('./model/dan-references-v5.json?v=20261231i', import.meta.url), {
-    signal: AbortSignal.timeout?.(8000),
-  })
-    .then(r => r.ok ? r.json() : null).catch(() => null)
-    .then(data => {
-      if (!data) refs = null;
-      return data;
-    });
+  return refs ??= withCatalogRetry(async signal => {
+    const response = await fetch(new URL('./model/dan-references-v5.json?v=20261231j', import.meta.url), {signal});
+    if (!response.ok) throw Error('段位参考表没下载成功');
+    const data = await response.json();
+    if (!data?.groups?.some(group => group?.entries?.length)) throw Error('段位参考表内容不完整');
+    return data;
+  }, {timeoutMs:8000}).catch(() => { refs = null; return null; });
 }
 references();
 let account, selected, rating, display, charts = [], rate = 1, loading = 0, generation = 0;
@@ -235,7 +235,7 @@ function renderPersonal(map) {
 async function dan() {
   const scale = await references();
   const value = estimateDan(rating,scale,$('dan-group')?.value ?? 'reform');
-  $('dan').textContent = value?.label ?? (!scale ? '段位参考表暂不可用' : '这张谱暂无段位估算');
+  $('dan').textContent = value?.label ?? (!scale ? '段位参考表没下载成功，请联网后刷新页面。' : '这张谱暂无段位估算');
 }
 function draw() {
   plots.curve([...points.values()],rate,rating?.star_pub ?? points.get(rate)?.star_pub,selected.available);
@@ -311,6 +311,15 @@ async function infer(rev) {
       show(null);
       $('model').textContent = '未能计算';
       notice(err.message,true);
+      if (err.code === 'V5_CATALOG') {
+        const retry = el('button', '重试这个倍速', 'text');
+        retry.id = 'rate-retry';
+        retry.type = 'button';
+        retry.onclick = () => {
+          if (rev === generation && chart === selected) setRate(speed, true);
+        };
+        $('status').append(' ', retry);
+      }
     }
   }
 }
@@ -324,6 +333,7 @@ function setRate(next, immediate = false, direction = 0) {
     return;
   }
   const rev = ++generation;
+  if ($('rate-retry')) notice();
   clearTimeout(debounce);
   client.cancel('infer');
   client.cancel('legacy');
@@ -478,6 +488,7 @@ function chartTitle(chart) {
 }
 async function openPack(files) {
   const rev = ++loading;
+  closeResults();
   nav.pack?.stop();
   stopCurve();
   clearTimeout(debounce);
@@ -506,52 +517,25 @@ async function openPack(files) {
   }
 }
 
-let searchTimer, searchRevision = 0;
-function closeResults() {
-  clearTimeout(searchTimer);
-  searchRevision++;
-  $('results').hidden = true;
-  $('search').setAttribute('aria-expanded','false');
-  client.cancel('search');
-  client.cancel('catalogSearch');
-}
-function search() {
-  closeResults();
-  const query = $('search').value.trim();
-  if (!query) return;
-  const rev = searchRevision;
-  const menu = $('results');
-  menu.hidden = false;
-  $('search').setAttribute('aria-expanded','true');
-  menu.replaceChildren(el('p','正在搜索…'));
-  searchTimer = setTimeout(async () => {
-    const [local,catalog] = await Promise.all([
-      client.search(query,{limit:25}).catch(()=>[]),
-      client.search(query,{catalog:true,withCurve:true,limit:25,scope:'catalogSearch',throwOnFailure:true}).catch(()=>null),
-    ]);
-    if (rev !== searchRevision || menu.hidden || query !== $('search').value.trim()) return;
-    const matches = [...local, ...(catalog ?? []).filter(c => !local.some(l => l.md5 === c.md5))];
-    menu.replaceChildren(...matches.map(c=>{
-      const b = el('button','');
-      b.append(el('span',c.source === 'catalog' ? '目录' : c.chartId === 'example' ? '示例' : '本地','badge'),
-        el('span',chartTitle(c) + ' · ' + (c.artist || c.creator || '')));
-      if (Number.isFinite(c.star_pub)) {
-        b.dataset.tier = starTier(c.star_pub);
-        b.append(el('b',c.star_pub.toFixed(2)+'★'));
-      }
-      b.onclick = () => {
-        closeResults();
-        $('search').value = '';
-        selectChart(c.chartId === 'example' ? {...c,example:true} : c);
-      };
-      return b;
-    }));
-    if (catalog && !matches.length) menu.append(el('p','目录里没找到这张 4K 谱，直接把 .osu 或 .osz 拖进来也能算。'));
-    if (catalog) menu.append(el('p','离线目录收了 22,668 张 4K 谱，自带 0.50×–2.00× 共 7 档倍速星数。'));
-    if (!catalog) menu.append(el('p','离线目录暂不可用，当前只搜了本地谱面。' + (matches.length ? '改词可重试。' : '按回车重试。')));
-  },160);
-}
-$('search').oninput = search;
+const {search, closeResults} = createChartSearch(client, $('search'), $('results'), {
+  empty:'目录里没找到这张 4K 谱，直接把 .osu 或 .osz 拖进来也能算。',
+  footer:'离线目录收了 22,668 张 4K 谱，自带 0.50×–2.00× 共 7 档倍速星数。',
+  buttonFor(c) {
+    const b = el('button','');
+    b.append(el('span',c.source === 'catalog' ? '目录' : c.chartId === 'example' ? '示例' : '本地','badge'),
+      el('span',chartTitle(c) + ' · ' + (c.artist || c.creator || '')));
+    if (Number.isFinite(c.star_pub)) {
+      b.dataset.tier = starTier(c.star_pub);
+      b.append(el('b',c.star_pub.toFixed(2)+'★'));
+    }
+    b.onclick = () => {
+      closeResults();
+      $('search').value = '';
+      selectChart(c.chartId === 'example' ? {...c,example:true} : c);
+    };
+    return b;
+  },
+});
 $('search').onfocus = () => { if ($('results').hidden && $('search').value.trim()) search(); };
 document.addEventListener('click', e => { if (!e.target.closest('.search')) closeResults(); });
 document.addEventListener('keydown', e => {
@@ -637,10 +621,10 @@ try {
   if (!loading) selectChart({...chart,example:true});
 } catch (err) { notice(err.message,true); }
 
-// Keep the entry form and the directory off a cold, empty visit.
+// Load the manual form only when requested.
 async function openManual() {
   try {
-    const {wireManual} = await import('./manual.js?v=20261231i');
+    const {wireManual} = await import('./manual.js?v=20261231j');
     if ($('manual').onclick !== openManual) return;
     wireManual(context, () => ({charts,selected,rate,rating}));
     $('manual').click();
@@ -660,28 +644,46 @@ function takeCurveRatio() {
   } catch { /* Storage may be blocked. */ }
 }
 
-async function followLink() {
+function followLink() {
+  client.cancel('linked');
+  if ($('linked-retry')) notice();
   if (location.hash === '#manual') return $('manual').click();
   const hash = location.hash, query = new URLSearchParams(hash.slice(1));
   const bid = query.get('b'), rev = series;
   if (!/^[1-9]\d{0,9}$/.test(bid)) return;
   const lazer = query.get('client') === 'lazer';
   const owner = account, ratio = lazer ? takeCurveRatio() : undefined;
-  notice('正在读取目录谱面…');
-  try {
-    const [hit] = await client.search('#mania/' + bid, {
-      catalog:true, withCurve:true, scope:'linked', limit:1, throwOnFailure:true,
-    });
-    if (rev !== series || hash !== location.hash) return;
-    if (hit?.beatmapId !== Number(bid)) throw Error('V5 目录中没有这张谱面。');
-    const rawOd = query.get('od')?.trim(), od = Number(rawOd);
-    if (rawOd && Number.isFinite(od) && od >= 0 && od <= 12) hit.od = od;
-    const mod = query.get('mod'), speed = mod === 'HT' ? .75 : mod === 'DT' ? 1.5 : 1;
-    useLazer = lazer;
-    usePeak = query.get('basis') === 'peak';
-    updatePredictions();
-    await selectChart(hit, speed, account === owner ? ratio : undefined);
-  } catch (err) { if (err.name !== 'AbortError') notice(err.message,true); }
+  const current = () => rev === series && hash === location.hash;
+  // Retrying this link reuses its one-shot PP preview for the original account.
+  async function openLink() {
+    if (!current()) return;
+    notice('正在读取目录谱面…');
+    try {
+      const [hit] = await client.search('#mania/' + bid, {
+        catalog:true, withCurve:true, scope:'linked', limit:1, throwOnFailure:true,
+      });
+      if (!current()) return;
+      if (hit?.beatmapId !== Number(bid)) throw Error('V5 目录中没有这张谱面。');
+      const rawOd = query.get('od')?.trim(), od = Number(rawOd);
+      if (rawOd && Number.isFinite(od) && od >= 0 && od <= 12) hit.od = od;
+      const mod = query.get('mod'), speed = mod === 'HT' ? .75 : mod === 'DT' ? 1.5 : 1;
+      useLazer = lazer;
+      usePeak = query.get('basis') === 'peak';
+      updatePredictions();
+      await selectChart(hit, speed, account === owner ? ratio : undefined);
+    } catch (err) {
+      if (!current() || err.name === 'AbortError') return;
+      notice(err.message,true);
+      if (err.code === 'V5_CATALOG') {
+        const retry = el('button','重新打开谱面','text');
+        retry.type = 'button';
+        retry.id = 'linked-retry';
+        retry.onclick = openLink;
+        $('status').append(' ', retry);
+      }
+    }
+  }
+  void openLink();
 }
 window.addEventListener('hashchange', followLink);
 followLink();

@@ -83,7 +83,7 @@ export function recalibrate(profile, samples, params = DEFAULT_PARAMS) {
 }
 
 export async function saveCalibration({store, profile, params}, input) {
-  const {withProfileLock} = await import('./v5-import.js');
+  const {withProfileLock} = await import('./v5-import.js?v=20261231j');
   return withProfileLock(store, async () => {
     // A dialog can outlive a clear, another calibration or a full refit.
     const saved = await store.getProfile();

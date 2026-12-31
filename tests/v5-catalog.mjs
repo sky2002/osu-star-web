@@ -112,9 +112,10 @@ test('W4 目录按 MD5 前缀分片，校验 gzip 检索表，查询文本只在
   assert.equal(seen.length, 4)
   assert.ok(seen.every(url => !url.includes('privateQuery') && !url.includes(md5)))
   manifest.search_index.sha256 = 'f'.repeat(64)
-  assert.deepEqual(await createV5Catalog({ manifest, baseUrl: 'https://catalog.test/', fetchImpl }).search('blue'), [])
+  assert.deepEqual(await createV5Catalog({ manifest, baseUrl: 'https://catalog.test/', fetchImpl, retries: 0 }).search('blue'), [])
   for (const bad of [stream(true, 128), stream(true, 0, 'ab'.repeat(32)), stream(false)]) {
     const broken = createV5Catalog({
+      retries: 0,
       manifest: { ...manifest, files: { 'lookup.bin.gz': spec(bad) } },
       fetchImpl: async () => new Response(bad),
     })
@@ -123,12 +124,14 @@ test('W4 目录按 MD5 前缀分片，校验 gzip 检索表，查询文本只在
   }
 })
 
-test('P1-A 首次清单、总表或元数据失败，合并并发请求且下次搜索只重试失败项', async () => {
+// Simulate an exhausted retry budget in one attempt. Automatic recovery
+// using the default budget is covered by v5-catalog-recovery.mjs.
+test('P1-A 清单、总表或元数据重试耗尽，合并并发请求且下次搜索只重试失败项', async () => {
   const { files } = fixture()
   const paths = ['manifest.json', 'lookup.bin.gz', 'search-index.json.gz']
   for (const fail of paths) {
     const seen = []
-    const catalog = createV5Catalog({ baseUrl: 'https://catalog.test/', fetchImpl: async url => {
+    const catalog = createV5Catalog({ baseUrl: 'https://catalog.test/', retries: 0, fetchImpl: async url => {
       const path = new URL(url).pathname.slice(1)
       const broken = path === fail && !seen.includes(path)
       seen.push(path)
@@ -138,7 +141,7 @@ test('P1-A 首次清单、总表或元数据失败，合并并发请求且下次
       return new Response(null, { status: 503 })
     } })
     await Promise.all([
-      assert.rejects(catalog.search('blue', { throwOnFailure: true }), /暂不可用/),
+      assert.rejects(catalog.search('blue', { throwOnFailure: true }), { code: 'V5_CATALOG', message: /目录.*下载/ }),
       catalog.search('blue').then(rows => assert.deepEqual(rows, [])),
     ])
     const before = paths.slice(0, paths.indexOf(fail) + 1)
@@ -152,7 +155,7 @@ test('P1-A 首次清单、总表或元数据失败，合并并发请求且下次
 
 test('P1-A 首请求超时即使网络未响应 abort 也能重新加载，迟到的旧清单不会覆盖成功缓存', async () => {
   let calls = 0, stale, first
-  const catalog = createV5Catalog({ timeoutMs: 25, fetchImpl: async (url, { signal }) => {
+  const catalog = createV5Catalog({ timeoutMs: 25, retries: 0, fetchImpl: async (url, { signal }) => {
     if (++calls > 1) return Response.json(source)
     first = signal
     return new Promise(resolve => { stale = resolve })
@@ -172,7 +175,7 @@ test('P1-A 同一个 Worker 在目录初始化失败和首次断网后均可重�
     postMessage: message => { result = message },
     catalogFactory: async () => {
       if (++starts === 1) throw new Error('load failed')
-      return createV5Catalog({ fetchImpl: async () => {
+      return createV5Catalog({ retries: 0, fetchImpl: async () => {
         if (++requests === 1) throw new Error('offline')
         return Response.json(source)
       } })
@@ -185,7 +188,8 @@ test('P1-A 同一个 Worker 在目录初始化失败和首次断网后均可重�
   assert.equal(result.type, 'error')
   await search(2)
   assert.equal(result.type, 'error')
-  assert.match(result.message, /暂不可用/)
+  assert.match(result.message, /目录.*下载/)
+  assert.equal(result.code, 'V5_CATALOG')
   await search(3)
   assert.equal(result.value[0].chartId, md5)
   await search(4, 'unmatched')
@@ -197,7 +201,7 @@ test('P1-A 同一个 Worker 在目录初始化失败和首次断网后均可重�
 test('P1-A 变速明细首败可单独重试，历史查询也能在元数据恢复后补上物件数', async () => {
   const { files } = fixture()
   const seen = []
-  const catalog = createV5Catalog({ baseUrl: 'https://catalog.test/', fetchImpl: async url => {
+  const catalog = createV5Catalog({ baseUrl: 'https://catalog.test/', retries: 0, fetchImpl: async url => {
     const path = new URL(url).pathname.slice(1)
     const broken = !seen.includes(path) && ['by-md5/a.bin.gz', 'search-index.json.gz'].includes(path)
     seen.push(path)
@@ -223,7 +227,7 @@ test('P1-C 单条或多条变速历史总是按 0–f 预热，重试集合不�
   }
   const seen = []
   const failures = new Set(['3', 'a'])
-  const create = () => createV5Catalog({ baseUrl: 'https://catalog.test/', manifest, fetchImpl: async url => {
+  const create = () => createV5Catalog({ baseUrl: 'https://catalog.test/', manifest, retries: 0, fetchImpl: async url => {
     const path = new URL(url).pathname.slice(1)
     assert.ok(!url.includes(md5))
     if (path.startsWith('by-md5/')) {
@@ -263,7 +267,7 @@ test('缺目录、模型不匹配和旧版星数均回退；取消时不再分�
     { manifest: { ...source, model_version: 'v4-2026-11-23' } },
     { manifest: { ...source, enabled: false } },
   ]) {
-    const catalog = createV5Catalog(options)
+    const catalog = createV5Catalog({ ...options, retries: 0 })
     assert.deepEqual(await catalog.search('Blue'), [])
     assert.equal(await catalog.lookup(md5), null)
     assert.deepEqual(await catalog.curve(md5), [])

@@ -1,8 +1,8 @@
-import {$, el, icon, setup, signed, starTier} from '../js/v5/ui.js';
+import {$, el, icon, setup, signed, starTier} from '../js/v5/ui.js?v=20261231j';
 import {AXES, historicalPeak, impactLabel, JACK_DESCRIPTION, profileAtPeak, publicLevel} from '../js/v5/personal-predictor.js';
 import {pendingUnranked, shouldRemindUnranked} from '../js/v5/unranked-reminder.js';
 import {performanceSigma} from './spread.js';
-import {buildPpHistory, verifiedImport} from './history.js?v=20261231i';
+import {buildPpHistory, verifiedImport} from './history.js?v=20261231j';
 
 let worker, state, pendingState, generation = 0, frame, ratesReady = false, loadRates = false;
 let mod = 'nm', client = 'stable', page = 1, basis = 'current', peak;
@@ -243,7 +243,7 @@ function request(number = 1) {
   frame = requestAnimationFrame(() => {
     if (!state) return;
     if (!worker) {
-      worker = new Worker(new URL('./worker.js?v=20261231i', import.meta.url), {type:'module'});
+      worker = new Worker(new URL('./worker.js?v=20261231j', import.meta.url), {type:'module'});
       worker.onmessage = ({data}) => render(data);
       worker.onerror = event => {
         if (event.currentTarget === worker) failure('PP 推荐没加载出来，检查下网络再点重试。');

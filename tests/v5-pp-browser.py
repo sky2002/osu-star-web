@@ -584,7 +584,7 @@ def verify_backfill(ctx, server, client):
             expected = page.evaluate("""async ([{profile, plays}, params]) => {
                 const {exampleRating} = await import('./js/v5/example.js');
                 const {predictAccuracy} = await import('./js/v5/personal-predictor.js');
-                const {convertV1G2c, expectedGapG2c} = await import('./js/v5/rates.js?v=20261231i');
+                const {convertV1G2c, expectedGapG2c} = await import('./js/v5/rates.js?v=20261231j');
                 const residuals = plays.map(({play:p}) => p.ratioV1 - p.ratioApp -
                     expectedGapG2c(p.ratioV1, p, 'lazer')).sort((a,b) => a-b);
                 const map = {rating:exampleRating(1), rate:1, od:8};
@@ -987,20 +987,35 @@ def pending_only(ctx, base):
     e2e.mobile(page)
 
 
-def check_root(page, server):
+def check_root(page, server, *, cold=False):
     start = len(server.log)
     e2e.load(page, server.base + "/")
-    log = server.log[start:]
-    e2e.no_models(log, cold=True)
-    assert not any("/pp" in p or "catalog" in p or "by-md5/" in p for p in e2e.paths(log)), e2e.paths(log)
+    e2e.check_preload(page, server.log, start, cold=cold)
     assert page.get_attribute("#acc-stable", "aria-pressed") == "true"
     assert page.get_attribute("#acc-lazer", "aria-pressed") == "false"
+
+
+def pp_retry(ctx, server):
+    page = ctx.new_page()
+    start = len(server.log)
+    with e2e.broken_catalog(page, e2e.CATALOG[2]) as attempts:
+        page.goto(server.base + "/pp/")
+        page.locator("#empty #retry").wait_for()
+        assert "谱面目录没下载成功" in page.inner_text("#empty")
+        assert len(attempts) == 3, attempts
+        assert not page.locator(CARDS).count()
+    page.click("#retry")
+    results(page)
+    assert page.is_hidden("#empty")
+    requests = e2e.paths(server.log[start:])
+    assert not any(SHARD in p for p in requests), requests
+    assert all(requests.count(p) == 1 for p in e2e.CATALOG), requests
 
 
 def recommendations(ctx, server):
     base, log = server.base, server.log
     page = ctx.new_page()
-    check_root(page, server)
+    check_root(page, server, cold=True)
     e2e.mobile(page)
     neutral = pp_link(page)
     assert neutral["sort"] == "pp" and earned_pp(page) is None
@@ -1197,6 +1212,8 @@ def main():
             for mount in e2e.MOUNTS:
                 with e2e.site(mount) as server, context(browser, server) as ctx:
                     payload, current = recommendations(ctx, server)
+                    with context(browser, server) as retry:
+                        pp_retry(retry, server)
                     with context(browser, server) as pending:
                         pending_only(pending, server.base)
                     if mount:

@@ -61,7 +61,7 @@ test('all three page entries use the shared avatar pickers, CSP and directory ru
     const html = await read(page);
     assert.match(html, /script-src 'self' 'wasm-unsafe-eval' 'sha256-/);
     assert.match(html, /worker-src 'self' blob:/);
-    assert.match(await read(entry), /from '.*\/ui\.js'[\s\S]*await setup\(/);
+    assert.match(await read(entry), /from '.*\/ui\.js\?v=\d{8}[a-z]*'[\s\S]*await setup\(/);
   }
   const paths = ['client.realm', 'files/a/' + 'a'.repeat(64), 'scores.db', 'Songs/song.osu',
     'scores.json', 'client.realm.lock', 'client.realm.note', 'client.realm.management/A.osr',
@@ -371,7 +371,7 @@ test('a later directory scan can rejudge the second account without weakening pl
 // isolated Chrome context, without writing user data or temporary fixtures.
 if (process.env.V5_PLAYWRIGHT_MODULE) test('Chrome avatar and account controls sync all three tabs', async t => {
   const {chromium} = createRequire(import.meta.url)(process.env.V5_PLAYWRIGHT_MODULE);
-  const browser = await chromium.launch({channel:'chrome', headless:true});
+  const browser = await chromium.launch({channel:'chrome', headless:true, args:['--disable-gpu']});
   t.after(() => browser.close());
   const ctx = await browser.newContext({locale:'zh-CN', viewport:{width:1280, height:900}});
   ctx.setDefaultTimeout(15000);
