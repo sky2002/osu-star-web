@@ -29,6 +29,7 @@ output { float: right; font: 700 20px/1.2 var(--number); }
 .estimate-meta { grid-area: meta; flex-wrap: wrap; }
 #estimate-scope { color: var(--accent); background: var(--soft); }
 .estimate-stats { grid-area: stats; display: flex; flex-wrap: wrap; gap: 4px 18px; }
+#estimate-earned { color: var(--ink); font-weight: 600; }
 .estimate-bps { display: flex; column-gap: inherit; }
 .estimate-stats span { white-space: nowrap; }
 .estimate-stats b, #mix-counts { color: var(--ink); font-weight: 600; }
@@ -46,14 +47,14 @@ output { float: right; font: 700 20px/1.2 var(--number); }
 .segments { display: flex; background: var(--layer); border-radius: 10px; padding: 4px; }
 .segments button { padding: 4px 16px; color: var(--muted); border: none; border-radius: 7px; }
 .segments button[aria-pressed=true] { color: var(--on-accent); background: var(--accent); }
-#pp-basis { flex-wrap: wrap; font-size: 13px; }
-#pp-basis button { padding-inline: 12px; }
+#pp-basis, .sort-control { flex-wrap: wrap; font-size: 13px; }
+#pp-basis button, #pp-sort button { padding-inline: 12px; }
 #pp-basis-note:empty { display: none; }
 #min-acc, #query { background: var(--layer); height: 38px; }
 #min-acc { font-weight: 600; padding-block: 4px; }
 #query { font-size: 14px; padding-left: 38px; box-shadow: none; }
 .search > .icon { left: 12px; width: 17px; }
-.options { margin: 13px 0 0; padding-top: 12px; gap: 22px; flex-wrap: wrap; }
+.options { margin: 13px 0 0; padding-top: 12px; gap: 10px 18px; flex-wrap: wrap; }
 .options label { cursor: pointer; gap: 7px; min-height: 26px; font-size: 13px; }
 .options label:has(:disabled) { color: var(--muted); cursor: default; }
 #help { margin-left: auto; padding-block: 4px; }
@@ -85,6 +86,8 @@ output { float: right; font: 700 20px/1.2 var(--number); }
 .map h3 { font-size: 17px; line-height: 1.5; }
 .difficulty { font-size: 14px; margin: 2px 0; }
 .credits, .influence > span, .comparison, .expected div + div span { color: var(--muted); }
+.pb { margin-top: 3px; font-size: 12px; font-weight: 500; }
+.pb span { white-space: nowrap; }
 .comparison strong { color: var(--tier); font: 650 18px/1.45 var(--number); }
 .comparison b { color: var(--ink); font-weight: 600; }
 .comparison span { margin-left: 3px; font-size: 12px; }
@@ -94,6 +97,10 @@ output { float: right; font: 700 20px/1.2 var(--number); }
 .expected div:first-child { color: var(--accent); font-weight: 600; font-size: 17px; }
 .expected strong { font: 700 31px/1.25 var(--number); letter-spacing: -.035em; }
 .expected b { font: 600 16px/1.45 var(--number); }
+.gain, .pb-note { display: inline-block; margin-top: 3px; font-size: 12px; line-height: 1.5; }
+.gain { color: var(--positive); background: color-mix(in srgb,var(--positive) 10%,var(--surface)); font-weight: 600; border-radius: 6px; padding: 1px 5px; }
+.pb-note { color: var(--muted); }
+.pb-note span { display: block; }
 .links { display: grid; gap: 6px; }
 .links .button { font-size: 13px; padding: 6px 8px; gap: 5px; border-radius: 8px; }
 .curve { color: var(--accent); border-color: transparent; background: var(--soft); }
@@ -103,8 +110,10 @@ output { float: right; font: 700 20px/1.2 var(--number); }
 #page { color: var(--muted); }
 @media (max-width: 1080px) {
   .pp-card { grid-template-columns: 34px minmax(0,1fr) 165px 158px 102px 96px; padding-inline: 12px; gap: 12px; }
+  .rank.long { font-size: 12px; }
   .influence b { font-size: 13px; }
   .expected { padding: 0; }
+  .expected strong { font-size: 27px; }
   .segments button { padding-inline: 12px; }
   .filter-controls { gap: 14px; }
   .control { gap: 7px; }
@@ -151,10 +160,12 @@ output { float: right; font: 700 20px/1.2 var(--number); }
   .filters { padding: 12px; }
   .filter-controls { grid-template-columns: 1fr 1.5fr auto; gap: 10px; }
   .options { gap: 8px 14px; margin-top: 10px; }
-  #pp-basis { flex-basis: 100%; gap: 6px; }
-  #pp-basis button { padding-inline: 8px; }
+  #pp-basis, .sort-control { flex-basis: 100%; gap: 6px; }
+  #pp-basis button, #pp-sort button { padding-inline: 8px; }
+  #pp-sort button { flex: auto; }
   #pp-basis-note { font-size: 12px; }
-  .pp-card { grid-template-columns: 24px minmax(0,1fr) auto; gap: 11px 9px; padding: 13px; }
+  .pp-card { grid-template-columns: 28px minmax(0,1fr) auto; gap: 11px 9px; padding: 13px; }
+  .pp-card:has(.rank.long) { grid-template-columns: 32px minmax(0,1fr) auto; }
   .rank, .map, .expected { grid-row: 1; }
   .rank { font-size: 17px; align-self: start; line-height: 24px; }
   .rank.long { font-size: 11px; }
@@ -207,7 +218,6 @@ output { float: right; font: 700 20px/1.2 var(--number); }
   .rank { font-size: 15px; }
   .map h3 { font-size: 14px; }
   .pp-card { gap: 10px 6px; }
-  .pp-card:has(.rank.long) { grid-template-columns: 32px minmax(0,1fr) auto; }
 }
 @media (max-width: 389px) {
   .estimate-bps { flex-basis: 100%; }

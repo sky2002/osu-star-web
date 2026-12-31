@@ -1,4 +1,4 @@
-"""python -B tests/v5-pp-browser.py after npm run build:tosu.
+"""python -B tests/v5-pp-browser.py (uses the tosu source tree if not packaged).
 
 Real Chrome, fresh profiles, no COOP/COEP. The tosu login frame, scores.db
 and client.realm are synthetic. Ratings and song metadata come from the release.
@@ -27,17 +27,21 @@ spec.loader.exec_module(e2e)
 wait = e2e.wait
 OUT = e2e.PREVIEW
 TOSU = HERE.parent / "dist/osu-star-tosu"
+if not (TOSU / "setup.html").is_file():
+    TOSU = HERE.parent / "tosu"
 DESKTOP = {"width": 1360, "height": 960}
 MOBILE = {"width": 390, "height": 844}
 SHARD = "/js/v5/model/catalog/by-md5/"
 PP_INDEX = "/catalog/v4/pp-index.json.gz"
 CARDS = "#results .pp-card"
+GAIN = '#pp-sort button[data-sort="gain"]'
+PP = '#pp-sort button[data-sort="pp"]'
 SCANNED = {"ht": 18664, "nm": 18660, "dt": 18664, "all": 55988}
 SOLVER = "ou730-n30-13-l2"
 
 
-def fixture():
-    """One NM play per chart. Each 30-day step occupies a distinct 14-day bin."""
+def fixture(*, with_best=False):
+    """Monthly NM plays with optional personal bests on an extreme and a playable chart."""
     def field(value):
         return bytes((11, len(value))) + value.encode("ascii")
 
@@ -47,7 +51,7 @@ def fixture():
             if row[2:4] == (1, 0) and 5.1 < row[4] < 6.5]
     levels = (4.5, 4.8, 4.7, 5.0, 5.2, 5.0, 5.3, 5.6, 5.7, 6.2, 6.05, 5.8, 5.8, 5.4)
     count = 16 * len(levels)
-    data = bytearray(struct.pack("<ii", 20250101, count))
+    data = bytearray(struct.pack("<ii", 20250101, count + (2 if with_best else 0)))
     for i in range(count):
         month, slot = divmod(i, 16)
         row = pool[(17 * i) % len(pool)]
@@ -61,6 +65,22 @@ def fixture():
         ticks = 621355968000000000 + (20380 + month * 30) * 864000000000 + slot * 3000000000
         data += md5 + struct.pack("<iBi", 1, 3, 20201101) + md5 + field("Luna") + field(f"{i+1:032x}")
         data += struct.pack("<6HiHBiBqiq", total-good, 0, 0, 0, good, 0, 912345, total, 1, 0, 0, ticks, -1, 0)
+    if with_best:
+        # Ranked NM, SR 10.07091. The earlier play wins on 320 ACC even
+        # though the later all-yellow play has 100% on the stable display.
+        # The second chart has an unusually good PB followed by an ordinary run.
+        records = e2e.catalog_records()
+        for bid, day, total, goods, last_goods in [(5269878, 20381, 9346, 140, 0),
+                                                   (5510352, 20383, 6300, 94, 850)]:
+            md5 = field(records[bid][1].hex())
+            assert total == objects[bid]
+            data += md5 + struct.pack("<i", 2)
+            for i, counts in enumerate([(0, 0, 0, total-goods, goods, 0),
+                                        (total-last_goods, 0, 0, 0, last_goods, 0)]):
+                ticks = 621355968000000000 + (day + i) * 864000000000
+                data += struct.pack("<Bi", 3, 20201101) + md5 + field("Luna") + field(f"{count+i+1:032x}")
+                data += struct.pack("<6HiHBiBqiq", *counts, 912345, total, 1, 0, 0, ticks, -1, 0)
+            count += 2
     return bytes(data), count
 
 
@@ -144,11 +164,26 @@ def estimate_ms(page):
     return float(page.get_attribute("#pp-estimate", "data-ms"))
 
 
+def earned_pp(page):
+    earned = page.locator("#estimate-earned")
+    if not earned.is_visible():
+        assert page.is_disabled(GAIN) and page.get_attribute(PP, "aria-pressed") == "true"
+        assert page.get_attribute("#results", "data-sort") == "pp"
+        assert not page.locator("#results :is(.gain, .pb, .pb-note)").count()
+        return None
+    label = earned.inner_text()
+    match = re.fullmatch(r"已获 ([\d,]+) pp（当前范围）", label)
+    assert match and page.is_enabled(GAIN), label
+    value = int(match[1].replace(",", ""))
+    assert value <= int(page.inner_text("#estimate-total").replace(",", "")), label
+    return value
+
+
 def estimate(page, scope="nm", basis="按当前水平"):
     panel = page.locator("#pp-estimate")
     assert panel.is_visible() and panel.get_attribute("data-scope") == scope
     text = panel.inner_text()
-    assert all(label in text for label in ("满刷预计总 PP", basis, "加权", "Bonus")), text
+    assert all(label in text for label in ("满刷预计总 PP", basis, "满刷加权", "Bonus")), text
     assert re.search(r"BP1 \d+ pp \((HT|NM|DT)\)", text) and re.search(r"BP100 \d+ pp", text), text
     total = int(page.inner_text("#estimate-total").replace(",", ""))
     weighted = float(page.inner_text("#weighted").replace(",", ""))
@@ -169,17 +204,21 @@ def estimate(page, scope="nm", basis="按当前水平"):
 def layouts(page):
     assert page.locator("button[data-mod]").all_inner_texts() == ["HT", "NM", "DT", "全部"]
     assert page.locator("#pp-estimate button[data-estimate-mode]").all_inner_texts() == ["常态", "发挥上沿"]
+    assert page.locator("#pp-sort button").all_inner_texts() == ["预计 PP", "预计涨总 PP"]
     e2e.mobile(page)
-    for width in (1360, 1080, 930, 720, 550, 390, 365):
+    # Check both sides of the media queries, including the tightest grid at
+    # each size. Song metadata may use ellipses, but PB/PP must fit in full.
+    for width in (1360, 1081, 1080, 931, 930, 721, 720, 551, 550, 390, 389, 366, 365):
         page.set_viewport_size({"width": width, "height": 844})
         issues = page.evaluate("""() => {
             const nodes = document.querySelectorAll(
-                'html, body, #profile-note, .filters, .filter-controls, .segments, button[data-mod], ' +
-                '#pp-estimate, #pp-estimate > *, #pp-estimate button, #estimate-note, #results'
+                'html, body, #profile-note, .filters, .filter-controls, .control, .segments, .segments button, ' +
+                '.options, .sort-control, #pp-estimate, #pp-estimate > *, #estimate-earned, #estimate-note, ' +
+                '#results, .pp-card, .pp-card > *, .map .row, .expected > *, .pb, .links > *'
             );
             const bad = [...nodes].filter(el => el.scrollWidth > el.clientWidth)
-                .map(el => [el.id || el.className || el.tagName, el.scrollWidth, el.clientWidth]);
-            for (const selector of ['button[data-mod]', 'button[data-estimate-mode]']) {
+                .map(el => [el.id || el.className || el.tagName, el.scrollWidth, el.clientWidth]).slice(0, 5);
+            for (const selector of ['button[data-mod]', 'button[data-estimate-mode]', '#pp-sort button']) {
                 const row = [...document.querySelectorAll(selector)].map(b => b.getBoundingClientRect());
                 if (row.some((r, i) => r.top !== row[0].top || !r.width || (i && r.left < row[i-1].right)))
                     bad.push(row);
@@ -190,13 +229,77 @@ def layouts(page):
     page.set_viewport_size(DESKTOP)
 
 
+def verify_gain_sort(page):
+    """Exercise the full catalogue after both clients' estimates have warmed."""
+    assert page.get_attribute(PP, "aria-pressed") == "true"
+    original = page.locator(CARDS).all_inner_texts()
+    before = page.inner_text("#pp-estimate")
+    samples, elapsed = [], []
+    # Time the click event through the committed list, excluding Playwright's
+    # locator/actionability waits. The worker reports the pure ranking cost.
+    page.evaluate("""selector => {
+        document.querySelector(selector).addEventListener('click', () => {
+            const list = document.querySelector('#results'), start = performance.now();
+            const observer = new MutationObserver(() => {
+                if (list.ariaBusy !== 'false' || list.dataset.sort !== 'gain') return;
+                observer.disconnect();
+                window.gainElapsed = performance.now() - start;
+            });
+            window.gainElapsed = null;
+            observer.observe(list, {attributes:true, attributeFilter:['aria-busy']});
+        });
+    }""", GAIN)
+
+    def gains(number):
+        data = results(page, "all", number=number)
+        assert data["sort"] == "gain" and page.get_attribute(GAIN, "aria-pressed") == "true"
+        assert "预计涨总 PP" in page.inner_text("#progress")
+        assert page.inner_text("#pp-estimate") == before and estimate_ms(page) == 0
+        values = page.locator(CARDS + " .gain").all_inner_texts()
+        assert len(values) == 30 and not page.locator(CARDS + " .pb-note").count(), values
+        assert all(re.fullmatch(r"总PP \+\d+\.\d", text) for text in values), values
+        amounts = [float(text.split("+")[1]) for text in values]
+        assert amounts == sorted(amounts, reverse=True) and amounts[-1] > 0, amounts
+        return amounts, float(data["ms"])
+
+    for i in range(5):
+        if i:
+            page.click(PP)
+            assert results(page, "all")["sort"] == "pp" and page.locator(CARDS).all_inner_texts() == original
+        page.click(GAIN)
+        first, ms = gains(1)
+        samples.append(ms)
+        elapsed.append(page.evaluate("window.gainElapsed"))
+    layouts(page)
+    page.click("#next")
+    second, _ = gains(2)
+    assert first[-1] >= second[0]
+    page.click('button[data-client="lazer"]')
+    assert results(page, "all", "lazer")["sort"] == "pp" and earned_pp(page) is None
+    page.click('button[data-client="stable"]')
+    assert results(page, "all")["sort"] == "pp" and earned_pp(page) is not None
+    assert page.locator(CARDS).all_inner_texts() == original
+    return {"scanned": SCANNED["all"], "median_ms": round(statistics.median(samples), 2),
+            "samples_ms": samples, "click_to_dom_median_ms": round(statistics.median(elapsed), 2),
+            "click_to_dom_ms": elapsed}
+
+
 def verify_estimate_modes(page, scope, screenshot_theme=None):
     panel = page.locator("#pp-estimate")
     cards = page.locator(CARDS)
-    first = cards.first.element_handle()
     original = cards.all_inner_texts()
+    def values():
+        return cards.evaluate_all("""rows => Object.fromEntries(rows.map(r => [
+            r.dataset.bid + '-' + r.dataset.mod,
+            [+r.querySelector('.expected strong').textContent, parseFloat(r.querySelector('.expected b').textContent)]
+        ]))""")
+    start = values()
+    lift = page.locator("#info [data-lift-stars]").text_content()
+    assert lift == "0.35", lift  # 0.8 times the 224-play fixture's personal sigma.
     snapshot = panel.inner_text()
     typical = estimate(page, scope)
+    earned = earned_pp(page)
+    assert earned is not None
     assert panel.get_attribute("data-estimate-mode") == "typical"
     assert panel.locator('[data-estimate-mode="typical"]').get_attribute("aria-pressed") == "true"
     assert page.is_hidden("#estimate-note")
@@ -205,12 +308,18 @@ def verify_estimate_modes(page, scope, screenshot_theme=None):
         panel.locator(f'button[data-estimate-mode="{mode}"]').click()
         page.locator(f'#pp-estimate[data-estimate-mode="{mode}"][aria-busy="false"]').wait_for()
         assert panel.locator('button[aria-pressed="true"]').get_attribute("data-estimate-mode") == mode
-        assert first.evaluate("el => el.isConnected") and cards.all_inner_texts() == original
+        page.locator('#results[aria-busy="false"] .pp-card').first.wait_for()
+        assert earned_pp(page) == earned
+        if mode == "typical":
+            assert cards.all_inner_texts() == original
+        else:
+            now = values()
+            assert any(now[k][0] > start[k][0] and now[k][1] > start[k][1] for k in now.keys() & start.keys())
         return estimate(page, scope)
 
     upper = select("upper")
     assert upper > typical, (typical, upper)
-    assert "按好状态（+0.58★）估的参考上限，平时未必打得到" in page.inner_text("#estimate-note")
+    assert f"按好状态（+{lift}★）估的参考上限，平时未必打得到" in page.inner_text("#estimate-note")
     upper_snapshot = panel.inner_text()
     for rank in ("BP1", "BP100"):
         pattern = rank + r" (\d+) pp"
@@ -237,8 +346,10 @@ def switch_cost(page, mod, scope="all"):
         samples.append(float(results(page, mod, client)["ms"]))
         note = page.inner_text("#profile-note")
         if client == "lazer":
+            assert earned_pp(page) is None
             assert "还没有 lazer 的彩黄比记录，先按全服平均算" in note and "重拖" not in note, note
         else:
+            assert earned_pp(page) is not None
             assert "已计入个人彩黄比（224 局）" in note, note
         total = estimate(page, scope)
         if client in totals:
@@ -437,6 +548,7 @@ def verify_backfill(ctx, server, client):
         assert p["ratioClient"] == client and 0 <= p["ratioApp"] <= p["ratioV1"] <= 1
     old = visit_pp()
     assert "还没算进个人彩黄比" in old and "重拖" in old, old
+    assert earned_pp(page) is None
     upload()
     assert migration_snapshot(page) == fresh
     assert page.is_visible("#cal-reset")
@@ -444,13 +556,22 @@ def verify_backfill(ctx, server, client):
     # Only the NM row of the three-rate Realm fixture is eligible on initial load.
     n = count if client == "stable" else 1
     assert f"已计入个人彩黄比（{n} 局）" in restored and "重拖" not in restored, restored
+    assert earned_pp(page) is not None
     if client == "lazer":
+        # One chart at all three rates, including the 32 tail judgements.
+        # The stronger DT replaces NM without adding a second bonus.
+        def one_score(sr):
+            app = (300 * 320 + 100 * 300 + 54 * 200) / (454 * 320)
+            return round(8 * (sr - .15)**2.2 * (5 * app - 4) * (1 + .1 * 454 / 1500) + 416.6667 * .005)
+
+        assert earned_pp(page) == one_score(2.16393)
         assert "高约" in page.get_attribute("#profile-note", "title")
         follow_lazer_card(page, server, page.locator(CARDS).first)
         visit_pp()
         page.click("#load-rates")
         page.locator('#pp-estimate[data-scope="all"]').wait_for()
         assert "已计入个人彩黄比（3 局）" in page.inner_text("#profile-note")
+        assert earned_pp(page) == one_score(2.83352)
         follow_lazer_card(page, server, page.locator(CARDS).first)
         assert migration_snapshot(page) == fresh
         check_root(page, server)
@@ -475,6 +596,182 @@ def verify_backfill(ctx, server, client):
         finally:
             ctx.set_offline(False)
         assert not server.log[start:], e2e.paths(server.log[start:])
+
+
+def check_insertions(page):
+    """Rescore the stable NM fixture from the imported fractions and official SR."""
+    index = json.loads(gzip.decompress((e2e.DOCS / PP_INDEX.lstrip("/")).read_bytes()))
+    sr = {row[0]: row[2] / index["scale"] for row in index["rows"]}
+    bids = {r[1].hex(): r[0] for r in e2e.catalog_records().values()}
+    best = {}
+    for row in migration_snapshot(page)["plays"]:
+        play = row["play"]
+        assert play["ratioClient"] == "stable" and play["rate"] == 1
+        bid = bids[play["md5"]]
+        pp = 8 * (sr[bid] - .15)**2.2 * (5 * play["ratioApp"] - 4) * (1 + .1 * min(1, play["total"] / 1500))
+        if pp > best.get(bid, 0):
+            best[bid] = pp
+
+    def total(scores):
+        top = sorted(scores.values(), reverse=True)[:1000]
+        return sum(pp * .95**i for i, pp in enumerate(top)) + 416.6667 * (1 - .995**len(top))
+
+    base = total(best)
+    result = page.evaluate("window.ppResult")
+    assert len(best) == result["earned"]["count"] and abs(base - result["earned"]["total"]) < 1e-9
+    assert round(base) == earned_pp(page) and result["estimate"]["total"] >= base
+    labels = page.locator(CARDS).evaluate_all("""cards => cards.map(c =>
+        [+c.dataset.bid, c.querySelector('.gain')?.textContent ?? null])""")
+    assert len(labels) == len(result["results"]) == 30
+    for (bid, label), row in zip(labels, result["results"]):
+        assert bid == row["bid"]
+        expected = total({**best, bid: max(row["pp"], best.get(bid, 0))}) - base
+        assert abs(expected - row["netGain"]) < 1e-9, (bid, expected, row)
+        assert label == (f"总PP +{expected:.1f}" if expected >= .05 else None), (bid, expected, label)
+
+
+def verify_recorded_best(ctx, server):
+    """Go through the real stable importer, worker, list and total in a fresh journal."""
+    page = ctx.new_page()
+    # Freeze only the age calculation so that the monthly fixtures do not
+    # drift across the 90-day boundary between test runs.
+    page.add_init_script("""(() => {
+        if (!location.pathname.endsWith('/pp/')) return;
+        const send = Worker.prototype.postMessage;
+        Worker.prototype.postMessage = function(message, ...args) {
+            if (message?.options?.estimateMode) {
+                message.options.nowMs = Date.UTC(2026, 11, 31, 12);
+                this.addEventListener('message', e => {window.ppResult = e.data}, {once:true});
+            }
+            return send.call(this, message, ...args);
+        };
+    })()""")
+    data, count = fixture(with_best=True)
+    e2e.load(page, server.base + "/tizhi/")
+    page.set_input_files("#local-files", dict(name="scores.db", mimeType="application/octet-stream", buffer=data))
+    wait(page, "n => document.querySelector('#summary').textContent.includes('已匹配 ' + n + ' 局')", count)
+    pp_link(page)
+    page.uncheck("#exclude-played")
+    results(page)
+    extreme = page.locator(CARDS + '[data-bid="5269878"][data-mod="nm"]')
+    playable = page.locator(CARDS + '[data-bid="5510352"][data-mod="nm"]')
+    # Derive the actual stable score from the 320 counts, independently of the forecast.
+    def actual_pp(sr, total, goods):
+        app = ((total - goods) * 320 + goods * 200) / (total * 320)
+        return 8 * (sr - .15)**2.2 * (5 * app - 4) * 1.1
+
+    best = actual_pp(10.07091, 9346, 140)
+    played_pp = actual_pp(7.27270, 6300, 94)
+
+    def check_best():
+        assert page.inner_text("#bp1") == f"BP1 {best:.0f} pp (NM)"
+        assert page.get_attribute("#bp1", "title").endswith("99.50%")
+        assert not extreme.count()
+        assert earned_pp(page) == 6927
+
+    def check_list(mode):
+        check_best()
+        assert page.locator(CARDS).first.get_attribute("data-bid") == "5510352"
+        pp = float(playable.locator(".expected strong").inner_text())
+        acc = float(playable.locator(".expected b").inner_text()[:-1])
+        assert pp < played_pp and acc < 99.50
+        assert playable.locator(".pb").text_content() == f"已有 PB {played_pp:.1f} pp · 99.50%"
+        assert playable.locator(".pb-note").inner_text() == "低于已有 PB"
+        assert "发挥上沿" in playable.locator(".pb-note").get_attribute("title")
+        assert not playable.locator(".gain").count()
+        # The last run was over 90 days ago and below this player's prior.
+        # V5 directly predicts 96.9515 / 97.9479%, with pure axis contrasts.
+        expected = {"typical": (426.0, 96.95, "+1.29%"), "upper": (467.3, 97.95, "+0.91%")}
+        actual = (pp, acc, playable.locator(".influence b span").inner_text())
+        assert actual == expected[mode], actual
+        assert estimate(page) == {"typical": 8866, "upper": 9565}[mode]
+
+    check_list("typical")
+    check_insertions(page)
+    initial = page.locator(CARDS).all_inner_texts()
+    layouts(page)
+    capture(page, "web/pp-pb-desktop.png", through=page.locator(CARDS).nth(2))
+    page.set_viewport_size({"width": 365, "height": 1280})
+    capture(page, "web/pp-pb-mobile.png")
+    page.click('button[data-basis="peak"]')
+    assert results(page)["basis"] == "peak"
+    check_best()
+    assert playable.locator(".expected b").inner_text() == "98.78%"
+    assert playable.locator(".pb").text_content() == f"已有 PB {played_pp:.1f} pp · 99.50%"
+    page.click('button[data-basis="current"]')
+    assert results(page)["basis"] == "current"
+    page.click(GAIN)
+    assert results(page)["sort"] == "gain" and not playable.count()
+    assert page.locator(CARDS + " .gain").count() == 30
+    page.fill("#query", "5510352")
+    page.locator("#empty").wait_for()
+    assert all(word in page.inner_text("#empty") for word in ("暂无可涨分谱", "发挥上沿", "ACC"))
+    assert not page.locator(CARDS).count() and estimate_ms(page) == 0
+    page.click(PP)
+    playable.wait_for()
+    assert page.input_value("#query") == "5510352"
+    page.fill("#query", "")
+    assert results(page)["sort"] == "pp" and page.locator(CARDS).all_inner_texts() == initial
+    page.check("#exclude-played")
+    results(page)
+    check_best()
+    assert not playable.count()
+    unplayed = page.locator(CARDS).all_inner_texts()
+    for mode in ("upper", "typical"):
+        page.click(f'button[data-estimate-mode="{mode}"]')
+        results(page)
+        assert not playable.count()
+        assert (page.locator(CARDS).all_inner_texts() == unplayed) == (mode == "typical")
+        page.uncheck("#exclude-played")
+        results(page)
+        check_list(mode)
+        page.check("#boost")
+        results(page)
+        check_list(mode)
+        page.uncheck("#boost")
+        results(page)
+        page.select_option("#min-acc", "99")
+        results(page)
+        assert not playable.count()
+        check_best()
+        page.select_option("#min-acc", "95")
+        results(page)
+        if mode == "upper":
+            page.check("#exclude-played")
+            results(page)
+    assert page.locator(CARDS).all_inner_texts() == initial
+
+    # A PB cannot make the extreme chart eligible, even at the lowest filter.
+    # The total uses the stable PB only at NM, including in the all-rate scope.
+    page.fill("#query", "5269878")
+    page.select_option("#min-acc", "90")
+    for mode in ("typical", "upper"):
+        page.click(f'button[data-estimate-mode="{mode}"]')
+        page.locator("#empty").wait_for()
+        check_best()
+        page.click('button[data-client="lazer"]')
+        page.locator("#empty").wait_for()
+        assert earned_pp(page) is None
+        assert int(re.search(r"BP1 (\d+) pp", page.inner_text("#bp1"))[1]) < round(best)
+        page.click('button[data-client="stable"]')
+        page.locator("#empty").wait_for()
+        check_best()
+        page.click('button[data-mod="dt"]')
+        page.locator("#empty").wait_for()
+        assert page.get_attribute("#pp-estimate", "data-scope") == "all"
+        check_best()
+        page.click('button[data-mod="nm"]')
+        page.locator("#empty").wait_for()
+        check_best()
+    # The HT card has no same-speed PB. The imported NM score still blocks a gain.
+    page.click('button[data-mod="ht"]')
+    page.fill("#query", "5510352")
+    slower = page.locator(CARDS + '[data-bid="5510352"][data-mod="ht"]')
+    slower.wait_for()
+    assert not slower.locator(".pb, .gain").count()
+    assert slower.locator(".pb-note").text_content() == f"低于 NM PB {played_pp:.1f} pp"
+    assert earned_pp(page) == 6927 and estimate_ms(page) == 0
+    layouts(page)
 
 
 def verify_curve(page, rate):
@@ -639,6 +936,7 @@ def pending_only(ctx, base):
     assert page.is_disabled("#tosu")
     pp_link(page)
     assert page.is_visible("#preview-pending") and page.is_hidden("#preview-import")
+    assert earned_pp(page) is None
     assert page.inner_text("#unranked-count") == "1"
     page.click("#unranked-reminder a")
     assert page.url == base + "/tizhi/#unranked"
@@ -663,6 +961,7 @@ def recommendations(ctx, server):
     check_root(page, server)
     e2e.mobile(page)
     neutral = pp_link(page)
+    assert neutral["sort"] == "pp" and earned_pp(page) is None
     assert page.is_hidden("#pp-basis") and page.is_hidden("#unranked-reminder")
     assert page.is_visible("#target") and page.input_value("#min-acc") == "95"
     preview = estimate(page, "nm", "按试看水平")
@@ -677,7 +976,12 @@ def recommendations(ctx, server):
     assert "20241007" in page.inner_text("#info") and "2026-12-01" in page.inner_text("#info")
     assert "相邻间隔 ≤ 95 ms" in page.inner_text("#info") and "历史巅峰" in page.inner_text("#info")
     assert "0.95" in page.inner_text("#info") and "Bonus" in page.inner_text("#info")
-    assert all(word in page.inner_text("#info") for word in ("彩黄比", "OD", "305", "发挥上沿", "+0.58★"))
+    assert all(word in page.inner_text("#info") for word in ("彩黄比", "OD", "305", "发挥上沿", "+0.49★"))
+    help_text = page.inner_text("#info")
+    assert all(word in help_text for word in ("随手一把", "同步更新", "推荐列表", "停用上次准度修正",
+               "已有 PB", "同端同速", "仅 NM 估算", "全 Mod", "预计涨总 PP")), help_text
+    assert "切换只改这张卡片" not in help_text
+    assert page.locator("[data-lift-stars]").all_text_contents() == ["0.49", "0.49"]
     e2e.mobile(page)
     page.click("#info [data-close]")
     page.click("#theme")
@@ -763,6 +1067,7 @@ def recommendations(ctx, server):
         assert estimate(page, "all") == full
         metrics[mod] = switch_cost(page, mod)
         assert metrics[mod]["pp"] == metrics["ht"]["pp"]
+    metrics["gain"] = verify_gain_sort(page)
     page.click("button[data-basis=peak]")
     assert results(page, "all")["basis"] == "peak"
     metrics["peak_pp"] = estimate(page, "all", "按历史巅峰")
@@ -848,13 +1153,15 @@ def main():
                     with context(browser, server) as pending:
                         pending_only(pending, server.base)
                     if mount:
+                        with context(browser, server) as recorded:
+                            verify_recorded_best(recorded, server)
                         for client in ("stable", "lazer"):
                             with context(browser, server) as old:
                                 verify_backfill(old, server, client)
             with patch.object(e2e, "DOCS", TOSU), e2e.site("/osu-star-web/osu-star-tosu") as server:
                 with context(browser, server) as ctx:
                     setup(ctx, server.base, payload, current)
-    print("PASS 3/3 | local, Pages, tosu | 2/2 IndexedDB backfills | 0 HTTP errors | 13 screenshots", flush=True)
+    print("PASS 3/3 | local, Pages, tosu | 2/2 IndexedDB backfills | 0 HTTP errors | 15 screenshots", flush=True)
 
 
 if __name__ == "__main__":

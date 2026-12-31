@@ -1,10 +1,12 @@
 import {$, el, icon, setup, signed, starTier} from '../js/v5/ui.js';
 import {AXES, historicalPeak, impactLabel, JACK_DESCRIPTION, profileAtPeak, publicLevel} from '../js/v5/personal-predictor.js';
 import {pendingUnranked, shouldRemindUnranked} from '../js/v5/unranked-reminder.js';
+import {performanceSigma} from './spread.js';
+import {buildPpHistory, verifiedImport} from './history.js?v=20261231g';
 
 let worker, state, pendingState, generation = 0, frame, ratesReady = false, loadRates = false;
 let mod = 'nm', client = 'stable', page = 1, basis = 'current', peak;
-let estimateMode = 'typical', hasImports;
+let estimateMode = 'typical', sort = 'pp', hasImports;
 const missingRatio = new Set(), pairedClients = new Set();
 const results = $('results'), empty = $('empty'), pager = document.querySelector('.pagination');
 const boost = $('boost'), excludePlayed = $('exclude-played'), loadRatesButton = $('load-rates');
@@ -47,11 +49,30 @@ function card(row, deltaU) {
     const label = write('.influence b', impactLabel(impact) + ' ');
     label.append(el('span', change));
     label.className = pct > 0 ? 'pos' : 'neg';
-    label.title = '这一项键型单独把预计 ACC 拉高或拉低了多少（百分点）' +
+    label.title = '这一项键型单独把 V5 预计 ACC 拉高或拉低了多少（百分点，不含复打修正）' +
       (impact.label === AXES[2] ? '\n' + JACK_DESCRIPTION : '');
   } else write('.influence b', '影响不大');
   write('.expected strong', row.pp.toFixed(1));
   write('.expected b', (row.acc * 100).toFixed(2) + '%');
+  const {pb, bidPb, netGain} = row;
+  if (pb) {
+    const record = el('div', '已有 PB ' + pb.pp.toFixed(1) + ' pp · ', 'pb');
+    record.append(el('span', (pb.acc * 100).toFixed(2) + '%'));
+    record.title = '已导入的同端同速最高 PP 和该局 ACC';
+    find('.map').append(record);
+  }
+  if (netGain >= .05 || (sort === 'gain' && netGain > 0)) {
+    const gain = el('span', netGain < .05 ? '总PP 涨幅 <0.05' : '总PP +' + netGain.toFixed(1), 'gain');
+    gain.title = '把这张谱的预计成绩单独计入当前范围的已获榜，总 PP 能涨多少';
+    find('.expected').append(gain);
+  } else if (bidPb && row.pp <= bidPb.pp) {
+    const other = bidPb.mod !== row.mod && (!pb || bidPb.pp > pb.pp);
+    const label = other ? ' ' + bidPb.mod.toUpperCase() + ' PB' : '已有 PB';
+    const note = el('span', (row.pp < bidPb.pp ? '低于' : '持平') + label, 'pb-note');
+    if (other) note.append(' ', el('span', bidPb.pp.toFixed(1) + ' pp'));
+    note.title = '同图取最高 PP，本次预计不涨总分。常态是随手一把的表现，冲分可切「发挥上沿」。';
+    find('.expected').append(note);
+  }
   find('.official').href = 'https://osu.ppy.sh/beatmaps/' + row.bid;
   find('.official').title = '在 osu! 官网查看或下载谱面';
   const curve = find('.curve');
@@ -91,7 +112,7 @@ function failure(message) {
   $('retry').onclick = () => { loadRates = retryRates; request(); };
 }
 
-function renderEstimate({scope, estimate, estimateMs}) {
+function renderEstimate({scope, estimate, estimateMs, earned}) {
   const panel = $('pp-estimate');
   const {total, weighted, bonus, top1, top100, modCounts} = estimate;
   ratesReady = scope === 'all';
@@ -105,6 +126,13 @@ function renderEstimate({scope, estimate, estimateMs}) {
   $('estimate-basis').textContent = level + ' · ' + client;
   const value = count(Math.round(total));
   if ($('estimate-total').textContent !== value) $('estimate-total').textContent = value;
+  const current = $('estimate-earned');
+  if (current) {
+    current.hidden = !earned?.count;
+    current.textContent = current.hidden ? '' : '已获 ' + count(Math.round(earned.total)) + ' pp（当前范围）';
+    current.title = current.hidden ? '' : client + ' 已导入的 ' + count(earned.count) +
+      ' 张正分谱 · 加权 ' + ppDetail.format(earned.weighted) + ' + Bonus ' + ppDetail.format(earned.bonus);
+  }
   $('weighted').textContent = ppDetail.format(weighted);
   $('bonus').textContent = ppDetail.format(bonus);
   $('bp1').textContent = top1 ? 'BP1 ' + Math.round(top1.pp) + ' pp (' + top1.mod.toUpperCase() + ')' : '';
@@ -146,15 +174,28 @@ function showRatio(ratio) {
   status.prepend(el('span', ' · '));
 }
 
+// Availability comes from the joined Ranked inventory, not the raw import count.
+function showSort(value, canGain) {
+  sort = canGain && value === 'gain' ? 'gain' : 'pp';
+  for (const button of document.querySelectorAll('#pp-sort button')) {
+    button.setAttribute('aria-pressed', button.dataset.sort === sort);
+    if (button.dataset.sort === 'gain') {
+      button.disabled = !canGain;
+      button.title = canGain ? '仅看预计能涨总 PP 的谱，每张按当前已获榜单独计算'
+        : '需先导入当前客户端和已加载范围内的有效 Ranked 成绩';
+    }
+  }
+}
+
 function render(data) {
   if (data.id !== generation) return;
   if (data.error) return failure(data.error);
   renderEstimate(data);
-  if (data.estimateOnly) return;
+  showSort(data.sort, data.earned?.count > 0);
   showRatio(data.ratio);
   $('sr-version')?.replaceChildren(data.officialSrVersion);
   $('cutoff')?.replaceChildren(data.sourceCutoff);
-  $('progress').textContent = '按预期 PP 从高到低 ↓';
+  $('progress').textContent = sort === 'gain' ? '按预计涨总 PP 从高到低 ↓' : '按预计 PP 从高到低 ↓';
   $('progress').title = '扫描 ' + count(data.scanned) + ' 项，用时 ' + data.ms.toFixed(1) + ' ms';
   $('total').textContent = count(data.total);
   page = data.page;
@@ -164,47 +205,47 @@ function render(data) {
   if (pager) pager.hidden = data.pages < 2;
   empty.hidden = !!data.total;
   if (!data.total) {
-    empty.querySelector('p').textContent = '没筛到符合条件的谱，可以把「最低预计 ACC」调低一点，或清空搜索词。';
+    empty.querySelector('p').textContent = sort === 'gain'
+      ? (estimateMode === 'typical' ? '常态下暂无可涨分谱，试试切到「发挥上沿」或调低最低预计 ACC。'
+        : '当前条件下暂无可涨分谱，试试调低最低预计 ACC 或清空搜索词。')
+      : '没筛到符合条件的谱，可以把「最低预计 ACC」调低一点，或清空搜索词。';
     $('retry').textContent = '重置筛选';
     $('retry').onclick = () => {
       if (query) query.value = '';
       if (minAcc) minAcc.value = '95';
       if (excludePlayed) excludePlayed.checked = false;
       if (boost) boost.checked = false;
+      showSort('pp', data.earned?.count > 0);
       request();
     };
   }
   results.replaceChildren(...data.results.map(row => card(row, data.ratio.deltaU)));
-  Object.assign(results.dataset, {client, mod, basis, page, total:data.total, ms:data.ms, scanned:data.scanned});
+  Object.assign(results.dataset, {client, mod, basis, sort, page, total:data.total, ms:data.ms, scanned:data.scanned});
   results.setAttribute('aria-busy','false');
 }
 
-function request(number = 1, estimateOnly = false) {
+function request(number = 1) {
   const id = ++generation;
   $('pp-estimate').setAttribute('aria-busy','true');
-  // If a filter or page change is still in flight, keep that list request too.
-  if (results.getAttribute('aria-busy') === 'true') estimateOnly = false;
-  if (!estimateOnly) {
-    page = number;
-    results.setAttribute('aria-busy','true');
-    empty.hidden = true;
-    if (!ratesReady && (mod !== 'nm' || loadRates)) {
-      if (loadRatesButton) loadRatesButton.disabled = true;
-      $('progress').textContent = '正在加载变速谱面数据（约 6.90 MB）…';
-    } else if (!results.children.length) $('progress').textContent = '正在加载 NM 目录…';
-  }
+  page = number;
+  results.setAttribute('aria-busy','true');
+  empty.hidden = true;
+  if (!ratesReady && (mod !== 'nm' || loadRates)) {
+    if (loadRatesButton) loadRatesButton.disabled = true;
+    $('progress').textContent = '正在加载变速谱面数据（约 6.90 MB）…';
+  } else if (!results.children.length) $('progress').textContent = '正在加载 NM 目录…';
   cancelAnimationFrame(frame);
   frame = requestAnimationFrame(() => {
     if (!state) return;
     if (!worker) {
-      worker = new Worker(new URL('./worker.js?v=20261230d', import.meta.url), {type:'module'});
+      worker = new Worker(new URL('./worker.js?v=20261231g', import.meta.url), {type:'module'});
       worker.onmessage = ({data}) => render(data);
       worker.onerror = event => {
         if (event.currentTarget === worker) failure('PP 推荐没加载出来，检查下网络再点重试。');
       };
     }
     // A cached entry can outlive a filter. Missing controls keep the initial defaults.
-    const options = {client, mod, loadRates, page, estimateMode, estimateOnly, minAcc:Number(minAcc?.value ?? 95),
+    const options = {client, mod, loadRates, page, estimateMode, sort, minAcc:Number(minAcc?.value ?? 95),
       boost:boost?.checked ?? false, excludePlayed:excludePlayed?.checked ?? false,
       peakLevel:basis === 'peak' ? peak.level : null,
       target:targetLevel(), query:query?.value ?? ''};
@@ -264,8 +305,7 @@ function onState({profile, params, plays, matched, demo}) {
     const hasSource = source === 'stable' || source === 'lazer';
     // A pending import may have valid six-count fractions for just a few
     // notes. Wait for the journal to verify a complete play at this rate.
-    const eligible = hasSource && p.verifiedTotal > 0 && p.verifiedTotal === p.total &&
-      !p.incomplete && !p.excluded && !p.needsReplay;
+    const eligible = verifiedImport(p);
     if (eligible && ratioClient) pairedClients.add(ratioClient);
     if (eligible && ratioApp == null && (source === 'stable' ? !p.splitJudgements
       : !p.allowLegacy && (p.splitJudgements || p.sourceKind === 'lazer-rejudge'))) {
@@ -274,7 +314,11 @@ function onState({profile, params, plays, matched, demo}) {
     seen.push({md5, rate, ratioClient:eligible ? ratioClient : undefined, ratioV1, ratioApp, hasSource});
   }
   hasImports = seen.some(p => p.hasSource);
-  state = pendingState = {params, profile:player, plays:seen};
+  const liftStars = 0.8 * performanceSigma(plays, matched ? profile : null, params);
+  for (const node of document.querySelectorAll('[data-lift-stars]')) node.textContent = liftStars.toFixed(2);
+  const history = player ? buildPpHistory(plays) : null;
+  if (!history?.size) showSort('pp', false);
+  state = pendingState = {params, profile:player, plays:seen, liftStars, history};
   $('preview').hidden = !!player;
   $('preview-import').hidden = !!pending;
   $('preview-pending').hidden = !pending;
@@ -308,9 +352,10 @@ for (const group of document.querySelectorAll('.segments')) {
       for (const b of group.children) b.setAttribute('aria-pressed', b === choice);
       if (choice.dataset.estimateMode) {
         estimateMode = choice.dataset.estimateMode;
-        return request(page, true);
+        return request(page);
       }
-      if (choice.dataset.mod) mod = choice.dataset.mod;
+      if (choice.dataset.sort) sort = choice.dataset.sort;
+      else if (choice.dataset.mod) mod = choice.dataset.mod;
       else client = choice.dataset.client;
     }
     request();

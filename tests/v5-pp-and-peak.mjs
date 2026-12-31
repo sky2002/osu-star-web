@@ -3,19 +3,27 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
+import {pathToFileURL} from 'node:url';
+import {join} from 'node:path';
 import {gunzipSync} from 'node:zlib';
 import {scoreRealm} from './realm-fixture.mjs';
 import {zipSync} from '../docs/vendor/fflate/fflate.mjs';
 import {
-  AXES, createPriorScorer, exportAnonymousProfile, fitProfile, historicalPeak,
+  AXES, createPriorScorer, evaluateM1, exportAnonymousProfile, fitProfile, historicalPeak,
   impactLabel, importAnonymousProfile, normalizeParams, predictAccuracy, profileAtPeak, publicLevel,
 } from '../docs/js/v5/personal-predictor.js';
 import {offsetProfile, recalibrate, restoreProfile} from '../docs/tizhi/js/v5-calibration.js';
 import {addManualPlays, importHistory, refreshHistory} from '../docs/tizhi/js/v5-import.js';
 import {readHistory} from '../docs/tizhi/js/v5-import-reader.js';
 import {openProfileStore} from '../docs/js/v5/profile-store.js';
-import {createPpLibrary, estimateTotalPp, neutralProfile, playedKeys, rankPp} from '../docs/pp/recommend.js';
-import {estimatePersonalDeltaU, liftForParams, UPPER_LIFT} from '../docs/pp/ratio.js';
+import {
+  buildEarned, createPpLibrary, estimateTotalPp, netGain, neutralProfile, playedKeys, rankPp,
+} from '../docs/pp/recommend.js';
+import {estimatePersonalDeltaU} from '../docs/pp/ratio.js';
+import {performanceSigma} from '../docs/pp/spread.js';
+import {buildPpHistory} from '../docs/pp/history.js';
+import {predictRetry} from '../docs/js/v5/retry-predictor.js';
+import {invertM1} from '../docs/tizhi/js/v5-dan5-engine.js';
 import {convertV1G2c, expectedGapG2c, lazerAccuracy, localLazerDeltaU} from '../docs/js/v5/rates.js';
 import {
   gapCoeffsFor, gapSqrtRaw, hitCountForClient, lazerDisplayAccFromCounts, maniaCustomAccFromCounts,
@@ -26,7 +34,11 @@ import {parseProfile} from '../tosu/profiles.js';
 
 const asset = path => readFile(new URL('../docs/' + path, import.meta.url));
 const params = normalizeParams(JSON.parse(await asset('js/v5/model/frozen_v5_plugin_params.json')));
-const bridgeUrl = new URL('../../osu-diff/analysis/pp-ratio-pb-r1/bridge.mjs', import.meta.url);
+// Keep the historical B1 vectors for PP math regression only.
+const B1 = .3756876729703927;
+const bridgeUrl = process.env.V5_REFERENCE_ROOT
+  ? pathToFileURL(join(process.env.V5_REFERENCE_ROOT,'analysis/pp-ratio-pb-r1/bridge.mjs'))
+  : new URL('../../osu-diff/analysis/pp-ratio-pb-r1/bridge.mjs', import.meta.url);
 const bridge = existsSync(bridgeUrl)
   ? (await import(bridgeUrl)).parameters({gapSqrtRaw, gapCoeffsFor, maniaPp}, createPriorScorer) : null;
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-12, a + ' vs ' + b);
@@ -176,17 +188,13 @@ for (const client of ['stable','lazer']) {
   });
 }
 
-test('G2c and B1 match the locked bridge, including clipped charts, both clients and both star scales', t => {
+test('G2c and the historical B1 profile match the locked bridge for clipped charts and both clients', t => {
   // Frozen outputs from the sibling experiment also run on stand-alone checkouts.
   const vectors = [
     [1, -1.25, [.8,-.7,2.2,2.07], .89, .003, .8333853740523985, .8491647737484163, .8792891209831911],
     [.75, 7, [-2,1,-.7,.4], .99, -.007, .9832403511020469, .9803312979446288, .9874639470018698],
     [1.5, 16, [4,-3.1,.56,1.01], .94, .04, .8980695836403663, .8986577592683868, .9291561335785932],
   ];
-  assert.equal(UPPER_LIFT, .3756876729703927);
-  assert.equal(liftForParams(params), UPPER_LIFT);
-  const pub = normalizeParams({...params, star_field:'star_pub'});
-  near(liftForParams(pub), UPPER_LIFT * pub.pub_scale_a);
   const groups = [[map(0), map(0,1.5)], [map(1,.75)], [map(2)], [map(3)]];
   const profile = Object.freeze({...base});
   let error = 0;
@@ -217,13 +225,11 @@ test('G2c and B1 match the locked bridge, including clipped charts, both clients
     }
     const opts = {client, deltaU:-.003};
     const normal = estimateTotalPp(groups.flat(), profile, params, opts);
-    const high = estimateTotalPp(groups.flat(), profile, params, {...opts, upper:true});
+    const high = estimateTotalPp(groups.flat(), {...profile, level:profile.level+B1}, params, opts);
     check(normal.total, typical);
     check(high.total, upper);
     assert.ok(high.total > normal.total && high.top1.pp > normal.top1.pp);
-    assert.deepEqual(estimateTotalPp(groups.flat(), profile, params, {...opts, upper:false}), normal);
-    assert.deepEqual(estimateTotalPp(groups.flat(), {...profile,level:5}, pub, {...opts, upper:true}),
-      estimateTotalPp(groups.flat(), {...profile,level:5 + UPPER_LIFT * pub.pub_scale_a}, pub, opts));
+    assert.deepEqual(estimateTotalPp(groups.flat(), profile, params, opts), normal);
     if (bridge) {
       check(normal.total, bridge.total(groups, profile, params, client, opts.deltaU, false, 1000));
       check(high.total, bridge.total(groups, profile, params, client, opts.deltaU, true, 1000));
@@ -575,7 +581,8 @@ test('real W8 × PP join, exact HT/DT out11, lazy 16 shards, filters, ordered pa
         error = Math.max(error, Math.abs(app - ref.app), Math.abs(display - ref.display));
       }
       for (const upper of [false,true]) {
-        const {total} = estimateTotalPp(all, player, params, {client,deltaU:du,upper});
+        const snapshot = upper ? {...player,level:player.level+B1} : player;
+        const {total} = estimateTotalPp(all, snapshot, params, {client,deltaU:du});
         const ref = bridge.total(grouped, player, params, client, du, upper, 1000);
         error = Math.max(error, Math.abs(total - ref));
       }
@@ -618,6 +625,332 @@ test('real W8 × PP join, exact HT/DT out11, lazy 16 shards, filters, ordered pa
   }
 });
 
+test('personal spread includes first plays and retries at their historical level, without changing the journal', () => {
+  const at = Date.UTC(2026,0,1);
+  const profile = {...base,history:[{day:at/86400000,level:base.level}]};
+  const make = (i,acc) => ({at:at+i*1000, md5:i.toString(16).padStart(32,'0'), rate:1, acc,
+    total:1000,verifiedTotal:1000,rating:maps[0].rating,source:i%2?'stable':'lazer'});
+  const narrow = Array.from({length:120},(_,i)=>make(i,96+.1*(i%5-2)));
+  const wide = narrow.map((p,i)=>({...p,acc:96+1.9*(i%5-2)}));
+  const before = JSON.stringify({profile,wide});
+  const sigma = plays => performanceSigma(plays,profile,params);
+  const prior = performanceSigma([],null,params);
+  assert.equal(prior,.61563647);
+  assert.ok(sigma(narrow)<prior && sigma(wide)>prior);
+  const retries = wide.map((p,i)=>({...p,md5:narrow[i%60].md5,at:p.at+300000}));
+  assert.ok(sigma([...narrow,...retries])>sigma(narrow));
+  assert.ok(sigma(wide)>sigma(wide.map(p=>({...p,md5}))));
+  assert.equal(sigma(wide.map(p=>({...p,acc:100}))),prior);
+  const withPerfect = narrow.map((p,i) => i%4 ? p : {...p,acc:100});
+  assert.ok(sigma(withPerfect) > sigma(narrow));
+  assert.equal(sigma([wide[0]]),prior);
+  const invalid = [{incomplete:true},{verifiedTotal:0},{needsReplay:true},{excluded:true},{source:'manual'},
+    {acc:NaN},{acc:105},{rating:null},{at:0},{rate:0}].map(extra=>({...wide[0],...extra}));
+  near(sigma(wide.concat(invalid)),sigma(wide));
+  near(sigma(wide),performanceSigma(wide,{...profile,level:profile.level+2},params));
+  near(sigma(wide),sigma([...wide].reverse()));
+  const later = wide.map((p,i) => i%2===0 ? p : {...p,at:p.at+28*86400000,
+    rating:{...p.rating,star_hm:base.level+2}});
+  near(sigma(wide),performanceSigma(later,{...profile,
+    history:[...profile.history,{day:at/86400000+28,level:base.level+2}]},params));
+  assert.equal(JSON.stringify({profile,wide}),before);
+});
+
+const retryModel = JSON.parse(await asset('js/v5/model/retry-familiarity.json'));
+const finish = {md5, rate:1, at:10000, source:'stable', verifiedTotal:800, total:800,
+  ratioClient:'stable', ratioV1:.99, ratioApp:.988, acc:99};
+
+function rankedMap(i, rate = 1) {
+  const m = map(i, rate), hash = i.toString(16).padStart(32, '0');
+  return {...m, playedKey:hash+'@'+rate*100, rating:{...m.rating, md5:hash}};
+}
+
+// Rebuild the entire leaderboard on every insertion, independent of its
+// production order, prefix sums, cutoff logic and the cached bid index.
+function bruteTotal(best, bid, pp) {
+  const updated = new Map(best);
+  if (pp > (updated.get(bid) ?? 0)) updated.set(bid, pp);
+  const top = [...updated.values()].sort((a,b) => b-a).slice(0,1000);
+  const bonus = 416.6667 * (1 - .995 ** top.length);
+  return top.reduce((sum, value, i) => sum + .95 ** i * value, bonus);
+}
+
+test('logarithmic gain matches rebuilding the top 1000, including the bonus and displaced scores', t => {
+  let seed = 17, error = 0, cases = 0;
+  const random = () => (seed = (1664525 * seed + 1013904223) >>> 0) / 2**32;
+  for (const n of [0,1,2,30,999,1000,1001,1379]) {
+    const inventory = [], history = new Map(), best = new Map();
+    for (let i = 0; i < n; i++) {
+      const m = {...rankedMap(i), sr:3+random()*6};
+      inventory.push(m);
+      history.set(m.playedKey, {stable:{app:.96, v1:.98}});
+      best.set(m.bid, maniaPp(m.sr,.96,m.nObj));
+    }
+    const earned = buildEarned(inventory, history);
+    const total = bruteTotal(best);
+    assert.equal(earned.count, n);
+    assert.equal(earned.rows.length, Math.min(n,1000));
+    assert.ok(Math.abs(earned.total-total) < 1e-9);
+    near(earned.bonus, 416.6667 * (1 - .995 ** Math.min(n,1000)));
+    const sorted = [...best].sort((a,b) => b[1]-a[1]);
+    assert.deepEqual(earned.rows.map(r => [r.map.bid,r.pp]), sorted.slice(0,1000));
+    function check(m, pp) {
+      const want = bruteTotal(best,m.bid,pp) - total;
+      const got = netGain(earned,m,pp);
+      assert.ok(got >= 0 && Math.abs(got-want) < 1e-9, JSON.stringify({n,bid:m.bid,pp,got,want}));
+      if (pp <= (best.get(m.bid) ?? 0)) assert.equal(got,0);
+      error = Math.max(error, Math.abs(got-want));
+      cases++;
+      return got;
+    }
+    const fresh = rankedMap(n);
+    check(fresh,0);
+    check(fresh,1200);
+    if (n) {
+      const [first, top] = sorted[0];
+      check(inventory[first-1],top);
+      check(fresh,top); // identical PP, different difficulty
+      check(rankedMap(first-1,1.5),top + .1);
+      check(rankedMap(sorted.at(-1)[0]-1,.75),top + 10);
+      if (n >= 1000) {
+        const cutoff = sorted[999][1];
+        assert.equal(check(fresh,cutoff),0);
+        assert.equal(check(fresh,cutoff - .01),0);
+        // The weighted increase is positive even when below the total's ULP.
+        assert.ok(check(fresh,(cutoff+sorted[998][1])/2) > 0);
+        if (n > 1000) assert.equal(check(rankedMap(sorted.at(-1)[0]-1,1.5),cutoff),0);
+      }
+    }
+    for (let j = 0; j < 120; j++) {
+      const i = Math.floor(random()*(n+1));
+      check(j%3 ? rankedMap(i,1.5) : fresh, random()*900);
+    }
+  }
+  t.diagnostic(cases + ' brute-force inserts, max absolute PP error = ' + error);
+});
+
+test('PP history keeps latest V1 across clients but pairs the best native judgement fractions per client and speed', () => {
+  const lazer = {...finish,source:'lazer',sourceKind:'lazer-rejudge',ratioClient:'lazer',
+    at:14001,acc:90,ratioV1:.98,ratioApp:.974};
+  const tie = {...finish,md5:md5.toUpperCase(),at:14999,ratioV1:.94,ratioApp:.923};
+  const records = [tie,lazer,finish,{...finish,at:12000,ratioV1:1,ratioApp:.9375},
+    {...finish,rate:1.5,ratioV1:.97,ratioApp:.965}];
+  const invalid = [{source:'manual'},{sourceKind:'manual'},{splitJudgements:true},{incomplete:true},
+    {excluded:true},{verifiedTotal:799},{needsReplay:true},{rate:1.0001},{ratioV1:.8},
+    {ratioClient:'lazer'},{at:20000},{at:999999},{at:0},{at:NaN},{ratioApp:NaN}];
+  const h = buildPpHistory([...records,...invalid.map(v=>({...finish,at:18000,...v}))],20000);
+  assert.deepEqual(h,buildPpHistory(records.toReversed(),20000));
+  assert.equal(h.size,2);
+  const nm = h.get(map(0).playedKey);
+  near(nm.lastAcc,.96);
+  assert.equal(nm.lastTs,14);
+  assert.deepEqual(nm.stable,{v1:.99,app:.988});
+  assert.deepEqual(nm.lazer,{v1:.98,app:.974});
+  assert.equal(h.get(map(0,1.5).playedKey).lastAcc,.97);
+  const legacy = {md5, rate:1, at:10000, source:'stable',total:800,verifiedTotal:800,acc:97};
+  assert.deepEqual(buildPpHistory([legacy],20000).get(map(0).playedKey),{lastAcc:.97,lastTs:10});
+  assert.equal(buildPpHistory([{...legacy,source:'lazer'}],20000).size,0);
+
+  const sameSecond = [.97,.99,.98,.93,.96].map((ratioV1,i) =>
+    ({...finish,at:15123+i,ratioV1,ratioApp:.93}));
+  const tied = buildPpHistory(sameSecond,20000);
+  assert.deepEqual(tied,buildPpHistory(sameSecond.toReversed(),20000));
+  assert.deepEqual(tied.get(map(0).playedKey).stable,{v1:.99,app:.93});
+});
+
+test('earned and displayed PB use the same run, client and scope even on a filtered page', () => {
+  const nm = map(0), dt = {...map(0,1.5),sr:7}, ht = map(0,.75);
+  const zero = rankedMap(2);
+  const history = buildPpHistory([
+    {...finish,ratioV1:1,ratioApp:.9375},finish,
+    {...finish,rate:1.5,ratioV1:.974,ratioApp:.962},
+    {...finish,source:'lazer',ratioClient:'lazer',ratioV1:.969,ratioApp:.961},
+    {...finish,md5:zero.rating.md5,ratioV1:.82,ratioApp:.79},
+  ],20000);
+  const all = [nm,dt,ht,zero];
+  const nmPp = maniaPp(nm.sr,.988,nm.nObj), dtPp = maniaPp(dt.sr,.962,dt.nObj);
+  const nmOnly = buildEarned([nm,zero],history), earned = buildEarned(all,history);
+  const lazer = buildEarned(all,history,'lazer');
+  const empty = buildEarned([zero],history);
+  assert.equal(empty.count,0);
+  assert.equal(empty.total,0);
+  assert.equal(rankPp([zero],base,params,{history,sort:'gain'}).sort,'pp');
+  assert.equal(nmOnly.count,1);
+  near(nmOnly.weighted,nmPp);
+  assert.equal(earned.count,1);
+  near(earned.weighted,dtPp);
+  const [firstPositive] = rankPp([zero],base,params,{history,earned,sort:'gain'}).results;
+  assert.deepEqual(firstPositive.pb,{pp:0,acc:.82});
+  assert.deepEqual(firstPositive.bidPb,{pp:0,mod:'nm'});
+  near(firstPositive.netGain,bruteTotal([[dt.bid,dtPp]],zero.bid,firstPositive.pp)-earned.total);
+  assert.equal(lazer.count,1);
+  near(lazer.weighted,maniaPp(nm.sr,.961,nm.nObj+nm.nLn));
+  for (const [client,board] of [['stable',earned],['lazer',lazer]]) {
+    const options = {client,history,earned:board,minAcc:0,nowMs:20000};
+    const [r] = rankPp([nm],base,params,options).results;
+    near(r.pb.pp,client==='stable' ? nmPp : lazer.weighted);
+    near(r.pb.acc,client==='stable' ? .99 : .969-.008*16/61);
+    assert.deepEqual(r.bidPb,{pp:board.weighted,mod:client==='stable'?'dt':'nm'});
+    assert.equal(r.netGain,0);
+    const [unplayed] = rankPp([ht],base,params,options).results;
+    assert.equal(unplayed.pb,null);
+    assert.deepEqual(unplayed.bidPb,r.bidPb);
+    assert.equal(unplayed.netGain,0);
+    assert.equal(rankPp([ht],base,params,{...options,sort:'gain'}).total,0);
+    for (const lift of [0,.5]) for (const peakLevel of [null,base.level+.1]) {
+      for (const inventory of [[nm,zero],all]) {
+        const current = buildEarned(inventory,history,client);
+        const estimate = estimateTotalPp(inventory,base,params,
+          {...options,earned:current,retryModel,lift,peakLevel});
+        assert.ok(estimate.total >= current.total);
+      }
+    }
+  }
+  const noEarned = rankPp([ht],base,params,{history,sort:'gain'});
+  assert.equal(noEarned.sort,'pp');
+  assert.equal(noEarned.results[0].netGain,null);
+});
+
+test('gain sort retains only positive changes, with PP, bid and speed ties across pages', () => {
+  const player = {...base,level:base.level+10}, history = new Map(), best = new Map();
+  const maps = [];
+  for (let i = 89; i >= 0; i--) {
+    for (const rate of [1.5,1,.75]) {
+      const m = {...rankedMap(i,rate),sr:5 + i%3*.1};
+      maps.push(m);
+      if (rate === 1 && i%5 === 0) {
+        const app = i%10 === 0 ? 1 : .93;
+        history.set(m.playedKey,{stable:{v1:app,app}});
+        best.set(m.bid,maniaPp(m.sr,app,m.nObj));
+      }
+    }
+  }
+  const options = {history,deltaU:-.012,sort:'gain',earned:buildEarned(maps,history)};
+  const total = bruteTotal(best), score = createPriorScorer(player,params);
+  const expected = maps.map(m => {
+    const app = convertV1G2c(score(m.rating),m,'stable',options.deltaU).app;
+    const pp = maniaPp(m.sr,app,m.nObj);
+    return {...m,pp,gain:bruteTotal(best,m.bid,pp)-total};
+  }).filter(r => r.gain>0).sort((a,b) => b.gain-a.gain || b.pp-a.pp || a.bid-b.bid || a.rate-b.rate);
+  assert.ok(expected.length>60 && expected.length<maps.length);
+  assert.ok(expected.some((r,i) => i && r.bid===expected[i-1].bid && r.gain===expected[i-1].gain));
+  const rows = [];
+  for (let page = 1; page <= Math.ceil(expected.length/30); page++) {
+    const result = rankPp(maps,player,params,{...options,page});
+    assert.equal(result.sort,'gain');
+    assert.equal(result.total,expected.length);
+    rows.push(...result.results);
+  }
+  assert.equal(rows.length,expected.length);
+  rows.forEach((r,i) => {
+    const ref = expected[i];
+    assert.deepEqual([r.rank,r.bid,r.mod],[i+1,ref.bid,ref.mod]);
+    assert.ok(r.netGain>0 && Math.abs(r.netGain-ref.gain)<1e-9);
+  });
+  const normal = rankPp(maps,player,params,{history,deltaU:options.deltaU});
+  assert.equal(normal.sort,'pp');
+  assert.equal(normal.total,maps.length);
+  assert.ok(normal.results.some(r => r.netGain===0));
+});
+
+test('both PP modes use the last-ACC median before the lift, without borrowing a different speed or client PB', () => {
+  const m=map(0), player={...base,u:[.15,0,0,0]};
+  const mu=createPriorScorer(player,params)(m.rating);
+  const history=buildPpHistory([finish],20000);
+  const reference=predictRetry({...retryModel,D:{}},
+    {mu,history:{lastAcc:.99,n:1,lastTs:10},nowSec:20}).acc;
+  assert.notEqual(reference,mu);
+  for (const lift of [0,.8*performanceSigma([],null,params)/params.pub_scale_a]) {
+    const v1=lift ? evaluateM1(invertM1(reference,params)+m.rating.s*Math.exp(player.beta)*lift,params) : reference;
+    const opts={history,retryModel,lift,minAcc:88,client:'lazer',nowMs:20000};
+    const expected=convertV1G2c(v1,m,'lazer');
+    const [row]=rankPp([m],player,params,opts).results;
+    near(row.acc,expected.display);
+    near(row.pp,maniaPp(m.sr,expected.app,m.nObj+m.nLn));
+    const {top1}=estimateTotalPp([m],player,params,opts);
+    near(top1.pp,row.pp);
+    near(top1.acc,row.acc);
+    assert.deepEqual(rankPp([m],player,params,{...opts,history:buildPpHistory([finish],1e12)}).results,[row]);
+    const otherSpeed=map(0,1.5);
+    assert.deepEqual(rankPp([otherSpeed],player,params,opts).results,
+      rankPp([otherSpeed],player,params,{...opts,history:null}).results);
+    const stable={...opts,client:'stable'};
+    assert.deepEqual(estimateTotalPp([otherSpeed],player,params,stable),
+      estimateTotalPp([otherSpeed],player,params,{...stable,history:null}));
+  }
+});
+
+test('only total PP keeps the paired PB, while ranking and filters use current forecasts', () => {
+  const m=map(0), player={...base,u:[.15,0,0,0]};
+  const weak={...player,level:player.level-5};
+  const rivalId='bc'.repeat(16);
+  const rival={...m,bid:2,sr:m.sr+.001,playedKey:rivalId+'@100',rating:{...m.rating,md5:rivalId}};
+  const history=buildPpHistory([
+    {...finish,source:'lazer',ratioClient:'lazer',ratioV1:.995,ratioApp:.993,at:8000},
+    {...finish,ratioV1:.999,ratioApp:.997,at:9000},
+    // Higher V1 but lower 320 accuracy must not replace the paired stable PB.
+    {...finish,ratioV1:1,ratioApp:.9375,at:10000},
+    {...finish,ratioV1:.94,ratioApp:.92,at:11000},
+  ],20000);
+  const last = {lastAcc:.94,lastTs:11};
+  const lastOnly=new Map([[m.playedKey,last],[rival.playedKey,last]]);
+  history.set(rival.playedKey,last);
+  for (const client of ['stable','lazer']) {
+    for (const lift of [0,.8*performanceSigma([],null,params)/params.pub_scale_a]) {
+      const opts={client,history,retryModel,lift,minAcc:0,nowMs:20000};
+      const rows=rankPp([m,rival],player,params,opts).results;
+      const forecast = ({pb,bidPb,netGain,...row}) => row;
+      assert.deepEqual(rows.map(forecast),
+        rankPp([m,rival],player,params,{...opts,history:lastOnly}).results.map(forecast));
+      assert.deepEqual(rows.map(r=>r.bid),[rival.bid,m.bid]);
+      const row=rows[1];
+      assert.notEqual(row.acc,rankPp([m],player,params,{...opts,history:null}).results[0].acc);
+      assert.ok(row.impact.delta>0);
+      assert.deepEqual(rankPp([m,rival],player,params,{...opts,boost:true}).results,rows);
+      const held=estimateTotalPp([m],player,params,opts);
+      const stable=client==='stable';
+      near(held.top1.pp,maniaPp(m.sr,stable ? .997 : .993,hitCountForClient(m.nObj,m.nLn,client)));
+      near(held.top1.acc,stable ? .999 : .995-.002*16/61);
+      near(row.pb.acc,held.top1.acc);
+      near(row.pb.pp,held.top1.pp);
+      assert.deepEqual(row.bidPb,{mod:'nm',pp:held.top1.pp});
+      assert.equal(row.netGain,0);
+      near(held.weighted,held.top1.pp);
+      assert.ok(held.top1.pp>rows[0].pp && held.top1.acc>row.acc);
+      assert.equal(rankPp([m],player,params,{...opts,minAcc:100*row.acc+1e-6}).total,0);
+      assert.equal(rankPp([m],player,params,{...opts,played:playedKeys([finish])}).total,0);
+      // A valid old run cannot bypass the list's 88% V1 gate, even with no display filter.
+      for (const model of [retryModel,null]) {
+        const cfg={...opts,retryModel:model};
+        assert.equal(rankPp([m],weak,params,cfg).total,0);
+        assert.deepEqual(estimateTotalPp([m],weak,params,cfg),held);
+      }
+    }
+  }
+});
+
+test('earned PP below 88% V1 counts only on its own client and speed when the forecast misses the gate', () => {
+  const m=map(0), weak={...base,level:base.level-5};
+  for (const client of ['stable','lazer']) {
+    const other=client==='stable' ? 'lazer' : 'stable';
+    const history=buildPpHistory([{...finish,source:client,ratioClient:client,
+      acc:87,ratioV1:.87,ratioApp:.85}],20000);
+    for (const lift of [0,.8*performanceSigma([],null,params)/params.pub_scale_a]) {
+      const opts={client,history,lift,retryModel,minAcc:0};
+      assert.equal(rankPp([m],weak,params,opts).total,0);
+      const held=estimateTotalPp([m],weak,params,opts);
+      assert.equal(held.count,1);
+      near(held.top1.pp,maniaPp(m.sr,.85,hitCountForClient(m.nObj,m.nLn,client)));
+      near(held.top1.acc,client==='stable' ? .87 : .87-.02*16/61);
+      assert.equal(estimateTotalPp([m],weak,params,{...opts,client:other}).count,0);
+      assert.equal(estimateTotalPp([map(0,1.5)],weak,params,opts).count,0);
+      const [stronger]=rankPp([m],base,params,opts).results;
+      assert.ok(stronger.pp>held.top1.pp);
+      near(estimateTotalPp([m],base,params,opts).top1.pp,stronger.pp);
+    }
+  }
+});
+
 test('PP worker reuses estimates across modes and filters, recomputing personal ratios on scope or history changes', async t => {
   const fetch = globalThis.fetch;
   let reply, id = 0;
@@ -637,31 +970,139 @@ test('PP worker reuses estimates across modes and filters, recomputing personal 
     md5:'2af9474cdc00229d9cbc30b7a5d9dd57', rate, ratioClient:'stable', ratioV1:.96,
     ratioApp:rate === 1 ? .95 : .92, hasSource:true,
   }));
-  const normal = await ask({}, {params,profile:base,plays:history});
+  const liftStars = 1.27;
+  const normal = await ask({}, {params,profile:base,plays:history,liftStars});
   assert.equal(normal.ratio.count, 1);
   assert.ok(normal.ratio.deltaU < 0);
-  const high = await ask({estimateMode:'upper',estimateOnly:true});
-  assert.equal(high.results, undefined);
+  assert.equal(normal.earned.count,0);
+  assert.equal((await ask({sort:'gain'})).sort,'pp');
+  const high = await ask({estimateMode:'upper'});
+  const first = normal.results[0];
+  const byBid = await ask({estimateMode:'upper',query:String(first.bid)});
+  const same = byBid.results.find(row => row.bid === first.bid);
+  assert.ok(same.acc > first.acc && same.pp > first.pp);
+  assert.equal(same.star, first.star);
+  assert.equal(byBid.estimate, high.estimate);
+  const unfiltered = await ask({estimateMode:'upper',minAcc:88});
+  assert.equal(unfiltered.results[0].pp, high.estimate.top1.pp);
+  assert.equal(unfiltered.results[0].acc, high.estimate.top1.acc);
+  assert.equal(unfiltered.results[0].bid, high.estimate.top1.bid);
+  assert.ok(high.total > normal.total);
+  const lifted = await ask({peakLevel:base.level + liftStars/params.pub_scale_a});
+  assert.deepEqual(lifted.results, high.results);
+  assert.deepEqual(lifted.estimate, high.estimate);
+  assert.deepEqual((await ask()).results, normal.results);
   assert.ok(high.estimate.total > normal.estimate.total);
-  for (const patch of [{page:2}, {query:'absent'}, {boost:true}, {estimateMode:'typical',estimateOnly:true}]) {
+  for (const patch of [{page:2}, {query:'absent'}, {boost:true}, {estimateMode:'typical'}]) {
     const cached = await ask(patch);
     assert.equal(cached.estimate, normal.estimate);
     assert.equal(cached.ratio, normal.ratio);
   }
   const both = await ask({estimateMode:'upper'});
   assert.equal(both.estimate, high.estimate);
-  assert.deepEqual(both.results, normal.results);
+  assert.deepEqual(both.results, high.results);
+  const peak = await ask({peakLevel:base.level+.1,estimateMode:'upper'});
+  const samePeak = await ask({peakLevel:base.level+.1+liftStars/params.pub_scale_a});
+  assert.deepEqual(peak.results, samePeak.results);
+  assert.deepEqual(peak.estimate, samePeak.estimate);
   const lazer = await ask({client:'lazer'});
   assert.deepEqual(lazer.ratio, {deltaU:0,count:0});
   assert.notEqual(lazer.estimate.total, normal.estimate.total);
   assert.ok((await ask({peakLevel:base.level + .1})).estimate.total > normal.estimate.total);
   assert.equal((await ask()).estimate, normal.estimate);
+  const imported = buildPpHistory(history.map(p => ({...finish,...p})),20000);
+  const nmOnly = await ask({query:'193127'}, {params,profile:base,plays:history,liftStars,history:imported});
+  assert.equal(nmOnly.scope,'nm');
+  assert.equal(nmOnly.earned.count,1);
+  const nmRow = nmOnly.results.find(row => row.bid===193127);
+  assert.equal(nmRow.bidPb.mod,'nm');
+  near(nmRow.pb.pp,nmOnly.earned.weighted);
+  assert.ok(nmOnly.estimate.total>=nmOnly.earned.total);
   const full = await ask({loadRates:true});
   assert.equal(full.scope, 'all');
   assert.equal(full.ratio.count, 3);
   assert.ok(full.ratio.deltaU > 0);
+  assert.equal(full.earned.count,1);
+  assert.ok(full.earned.total>nmOnly.earned.total && full.estimate.total>=full.earned.total);
+  const loaded = await ask({query:'193127'});
+  const nmAfter = loaded.results.find(row => row.bid===193127);
+  assert.deepEqual(nmAfter.pb,nmRow.pb);
+  assert.deepEqual(nmAfter.bidPb,{pp:full.earned.weighted,mod:'dt'});
+  assert.equal(nmAfter.netGain,0);
+  const gain = await ask({mod:'all',sort:'gain'});
+  const next = await ask({mod:'all',sort:'gain',page:2});
+  for (const page of [gain,next]) {
+    assert.equal(page.scanned,55988);
+    assert.equal(page.sort,'gain');
+    assert.equal(page.earned,full.earned);
+    assert.equal(page.estimate,full.estimate);
+    assert.ok(page.results.every(r => r.netGain>0));
+  }
+  assert.ok(gain.results.at(-1).netGain>=next.results[0].netGain);
+  assert.deepEqual((await ask()).results,full.results);
+  const other = await ask({client:'lazer',sort:'gain'});
+  assert.equal(other.sort,'pp');
+  assert.equal(other.earned.count,0);
+  assert.ok(other.results.every(r => r.pb===null && r.bidPb===null && r.netGain===null));
+  assert.equal((await ask({estimateMode:'upper'})).earned,full.earned);
   assert.equal((await ask({mod:'dt'})).estimate, full.estimate);
-  const reset = await ask({}, {params,profile:base,plays:[]});
+  const reset = await ask({}, {params,profile:base,plays:[],liftStars:.89});
   assert.deepEqual(reset.ratio, {deltaU:0,count:0});
+  assert.equal(reset.earned.count,0);
   assert.ok(reset.estimate.total > full.estimate.total);
+  const resetUpper = await ask({estimateMode:'upper',client:'lazer',mod:'dt'});
+  const resetLifted = await ask({peakLevel:base.level+.89/params.pub_scale_a,client:'lazer',mod:'dt'});
+  assert.deepEqual(resetUpper.results,resetLifted.results);
+  assert.deepEqual(resetUpper.estimate,resetLifted.estimate);
+  // Exercise the actual worker fetch and the pre-lift lookup on a real map.
+  const catalogue = await createPpLibrary()('nm');
+  const target = catalogue.find(m => m.bid === first.bid);
+  const lastAcc = .992;
+  const recent = new Map([[target.playedKey, {lastAcc,lastTs:1}]]);
+  const query = String(first.bid);
+  const updated = await ask({query}, {params,profile:base,plays:[],history:recent,liftStars});
+  const median = predictRetry({...retryModel,D:{}}, {mu:first.acc,nowSec:2,history:{n:1,lastTs:1,lastAcc}}).acc;
+  const after = updated.results.find(x => x.bid === first.bid);
+  near(after.acc, median);
+  assert.notEqual(after.acc, first.acc);
+  const raised = await ask({query,estimateMode:'upper'});
+  near(raised.results.find(x => x.bid === first.bid).acc,
+    evaluateM1(invertM1(median, params) + target.rating.s * Math.exp(base.beta) * liftStars / params.pub_scale_a, params));
+  assert.equal((await ask({query})).estimate,updated.estimate);
+  const sameLevel = await ask({query,peakLevel:base.level});
+  near(sameLevel.results.find(x => x.bid===first.bid).acc,first.acc);
+  assert.deepEqual(sameLevel.estimate,reset.estimate);
+  assert.notEqual(sameLevel.estimate,updated.estimate);
+  assert.deepEqual((await ask({query})).results,updated.results);
+  const expiry = (10+90*86400+1)*1000;
+  const old = new Map([[target.playedKey,{lastAcc:.9,lastTs:10,stable:{v1:.9,app:.86}}]]);
+  const before = await ask({query,nowMs:expiry-1},{params,profile:base,plays:[],history:old,liftStars});
+  assert.ok(before.results.find(x => x.bid===first.bid).acc<first.acc);
+  const afterExpiry = await ask({query,nowMs:expiry});
+  assert.equal(afterExpiry.earned,before.earned);
+  assert.notEqual(afterExpiry.estimate,before.estimate);
+  near(afterExpiry.results.find(x => x.bid===first.bid).acc,first.acc);
+  assert.deepEqual(afterExpiry.estimate,reset.estimate);
+  assert.equal((await ask({query,nowMs:expiry+1000})).estimate,afterExpiry.estimate);
+  const restored = await ask({query},{params,profile:base,plays:[],liftStars});
+  near(restored.results.find(x => x.bid === first.bid).acc, first.acc);
+  assert.equal(restored.earned.count,0);
+  // A populated leaderboard exercises the binary search on every all-Mod candidate.
+  const many = new Map(catalogue.slice(0,1200).map(m => [m.playedKey,{stable:{v1:.96,app:.93}}]));
+  const scored = await ask({mod:'all'},{params,profile:base,plays:[],history:many,liftStars});
+  const sorted = await ask({mod:'all',sort:'gain'});
+  const paged = await ask({mod:'all',sort:'gain',page:2});
+  assert.equal(scored.earned.count,1200);
+  assert.equal(sorted.earned,scored.earned);
+  assert.equal(paged.estimate,scored.estimate);
+  assert.equal(paged.scanned,55988);
+  assert.ok(paged.results.length===30 && paged.results.every(r => r.netGain>0));
+  t.diagnostic('55988 candidates, 1200 earned, gain sort ' + sorted.ms.toFixed(2) +
+    ' ms, page 2 ' + paged.ms.toFixed(2) + ' ms');
+  const pub = normalizeParams({...params,star_field:'star_pub'});
+  const state = {params:pub,profile:null,plays:[],liftStars};
+  const preview = await ask({estimateMode:'upper',target:4},state);
+  const equivalent = await ask({target:4+liftStars});
+  assert.deepEqual(preview.results,equivalent.results);
+  assert.deepEqual(preview.estimate,equivalent.estimate);
 });

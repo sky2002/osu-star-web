@@ -35,7 +35,7 @@ async function scan(source, options) {
       await checkpoint();
     });
   }
-  const worker = new Worker(new URL('./v5-unranked-worker.js?v=20261230d', import.meta.url), {type:'module'});
+  const worker = new Worker(new URL('./v5-unranked-worker.js?v=20261231g', import.meta.url), {type:'module'});
   let abort, consuming;
   try {
     await new Promise((resolve, reject) => {

@@ -71,22 +71,36 @@ function shrink(cell, fallback, prior) {
   return fallback.map((v, i) => w * cell[i + 1] + (1 - w) * v);
 }
 
-// D with population quantiles (P = B). Lookup errors are percentage points,
-// while all accuracies at this API boundary are fractional ScoreV1.
+// PP applies its stale-score guard after S. The chart page uses the D lookup.
+function lastScoreCell(model, mu, lastAcc) {
+  const band = bucket(model.edges, mu) - 1;
+  const B = model.B[[band, 1]];
+  if (!B) return null;
+  const s = bucket(model.scores, (lastAcc - mu) / (1 - mu + .005));
+  return {band, s, S:shrink(model.S[[band, s]], B, model.prior)};
+}
+
+// Lookup errors are percentage points, input and output are fractional ScoreV1.
+const corrected = (mu, error) => Math.max(0, Math.min(1, (mu * 100 + error) / 100));
+export function predictFromLastAcc(model, mu, lastAcc) {
+  if (!model || !fraction(mu) || !fraction(lastAcc)) return null;
+  const cell = lastScoreCell(model, mu, lastAcc);
+  return cell ? corrected(mu, cell.S[1]) : null;
+}
+
+// D with population quantiles (P = B).
 export function predictRetry(model, {mu, history, nowSec}) {
   if (!model || !fraction(mu) || !history) return null;
   const {n, lastTs, lastAcc} = history;
   const ageSec = nowSec - lastTs;
   if (!Number.isSafeInteger(n) || n < 1 || !fraction(lastAcc) ||
       !Number.isSafeInteger(lastTs) || lastTs <= 0 || !Number.isFinite(ageSec) || ageSec <= 0) return null;
-  const band = bucket(model.edges, mu) - 1;
-  const B = model.B[[band, 1]];
-  if (!B) return null;
-  const s = bucket(model.scores, (lastAcc - mu) / (1 - mu + .005));
+  const cell = lastScoreCell(model, mu, lastAcc);
+  if (!cell) return null;
+  const {band, s, S} = cell;
   const l = bucket(model.ages, ageSec);
-  const S = shrink(model.S[[band, s]], B, model.prior);
   const D = shrink(model.D[[band, s, l]], S, model.prior);
-  const [lo, acc, hi] = D.map(error => Math.max(0, Math.min(1, (mu * 100 + error) / 100)));
+  const [lo, acc, hi] = D.map(error => corrected(mu, error));
   return {acc, lo, hi, baseAcc:mu, delta:acc - mu, n, lastAcc, ageSec};
 }
 

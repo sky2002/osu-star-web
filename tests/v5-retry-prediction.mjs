@@ -2,20 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
+import {pathToFileURL} from 'node:url';
+import {join} from 'node:path';
 import {
-  buildRetryIndex, cleanRetryPlays, formatRetryAge, loadRetryModel, predictRetry, retryKey,
+  buildRetryIndex, cleanRetryPlays, formatRetryAge, loadRetryModel, predictFromLastAcc, predictRetry, retryKey,
 } from '../docs/js/v5/retry-predictor.js';
 import {createChartRetry, retryDisplay} from '../docs/js/v5/chart-retry.js';
 import {normalizeParams, predictAccuracy} from '../docs/js/v5/personal-predictor.js';
 import {convertV1G2c, playedKey} from '../docs/pp/ratio.js';
-import {neutralProfile} from '../docs/pp/recommend.js';
+import {estimateTotalPp, neutralProfile, rankPp} from '../docs/pp/recommend.js';
+import {buildPpHistory} from '../docs/pp/history.js';
 
 const assets = new URL('../docs/js/v5/model/', import.meta.url);
 const bytes = await readFile(new URL('retry-familiarity.json', assets));
 const model = JSON.parse(bytes);
 const params = normalizeParams(JSON.parse(await readFile(new URL('frozen_v5_plugin_params.json', assets))));
-const script = new URL('../../osu-diff/analysis/replay-familiarity-r1/familiarity.mjs', import.meta.url);
-const lookup = new URL('../../osu-diff/data/cache/replay-familiarity-r1/lookup-with-probes.json', import.meta.url);
+const research = file => process.env.V5_REFERENCE_ROOT
+  ? pathToFileURL(join(process.env.V5_REFERENCE_ROOT, file))
+  : new URL('../../osu-diff/' + file, import.meta.url);
+const script = research('analysis/replay-familiarity-r1/familiarity.mjs');
+const lookup = research('data/cache/replay-familiarity-r1/lookup-with-probes.json');
 const reference = existsSync(script) ? await import(script) : null;
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-12, a + ' vs ' + b);
 const nowSec = 1800000000;
@@ -56,7 +62,7 @@ test('D lookup contains only numeric aggregates and matches frozen 96.50% exampl
   assert.equal(forecast(1, 1, 900).hi, 1);
 });
 
-test('D matches the sibling lookup cell by cell and the research predictor at bucket boundaries', async t => {
+test('PP last-ACC median and chart D match the research predictor at bucket boundaries', async t => {
   // The frozen examples above also run on standalone checkouts.
   if (!reference || !existsSync(lookup)) return t.skip('Sibling research files unavailable');
   const full = JSON.parse(await readFile(lookup));
@@ -78,7 +84,8 @@ test('D matches the sibling lookup cell by cell and the research predictor at bu
     }
     for (const last of lasts) for (const age of ages) {
       const {lo, acc, hi} = forecast(mu, last, age);
-      const expected = reference.predict(full, {mu, last, age, n:1}).D;
+      const {S, D:expected} = reference.predict(full, {mu, last, age, n:1});
+      near(predictFromLastAcc(model, mu, last) * 100, S[1]);
       for (const [i, value] of [lo, acc, hi].entries()) {
         error = Math.max(error, Math.abs(value * 100 - expected[i]));
         count++;
@@ -171,6 +178,75 @@ function chart(bid, hash = md5, rate = 1) {
     text:'fixture ' + bid, playedKey:playedKey(hash, rate)};
 }
 const context = plays => ({model, index:buildRetryIndex(plays, nowSec * 1000), nowSec});
+
+test('PP suppresses only downward corrections from low scores older than 90 whole days', () => {
+  const map = chart(1);
+  const mu = predictAccuracy(profile,map.rating,{params}).acc;
+  const cutoff = 90*86400;
+  for (const lastAcc of [.923,.96,.99]) {
+    const corrected = predictFromLastAcc(model,mu,lastAcc);
+    assert.equal(corrected<mu,lastAcc===.923); // .96 is below mu but raises the median.
+    for (const age of [cutoff-1,cutoff,cutoff+1]) {
+      const at = (nowSec-age)*1000;
+      const history = buildPpHistory([{...finish,at,acc:lastAcc*100,total:800,verifiedTotal:800}],nowSec*1000);
+      const options = {history,retryModel:model,nowMs:nowSec*1000+999,minAcc:88};
+      const expected = age>cutoff && lastAcc<mu ? Math.max(mu,corrected) : corrected;
+      const [row] = rankPp([map],profile,params,options).results;
+      near(row.acc,expected);
+      near(estimateTotalPp([map],profile,params,options).top1.acc,expected);
+      if (age>cutoff && corrected<mu) {
+        const raised = {...profile,level:profile.level+.25};
+        const [lifted] = rankPp([map],profile,params,{...options,lift:.25}).results;
+        near(lifted.acc,predictAccuracy(raised,map.rating,{params}).acc);
+      }
+    }
+  }
+});
+
+test('peak forecasts skip the retry table entirely and total PP still keeps the verified score', () => {
+  const map = chart(1);
+  const history = buildPpHistory([{...finish,total:800,verifiedTotal:800,ratioClient:'stable',
+    ratioV1:1,ratioApp:1}],nowSec*1000);
+  const unreadable = new Proxy(model,{get:() => assert.fail('peak read the retry model')});
+  for (const peakLevel of [profile.level,profile.level+.2]) for (const lift of [0,.25]) {
+    const options = {history,retryModel:unreadable,peakLevel,lift,nowMs:nowSec*1000};
+    const [row] = rankPp([map],profile,params,options).results;
+    const [pure] = rankPp([map],{...profile, level:peakLevel+lift},params,{history}).results;
+    assert.deepEqual(row,pure);
+    const estimate = estimateTotalPp([map],profile,params,options);
+    assert.ok(estimate.top1.pp>row.pp);
+    near(estimate.top1.pp,row.pb.pp);
+    near(estimate.top1.acc,1);
+  }
+});
+
+test('PP boost and axis deltas follow V5 even when the last-ACC lookup reverses the sign', () => {
+  const map = chart(1);
+  // Both sides of a real lookup discontinuity. A lookup on the neutral
+  // counterfactual would turn a disadvantage into a boost and vice versa.
+  for (const [coeff, lastAcc] of [[-.001,.951], [.001,.96]]) {
+    const player = {...profile, u:[coeff,0,0,0]};
+    const h = new Map([[map.playedKey,{lastAcc,lastTs:nowSec-900}]]);
+    const adjusted = v1 => predictFromLastAcc(model, v1, lastAcc);
+    for (const lift of [0,.32]) {
+      const raised = {...player, level:player.level + lift};
+      const {acc, impacts} = predictAccuracy(raised, map.rating, {params});
+      const neutral = predictAccuracy({...raised,u:[0,0,0,0]}, map.rating, {params}).acc;
+      if (!lift) assert.ok((adjusted(acc) - adjusted(neutral)) * coeff < 0);
+      for (const client of ['stable','lazer']) {
+        const options = {client,lift,history:h,retryModel:model,deltaU:.004,minAcc:88,nowMs:nowSec*1000};
+        const display = a => convertV1G2c(a,map,client,options.deltaU).display;
+        const [row] = rankPp([map],player,params,options).results;
+        const boosted = rankPp([map],player,params,{...options,boost:true});
+        assert.equal(boosted.total, Number(display(acc) > display(neutral)));
+        assert.notEqual(row.acc,display(acc));
+        assert.equal(row.impact.label,impacts[0].label);
+        near(row.impact.delta,display(acc) - display(neutral));
+        if (client === 'lazer') assert.notEqual(row.impact.delta,impacts[0].acc);
+      }
+    }
+  }
+});
 
 test('chart retries require a current P1 profile and defer the lookup until an earlier finish matches', () => {
   let reads = 0, loaded = null;

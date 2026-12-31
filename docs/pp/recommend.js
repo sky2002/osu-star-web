@@ -2,8 +2,10 @@ import {
   hitCountForClient, loadPpIndex, maniaPp, modReliableFromFlags, PP_MOD_RATE, PP_MODS,
 } from '../js/pp-math.js';
 import {createV5Catalog} from '../js/v5/catalog.js';
-import {createPriorScorer, normalizeParams, predictAccuracy} from '../js/v5/personal-predictor.js';
-import {convertV1G2c, liftForParams, playedKey} from './ratio.js';
+import {createPriorScorer, evaluateM1, normalizeParams, predictAccuracy} from '../js/v5/personal-predictor.js';
+import {predictFromLastAcc} from '../js/v5/retry-predictor.js?v=20261231g';
+import {invertM1} from '../tizhi/js/v5-dan5-engine.js';
+import {convertV1G2c, playedKey} from './ratio.js?v=20261231g';
 
 export const PAGE_SIZE = 30;
 const MIN_V1 = .88;
@@ -68,55 +70,167 @@ export function createPpLibrary({fetchImpl = globalThis.fetch} = {}) {
 }
 
 const compare = (a, b) => b.pp - a.pp || a.map.bid - b.map.bid || a.map.rate - b.map.rate;
+const compareGain = (a, b) => b.netGain - a.netGain || compare(a, b);
+const LIMIT = 1000;
+const weights = Float64Array.from({length:LIMIT}, (_, k) => .95 ** k);
+const bonusFor = n => 416.6667 * (1 - .995 ** Math.min(n, LIMIT));
+export const RETRY_AGE_SEC = 90 * 86400;
 
-function mapPp(map, ppAcc, client) {
-  const hits = hitCountForClient(map.nObj, map.nLn, client);
-  return maniaPp(map.sr, ppAcc, hits);
+function mapPp(map, app, client) {
+  return maniaPp(map.sr, app, hitCountForClient(map.nObj, map.nLn, client));
 }
 
-// Only one score per difficulty contributes, even when the list shows all rates.
-export function estimateTotalPp(maps, profile, params, {
-  client = 'stable', deltaU = 0, upper = false,
-} = {}) {
-  const player = upper ? {...profile, level:profile.level + liftForParams(params)} : profile;
-  const score = createPriorScorer(player, params);
-  const best = new Map();
-  for (const map of maps) {
-    const v1 = score(map.rating);
-    if (!(v1 >= MIN_V1)) continue;
-    const {app, display} = convertV1G2c(v1, map, client, deltaU);
-    const pp = mapPp(map, app, client);
-    if (!(pp > 0)) continue;
-    const previous = best.get(map.bid);
-    const row = {map, pp, acc:display};
-    if (!previous || compare(row, previous) < 0) best.set(map.bid, row);
-  }
-  const rows = [...best.values()].sort(compare);
-  const count = rows.length, top = Math.min(count, 1000), rank = Math.min(count, 100);
-  const modCounts = {ht:0, nm:0, dt:0};
-  const bonus = 416.6667 * (1 - .995 ** top);
+function keepBest(byBid, row) {
+  if (!row) return;
+  const old = byBid.get(row.map.bid);
+  if (!old || compare(row, old) < 0) byBid.set(row.map.bid, row);
+}
+
+// A verified zero can be shown as a PB, but earns no weight or bonus.
+function rankedScores(byBid) {
+  return [...byBid.values()].filter(row => row.pp > 0).sort(compare);
+}
+
+function totals(rows) {
+  const count = rows.length, bonus = bonusFor(count);
   // Match the reference summation order, with the site's 1,000-score limit.
   let total = bonus, weighted = 0;
-  for (let k = 0; k < top; k++) {
-    const value = rows[k].pp * .95 ** k;
+  for (let k = 0; k < Math.min(count, LIMIT); k++) {
+    const value = rows[k].pp * weights[k];
     total += value;
     weighted += value;
-    if (k < rank) modCounts[rows[k].map.mod]++;
   }
+  return {total, weighted, bonus, count};
+}
+
+// Scope is the loaded inventory, independent of every list filter.
+export function buildEarned(inventory, history, client = 'stable') {
+  const byKey = new Map(), byBid = new Map();
+  if (history?.size) for (const map of inventory) {
+    const pb = history.get(map.playedKey)?.[client];
+    if (!pb) continue;
+    const {v1, app} = pb;
+    const acc = client === 'lazer' ? v1 - (v1 - app) * 16 / 61 : v1;
+    const pp = mapPp(map, app, client);
+    byKey.set(map.playedKey, {pp, acc});
+    keepBest(byBid, {map, pp, acc});
+  }
+  const rows = rankedScores(byBid);
+  const summary = totals(rows);
+  const bonusGain = bonusFor(summary.count + 1) - summary.bonus;
+  rows.length = Math.min(rows.length, LIMIT);
+  // Reverse prefix of weighted adjacent gaps. A one-place shift gains
+  // (pp[k-1] - pp[k]) * weight[k] at k. Starting from the tail avoids
+  // subtracting two near-identical full totals deep in the ranking.
+  const prefix = new Float64Array(rows.length + 1);
+  for (let k = rows.length - 1; k >= 0; k--) {
+    rows[k].index = k;
+    if (k + 1 < LIMIT) {
+      prefix[k] = prefix[k + 1] + (rows[k].pp - (rows[k + 1]?.pp ?? 0)) * weights[k + 1];
+    }
+  }
+  return {...summary, rows, prefix, byKey, byBid, bonusGain};
+}
+
+export function netGain(earned, map, pp) {
+  const {rows, byBid, prefix, bonusGain} = earned;
+  const old = byBid.get(map.bid);
+  if (!(pp > (old?.pp ?? 0))) return 0;
+  // Insert after equal scores. Stop at the old bid, the first vacant
+  // position, or the displaced 1,000th score, whichever comes first.
+  let i = 0, hi = rows.length;
+  while (i < hi) {
+    const mid = (i + hi) >>> 1;
+    if (rows[mid].pp >= pp) i = mid + 1;
+    else hi = mid;
+  }
+  const end = old?.index ?? Math.min(rows.length, LIMIT - 1);
+  if (i > end) return 0;
+  const extra = old?.pp > 0 ? 0 : bonusGain;
+  return (pp - (rows[i]?.pp ?? 0)) * weights[i] + (prefix[i] - prefix[end]) + extra;
+}
+
+// Apply retry correction before lifting the level. For both boost and axis
+// effects, compare pure V5 predictions at the selected level in display ACC.
+function createPpScorer(profile, params, {
+  client = 'stable', deltaU = 0, lift = 0, history, retryModel, peakLevel, nowMs = Date.now(), forecastCache,
+}) {
+  const peak = Number.isFinite(peakLevel);
+  const raised = peak || lift ? {...profile, level:(peak ? peakLevel : profile.level) + lift} : profile;
+  const prior = createPriorScorer(raised, params);
+  const baseline = !peak && retryModel && history && (lift ? createPriorScorer(profile, params) : prior);
+  const nowSec = Math.floor(nowMs / 1000);
+  const shift = lift * Math.exp(profile.beta);
+  const display = (map, v1) => convertV1G2c(v1, map, client, deltaU).display;
+  function forecast(map) {
+    const entry = baseline && history.get(map.playedKey);
+    let v1;
+    if (entry) {
+      const mu = baseline(map.rating);
+      const correction = predictFromLastAcc(retryModel, mu, entry.lastAcc);
+      const staleLow = nowSec - entry.lastTs > RETRY_AGE_SEC && entry.lastAcc < mu;
+      if (correction != null && !(staleLow && correction <= mu)) {
+        v1 = lift ? evaluateM1(invertM1(correction, params) + map.rating.s * shift, params) : correction;
+      }
+    }
+    v1 ??= prior(map.rating);
+    if (!(v1 >= MIN_V1)) return null;
+    const {app, display:acc} = convertV1G2c(v1, map, client, deltaU);
+    return {map, pp:mapPp(map, app, client), acc};
+  }
+  function boosted(map) {
+    return display(map, prior(map.rating)) > display(map, prior(map.rating, true));
+  }
+  function mainImpact(map) {
+    if (!raised.count) return null;
+    const {acc:v1, impacts} = predictAccuracy(raised, map.rating, {params, method:'P1_prior'});
+    const acc = display(map, v1);
+    let impact = null;
+    for (const effect of impacts) {
+      const delta = acc - display(map, v1 - effect.acc);
+      if (Math.abs(delta) > Math.abs(impact?.delta ?? 0)) {
+        impact = {label:effect.label, kind:effect.kind, delta};
+      }
+    }
+    return impact;
+  }
+  function cached(map) {
+    const row = forecastCache.get(map);
+    if (row !== undefined) return row;
+    const result = forecast(map);
+    forecastCache.set(map, result);
+    return result;
+  }
+  return {forecast:forecastCache ? cached : forecast, boosted, mainImpact};
+}
+
+// Merge forecasts with verified PBs, including those below the forecast gate.
+export function estimateTotalPp(maps, profile, params, options = {}) {
+  const {earned = buildEarned(maps, options.history, options.client)} = options;
+  const {forecast} = createPpScorer(profile, params, options);
+  const best = new Map(earned.byBid);
+  for (const map of maps) keepBest(best, forecast(map));
+  const rows = rankedScores(best);
+  const rank = Math.min(rows.length, 100);
+  const modCounts = {ht:0, nm:0, dt:0};
+  for (let k = 0; k < rank; k++) modCounts[rows[k].map.mod]++;
   const first = rows[0], last = rows[rank - 1];
   const top1 = first ? {
     pp:first.pp, mod:first.map.mod, bid:first.map.bid, title:first.map.item.title,
     acc:first.acc,
   } : null;
   const top100 = last ? {rank, pp:last.pp, mod:last.map.mod} : null;
-  return {total, weighted, bonus, count, top1, top100, modCounts};
+  return {...totals(rows), top1, top100, modCounts};
 }
 
-export function rankPp(maps, profile, params, {
-  client = 'stable', deltaU = 0, minAcc = 95, query = '', boost = false, played = null, page = 1,
-} = {}) {
+export function rankPp(maps, profile, params, options = {}) {
   const start = performance.now();
-  const score = createPriorScorer(profile, params);
+  const {minAcc = 95, query = '', boost, played,
+    earned = buildEarned(maps, options.history, options.client)} = options;
+  let {page = 1} = options;
+  const byGain = options.sort === 'gain' && earned.count > 0;
+  const order = byGain ? compareGain : compare;
+  const {forecast, boosted, mainImpact} = createPpScorer(profile, params, options);
   const words = query.normalize('NFKC').trim().toLowerCase().split(/\s+/).filter(Boolean);
   const threshold = minAcc / 100;
   // Keep only the requested prefix, with a second page-sized buffer.
@@ -127,40 +241,33 @@ export function rankPp(maps, profile, params, {
   for (const map of maps) {
     if (played?.has(map.playedKey)) continue;
     if (words.length && !words.every(word => map.text.includes(word))) continue;
-    const v1 = score(map.rating);
-    if (!(v1 >= MIN_V1)) continue;
-    const {app, display:acc} = convertV1G2c(v1, map, client, deltaU);
-    if (acc < threshold) continue;
-    if (boost && !(acc > convertV1G2c(score(map.rating, true), map, client, deltaU).display)) continue;
-    const pp = mapPp(map, app, client);
-    if (!(pp > 0)) continue;
+    const row = forecast(map);
+    if (!row || row.acc < threshold || !(row.pp > 0)) continue;
+    if (boost && !boosted(map)) continue;
+    if (byGain) {
+      row.netGain ??= netGain(earned, map, row.pp);
+      if (!(row.netGain > 0)) continue;
+    }
     total++;
-    if (pp < floor) continue;
-    rows.push({map, pp, acc, v1});
+    if ((byGain ? row.netGain : row.pp) < floor) continue;
+    rows.push(row);
     if (rows.length === 2 * limit) {
-      rows.sort(compare);
+      rows.sort(order);
       rows.length = limit;
-      floor = rows[limit - 1].pp;
+      floor = byGain ? rows[limit - 1].netGain : rows[limit - 1].pp;
     }
   }
-  rows.sort(compare);
+  rows.sort(order);
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   page = Math.max(1, Math.min(pages, page));
   const offset = (page - 1) * PAGE_SIZE;
-  const results = rows.slice(offset, offset + PAGE_SIZE).map(({map, pp, acc, v1}, i) => {
+  const results = rows.slice(offset, offset + PAGE_SIZE).map(({map, pp, acc, netGain:gain}, i) => {
     const {bid, mod, sr, rating, item, od} = map;
-    let impact = null;
-    if (profile.count) {
-      const {impacts} = predictAccuracy(profile, rating, {params, method:'P1_prior'});
-      for (const effect of impacts) {
-        const delta = acc - convertV1G2c(v1 - effect.acc, map, client, deltaU).display;
-        if (Math.abs(delta) > Math.abs(impact?.delta ?? 0)) {
-          impact = {label:effect.label, kind:effect.kind, delta};
-        }
-      }
-    }
-    return {rank:offset + i + 1, bid, mod, sr, od, star:rating.star_pub, pp, acc, impact,
+    const old = earned.byBid.get(bid);
+    return {rank:offset + i + 1, bid, mod, sr, od, star:rating.star_pub, pp, acc, impact:mainImpact(map),
+      pb:earned.byKey.get(map.playedKey) ?? null, bidPb:old ? {pp:old.pp, mod:old.map.mod} : null,
+      netGain:earned.count ? gain ?? netGain(earned, map, pp) : null,
       title:item.title, artist:item.artist, creator:item.creator, version:item.version};
   });
-  return {results, total, pages, page, scanned:maps.length, ms:performance.now() - start};
+  return {results, total, pages, page, sort:byGain ? 'gain' : 'pp', scanned:maps.length, ms:performance.now() - start};
 }

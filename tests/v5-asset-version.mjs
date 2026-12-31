@@ -105,14 +105,27 @@ function checkWorker(workers, file, version = stamp) {
   return workers[0].message;
 }
 
+test('PP worker and its scoring modules share the release stamp with all three pages', () => {
+  for (const [file, dependency] of [
+    ['pp/app.js','./history.js'], ['pp/history.js','../js/v5/retry-predictor.js'],
+    ['pp/history.js','./ratio.js'], ['pp/recommend.js','./ratio.js'], ['pp/worker.js','./ratio.js'],
+    ['pp/worker.js','./recommend.js'], ['pp/worker.js','../js/v5/retry-predictor.js'],
+    ['pp/recommend.js','../js/v5/retry-predictor.js'], ['tizhi/js/v5-unranked.js','./v5-unranked-worker.js'],
+  ]) {
+    assert.ok(read(file).includes(dependency + stamp), file + ' → ' + dependency);
+  }
+});
+
 test('PP without optional filters still renders navigation and posts the first NM request', async t => {
   const {get, frames, workers} = stubPage(t, 'pp/index.html', ['boost', 'exclude-played', 'min-acc', 'query',
-    'target', 'target-value', 'pp-basis', 'pp-basis-note', 'help', 'pp-jack', 'load-rates', 'prev', 'next']);
+    'target', 'target-value', 'pp-basis', 'pp-basis-note', 'help', 'pp-jack', 'load-rates', 'prev', 'next',
+    'pp-sort', 'estimate-earned']);
   await import(new URL('pp/app.js' + stamp, docs));
   assert.match(get('header').innerHTML, /<nav\b/);
   for (const frame of frames) frame();
   const {options} = checkWorker(workers, 'pp/worker.js');
   assert.equal(options.mod, 'nm');
+  assert.equal(options.sort, 'pp');
   assert.equal(options.boost, false);
   assert.equal(options.excludePlayed, false);
   assert.equal(options.minAcc, 95);
