@@ -190,8 +190,8 @@ export async function scanDirectory(source, {
   const seen = new Map(), addressed = new Set();
   const complete = () => targets != null && stats.missing <= 0;
   // Filtering a picker on the page does not need the binary parsers.
-  await import('./scores-db.js');
-  await import('./osr-parser.js');
+  await import('./scores-db.js?v=20270101b');
+  await import('./osr-parser.js?v=20270101b');
   const {md5, parseMap} = globalThis.TZ;
   signal?.throwIfAborted();
   const describe = await waitForCatalog(import('./v5-dan5-catalog.js?v=20270101b')

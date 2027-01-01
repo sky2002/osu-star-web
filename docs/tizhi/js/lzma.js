@@ -13,6 +13,7 @@
       this.code=0;
       if (this.byte()!==0) throw Error("回放压缩流的起始字节无效。");
       for (let i=0;i<4;i++) this.code=(this.code*256+this.byte())>>>0;
+      if (this.code>=this.range) throw Error("回放压缩流的初始范围无效。");
     }
     byte() {
       if (this.pos>=this.src.length) throw Error("回放压缩数据在中途结束。");
@@ -60,6 +61,7 @@
         this.range>>>=1;
         const bit=this.code>=this.range;
         if (bit) this.code-=this.range;
+        if (this.code===this.range) throw Error("回放压缩流的编码范围无效。");
         value=value*2+Number(bit);
         this.normalize();
       }
@@ -105,7 +107,10 @@
       if (rep0>=pos || rep0>=dictSize) throw Error("回放压缩数据引用了不存在的字节。");
       return dst[pos-rep0-1];
     }
-    while (unknown || pos<target) {
+    // Unknown sizes require EOS. A known size may finish without EOS only
+    // at a flushed range coder. Otherwise the next symbol must be EOS
+    // (reserve rejects any further output at the declared size).
+    while (unknown || pos<target || r.code!==0) {
       const ps=pos & posMask, key=state*16+ps;
       if (!r.bit(isMatch,key)) {
         reserve(1);
@@ -166,6 +171,7 @@
       reserve(length); history();
       for (let i=0;i<length;i++) { dst[pos]=dst[pos-rep0-1]; pos++; }
     }
+    if (r.code!==0 || r.pos!==src.length) throw Error("回放压缩流尾部损坏或有多余数据。");
     return dst.subarray(0,pos);
   }
   TZ.decodeLzma=decodeLzma;

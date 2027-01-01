@@ -1,9 +1,12 @@
 // Loaded only when reading history, never by the landing page.
-import {ratioFromCounts, readLazerReplay, readLazerJSON, realmPlay, sniffLazerFile} from './v5-lazer.js';
+import {ratioFromCounts, readLazerReplay, readLazerJSON, realmPlayerName, realmPlay, inconsistentRealmTotals,
+  sniffLazerFile} from './v5-lazer.js?v=20270101b';
 import {groupPlayers, onlineId} from './v5-accounts.js';
-import './collector-zip.js';
+import './collector-zip.js?v=20270101b';
 
 const api = globalThis.TZ;
+// Other views may also install their parser on the shared TZ object.
+const {parseScores} = api;
 const MB = 1024 * 1024;
 const realmGuide = '请先退出游戏（osu!lazer），再重新选一份完整、未加密的 client.realm；也可以改用 osu-diff-collector 采集包 ZIP、.osr 回放、scores.json，或含回放和原谱的文件夹。';
 const database = name => /\.realm$/i.test(name) ||
@@ -25,10 +28,29 @@ function stableRecord(score) {
     ...ratioFromCounts(score.counts, splitJudgements ? null : 'stable')};
 }
 
-async function replayRecord(file) {
+async function replayRecord(file, collector) {
   if (file.size > 64 * MB) throw Error('单个回放超过 64 MiB。');
   const bytes = await file.arrayBuffer();
-  if (new DataView(bytes).getInt32(1,true) < 30000000) return stableRecord(api.parseReplay(bytes, {lazy:true}));
+  const stable = new DataView(bytes).getInt32(1,true) < 30000000;
+  if (collector) {
+    // Verify the stream before mod filters can skip it. Only mania uses key masks.
+    const reader = new api.binary.Reader(bytes);
+    const header = api.binary.readScoreHeader(reader);
+    const length = reader.i32();
+    if (length <= 0 || length > 32 * MB) throw Error('回放帧长度无效。');
+    const payload = reader.slice(length);
+    if (header.mode < 3) {
+      api.decodeLzma(payload);
+      return null;
+    }
+    if (header.mode !== 3) throw Error('回放模式无效。');
+    if (!api.checkReplay4K(payload) || (stable && !api.modInfo(header.mods).allowed)) return null;
+  }
+  if (stable) {
+    const row = stableRecord(api.parseReplay(bytes, {lazy:true}));
+    if (collector && !row) throw Error('回放判定或时间无效。');
+    return row;
+  }
   const {score, payload} = readLazerReplay(bytes);
   if (payload.length) score.replayFile = file instanceof Blob ? file : new Blob([bytes]);
   return score;
@@ -55,9 +77,9 @@ async function readLinkedReplay(file, play, player, hash = play.replayFileHash) 
   return {score, payload};
 }
 
-// The W19 adapter is byte-pinned. For combined drops use the same W19 reader
-// and eligibility checks, indexing only referenced files after reading the DB.
-async function linkedRealm(db, files, progress, storyboards, pending) {
+// Inspect W19 records before realmPlay filters them, with or without files/.
+// The pinned adapter only returns eligible plays and loses this distinction.
+async function readRealm(db, files, progress, storyboards, pending, readAttached, incomplete) {
   const {readLazerClientRealm} = await import('./realm-reader.mjs');
   let last = -Infinity;
   const {maniaScores, warnings} = await readLazerClientRealm(db, {
@@ -68,10 +90,20 @@ async function linkedRealm(db, files, progress, storyboards, pending) {
     },
   });
   const excluded = new Set(), links = new Set(), scores = [], wanted = new Set(pending);
+  let damaged = 0;
   for (const row of maniaScores) {
+    if (row.keys === 4 && row.passed === true && !row.deleted &&
+        (!realmPlayerName(row.playerName) || !Number.isFinite(row.accuracyV1) || !Number.isFinite(row.dateUtcMs) ||
+         row.dateUtcMs < Date.UTC(2007,0,1) || row.dateUtcMs > Date.now() ||
+         !api.binary.md5Pattern.test(row.beatmapMd5) || inconsistentRealmTotals(row))) damaged++;
     if (row.hasExternalStoryboard && row.beatmapMd5) excluded.add(row.beatmapMd5);
     if (row.beatmapFileHash) links.add(row.beatmapFileHash);
     if (row.replayFileHash) links.add(row.replayFileHash);
+  }
+  if (damaged) incomplete(`Realm 有 ${damaged} 局缺少有效的玩家名、判定、时间或谱面信息。`, null, damaged);
+  for (const warning of warnings) {
+    const missing = /^已跳过 (\d+) 条原始准度、模组或判定统计异常/.exec(warning);
+    if (missing) incomplete(warning, null, Number(missing[1]));
   }
   const assets = new Map(), rest = [], marked = new Set();
   for (const [i, file] of files.entries()) {
@@ -126,7 +158,7 @@ async function linkedRealm(db, files, progress, storyboards, pending) {
   const result = {scores, chartFiles:[], deferred:[], warnings, excluded, realm:false};
   if (rest.length) {
     try {
-      const other = await readHistory(rest, progress, {storyboards:marked, pending:[...wanted], deferAccounts:true});
+      const other = await readAttached(rest, progress, {storyboards:marked, pending:[...wanted], deferAccounts:true});
       for (const score of other.scores) scores.push(score);
       result.chartFiles = other.chartFiles;
       result.deferred = other.deferred;
@@ -137,8 +169,6 @@ async function linkedRealm(db, files, progress, storyboards, pending) {
       warnings.push('未导入附带文件。' + error.message);
     }
   }
-  if (!scores.length && !result.chartFiles.length && !result.deferred.length && !excluded.size)
-    throw Error('未找到可用于 V5 的完整四轨成绩。');
   groupPlayers(scores, warnings);
   return result;
 }
@@ -154,9 +184,38 @@ export function storyboardIndices(files) {
   return indices;
 }
 
-export async function readHistory(files, progress = () => {}, {
+// One integrity decision covers the whole drop, including databases read as
+// attachments by either Realm path. It must survive the warning display cap.
+export async function readHistory(files, progress, options) {
+  let stopOffset = null, issue = null, damagedCount = 0;
+  let hasScoreDb = files.some(f => /^scores\.(db|json)$/i.test(f.name) || database(f.name));
+  function incomplete(message, offset = null, damaged = 0) {
+    damagedCount += damaged;
+    if (!issue || (stopOffset === null && offset !== null))
+      issue = message || '成绩库读取不完整，请重新选择。';
+    stopOffset ??= offset;
+  }
+  try {
+    const result = await readFiles(files, progress, options, incomplete);
+    hasScoreDb ||= result.hasCollectorScores === true;
+    if (issue && !result.warnings.includes(issue)) result.warnings.push(issue);
+    const completeCount = result.scores.length;
+    // A fully parsed, empty database is different from an unreadable one.
+    if (!completeCount && !result.chartFiles.length && !result.deferred.length && !result.excluded.size &&
+        !result.realm && !options?.deferAccounts && (issue || !hasScoreDb))
+      throw Error(issue || result.warnings[0] || '请选择 scores.db、scores.json、采集 ZIP、.osr 或含原谱的文件夹。');
+    const integrity = !issue ? 'complete' : completeCount ? 'partial' : 'failed';
+    return {...result, hasScoreDb, integrity, stopOffset, completeCount, damagedCount};
+  } catch (error) {
+    if (error.name === 'AbortError') throw error;
+    throw Object.assign(error, {hasScoreDb, integrity:'failed', stopOffset, completeCount:0, damagedCount,
+      warnings:[...new Set([issue, error.message].filter(Boolean))]});
+  }
+}
+
+async function readFiles(files, progress = () => {}, {
   storyboards = storyboardIndices(files), pending = [], deferAccounts = false, folderDb = false,
-} = {}) {
+} = {}, incomplete) {
   const objects = [], maps = [], scores = [], warnings = [], excluded = new Set();
   const databases = files.filter(f => database(f.name));
   if (databases.length > 1) throw Error('发现多份 Realm 数据库。请一次只选择一份 client.realm，可同时拖入 files/ 文件夹。');
@@ -165,20 +224,20 @@ export async function readHistory(files, progress = () => {}, {
   // W19 needs random access. Keep the original File backing even for renamed
   // snapshots: copying a large database into an ArrayBuffer would defeat paging.
   if (db && !unreadableRealm) {
-    const snapshot = {name: 'client.realm', size: db.size, slice: db.slice.bind(db)};
+    // W19 can keep the main database when a companion fails to load.
+    async function readAttached(rest, report, options) {
+      try { return await readFiles(rest, report, options, incomplete); }
+      catch (error) { incomplete(error.message); throw error; }
+    }
     try {
-      if (files.some(f => hashName.test(f.name)))
-        return await linkedRealm(db, files, progress, storyboards, pending);
-      const {readV5Realm} = await import('./realm-v5-adapter.mjs');
-      return await readV5Realm(files.map(f => f === db ? snapshot : f),
-        {readHistory, progress, storyboards, pending});
+      return await readRealm(db, files, progress, storyboards, pending, readAttached, incomplete);
     } catch (error) {
       if (error.name === 'AbortError') throw error;
       const detail = /[\u3400-\u9fff]/u.test(error.message) ? error.message : '读取模块加载失败，请检查站点资源。';
       throw Error('Realm 导入已停止。' + detail + ' ' + realmGuide, {cause:error});
     }
   }
-  if (unreadableRealm) warnings.push('无法分段读取所选数据库。' + realmGuide);
+  if (unreadableRealm) incomplete('无法分段读取所选数据库。' + realmGuide);
   let skipped = 0, last = performance.now();
   const warn = message => { if (warnings.length < 8 && !warnings.includes(message)) warnings.push(message); };
   function report(text) {
@@ -200,9 +259,11 @@ export async function readHistory(files, progress = () => {}, {
         // No collector objects are exposed until the entire manifest and all digests pass.
         try {
           const entries = await api.openCollectorZip(file, progress);
-          for (const entry of entries) objects.push({file:entry, kind:entry.name.slice(-3)});
+          for (const entry of entries) objects.push({file:entry, kind:entry.name.slice(-3), collector:true});
         } catch (error) {
-          if ((!folderDb && !deferAccounts) || error.name === 'AbortError') throw error;
+          if (error.name === 'AbortError') throw error;
+          if (error.code !== 'NOT_COLLECTOR_ZIP') incomplete(error.message);
+          if (!folderDb && !deferAccounts && files.length === 1) throw error;
           warn('未导入附带文件。' + error.message);
         }
       } else if (kind) objects.push({file, kind, storyboard:storyboards.has(i+j)});
@@ -214,25 +275,40 @@ export async function readHistory(files, progress = () => {}, {
     try {
       if (kind === 'osu' || kind === 'osz') maps.push(item);
       else if (kind === 'osr') {
-        const row = await replayRecord(file);
+        const row = await replayRecord(file, item.collector);
         if (row) scores.push(row);
         else skipped++;
       } else if (kind === 'json') {
         if (file.size > 64 * MB) throw Error('单份 JSON 成绩超过 64 MiB。');
         const result = readLazerJSON(await file.arrayBuffer());
+        if (result.damagedCount)
+          incomplete(`JSON 有 ${result.damagedCount} 局成绩的时间、谱面或判定等信息无效。`, null, result.damagedCount);
         result.warnings.forEach(warn);
         skipped += result.skipped;
         for (const score of result.scores) scores.push(score);
       } else {
-        const parsed = api.parseScores(await file.arrayBuffer());
+        const bytes = await file.arrayBuffer();
+        const parsed = parseScores(bytes);
+        if (parsed.integrity !== 'complete' || parsed.stopOffset !== null || parsed.completeCount !== parsed.scores.length)
+          incomplete(parsed.integrityWarning || parsed.warnings[0] || '无法确认 scores.db 完整性，请刷新重试。',
+            parsed.stopOffset, parsed.damagedCount);
+        else if (Number.isSafeInteger(file.size) && file.size !== bytes.byteLength)
+          incomplete('scores.db 读取长度与所选文件不符，请退出游戏后重试。', bytes.byteLength);
         parsed.warnings.forEach(warn);
-        for (const score of parsed.scores) {
-          const row = stableRecord(score);
+        for (let i = 0; i < parsed.completeCount; i++) {
+          const row = stableRecord(parsed.scores[i]);
           if (row) scores.push(row);
           else skipped++;
         }
       }
-    } catch (error) { warn(error.message); skipped++; }
+    } catch (error) {
+      if (error.name === 'AbortError') throw error;
+      if (kind === 'db' || /^scores\.json$/i.test(file.name)) incomplete(error.message);
+      if (item.collector && kind === 'osr' && error.code !== 'V5_INELIGIBLE')
+        incomplete('采集对象中的回放损坏，请重新采集。', null, 1);
+      warn(error.message);
+      skipped++;
+    }
     report(`正在本地读取 ${index+1} / ${objects.length} 个文件…`);
   }
 
@@ -273,14 +349,12 @@ export async function readHistory(files, progress = () => {}, {
   }
   for (const md5 of excluded) charts.delete(md5);
   if (skipped) warnings.push(`已跳过 ${skipped} 条无效成绩、未完局或不适用的文件与模组。`);
-  if (!scores.length && !charts.size && !excluded.size && !unreadableRealm && !deferAccounts) {
-    throw Error(warnings[0] || '请选择 scores.db、scores.json、采集 ZIP、.osr 或含原谱的文件夹。');
-  }
   // A large maps-first drop has no scores to select by. Retain screened File
   // handles on the page and load only the matching bytes on the next drop.
   const defer = !wanted.size && charts.size > 128;
   if (!deferAccounts) groupPlayers(scores, warnings);
   return {scores, chartFiles:defer ? [] : [...charts.values()], excluded, warnings, realm:unreadableRealm,
+    hasCollectorScores:objects.some(item => item.collector && item.kind === 'osr'),
     deferred:defer ? Array.from(charts, ([md5, historyFile]) => ({md5, historyFile})) : []};
 }
 

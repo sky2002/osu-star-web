@@ -1,8 +1,8 @@
 // Normalise legacy headers, LegacyReplaySoloScoreInfo and API / collector JSON
 // at the file boundary. Only the six mania judgements contribute to ScoreV1.
-import './scores-db.js';
-import './lzma.js';
-import './osr-parser.js';
+import './scores-db.js?v=20270101b';
+import './lzma.js?v=20270101b';
+import './osr-parser.js?v=20270101b';
 import {onlineId} from './v5-accounts.js';
 
 const api = globalThis.TZ;
@@ -21,6 +21,9 @@ const nativeGrades = ['perfect','great','good','ok','meh','miss'];
 const speeds = {DT: 1.5, NC: 1.5, HT: .75, DC: .75};
 const permitted = new Set(['NM','NF','HD','FI','FL','SD','PF','AC','MR','DA','CL','4K','SV2','V2', ...Object.keys(speeds)]);
 const fail = message => { throw Error(message); };
+// Collector imports must distinguish an intact, unsupported replay from
+// a malformed object even when its bytes match the collector's digest.
+const ineligible = message => { throw Object.assign(Error(message), {code:'V5_INELIGIBLE'}); };
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
 // The .NET, API and collector writers use PascalCase, snake_case and camelCase.
 function fields(value) {
@@ -65,7 +68,7 @@ function modList(value) {
     // The legacy mask includes the DT bit for NC and the SD bit for PF.
     const extra = 1 | 1024 | 32768; // NF, FL, 4K on an already native 4K map.
     if (!Number.isInteger(value) || value < 0 || value > 0x7fffffff || !api.modInfo(value & ~extra).allowed)
-      fail('不支持改谱、改键或冲突的模组。');
+      ineligible('不支持改谱、改键或冲突的模组。');
     return api.modInfo(value).names;
   }
   if (typeof value === 'string') {
@@ -78,31 +81,31 @@ function modList(value) {
   return value;
 }
 
-function conditions(mods, speed, mask, outer) {
+function conditions(mods, speed, mask, outer, conflict) {
   const names = new Set();
   let defaultRate, od;
   for (const mod of modList(mods)) {
     const m = fields(mod);
     const name = String(typeof mod === 'string' ? mod : m.acronym ?? '').trim().toUpperCase();
-    if (!permitted.has(name) || names.has(name)) fail('含改谱、改键或不支持的模组 ' + name.slice(0, 8) + '。');
+    if (!permitted.has(name) || names.has(name)) ineligible('含改谱、改键或不支持的模组 ' + name.slice(0, 8) + '。');
     names.add(name);
     if (m.settings != null && !record(m.settings)) fail('模组设置格式无效。');
     const opts = fields(m.settings);
     if (['circlesize','keycount','keys','columns','columncount'].some(k => k in opts || k in m))
-      fail('已跳过改变键数的模组。');
+      ineligible('已跳过改变键数的模组。');
     if (name === 'MR' && String(opts.reflection ?? 'horizontal').toLowerCase() !== 'horizontal')
-      fail('仅支持水平镜像。');
+      ineligible('仅支持水平镜像。');
     if (name === 'DA') {
       if (Object.keys(opts).some(k => !['overalldifficulty','od','drainrate','extendedlimits'].includes(k)))
-        fail('DA 含未支持的难度设置。');
+        ineligible('DA 含未支持的难度设置。');
       od = opts.overalldifficulty ?? opts.od;
       if (od != null && (!Number.isFinite(od) || od < -15 || od > 15)) fail('DA 的 OD 无效。');
     }
     if (Object.hasOwn(speeds, name)) {
-      if (defaultRate) fail('含冲突的倍速模组。');
+      if (defaultRate) ineligible('含冲突的倍速模组。');
       defaultRate = speeds[name];
       for (const source of [opts,m]) if ('speedchange' in source) {
-        if (speed !== undefined && Number(speed) !== Number(source.speedchange)) fail('倍速设置不一致。');
+        if (speed !== undefined && Number(speed) !== Number(source.speedchange)) conflict('倍速设置不一致。');
         speed = source.speedchange;
       }
     }
@@ -111,12 +114,12 @@ function conditions(mods, speed, mask, outer) {
   const priorRate = maskedRate ?? outer?.defaultRate;
   if ((priorRate && defaultRate && priorRate !== defaultRate) ||
       (maskedRate && !defaultRate && speed === undefined))
-    fail('回放头与扩展倍速信息不符。');
+    conflict('回放头与扩展倍速信息不符。');
   defaultRate ??= outer?.defaultRate;
   const rate = speed === undefined ? defaultRate ?? 1 : typeof speed === 'string' ? Number(speed) : speed;
   const tick = Math.round(rate * 100);
   if (!Number.isFinite(rate) || tick < 25 || tick > 400 || Math.abs(rate * 100 - tick) > 1e-7)
-    fail('倍速须为 0.25–4.00×，步长 0.01×。');
+    ineligible('倍速须为 0.25–4.00×，步长 0.01×。');
   return {rate: tick / 100, speed, defaultRate, speedMod:!!(defaultRate || maskedRate),
     mirror:names.has('MR') || !!(mask & (1 << 30)) || !!outer?.mirror,
     classic:names.has('CL') || !!outer?.classic, od:od ?? outer?.od,
@@ -124,39 +127,24 @@ function conditions(mods, speed, mask, outer) {
 }
 
 function time(value) {
+  if (typeof value !== 'string' && typeof value !== 'number') return NaN;
   if (typeof value === 'string' && !/^\d+$/.test(value)) return Date.parse(value);
   const n = Number(value);
   return Math.trunc(n < 1e11 ? n * 1000 : n);
 }
 
 const mania = value => ['3','mania','osu!mania'].includes(String(value).toLowerCase());
-function lazerScore(row, info, owner = {}) {
+function lazerScore(row, info, jsonOwner) {
   const beatmap = fields(row.beatmap ?? row.beatmapinfo);
   const mode = row.rulesetid ?? row.modeint ?? row.mode ?? fields(row.ruleset).onlineid ?? row.ruleset ?? beatmap.mode;
   if (!mania(mode) || [row.mode, row.rulesetid, beatmap.mode, beatmap.modeint].some(v => v != null && !mania(v)) ||
       [row.keys, beatmap.cs, beatmap.circlesize, beatmap.keys].some(v => v != null && Number(v) !== 4) ||
-      beatmap.convert || beatmap.issv || beatmap.issb || row.issv || row.issb) fail('仅支持原生 mania 四轨常规谱。');
+      beatmap.convert || beatmap.issv || beatmap.issb || row.issv || row.issb) ineligible('仅支持原生 mania 四轨常规谱。');
   for (const o of [row,info]) {
     if ([false,0,'false','0'].includes(o.passed) || o.failed === true || o.completed === false ||
-        String(o.rank).toUpperCase() === 'F') fail('已跳过未通过的成绩。');
+        String(o.rank).toUpperCase() === 'F') ineligible('已跳过未通过的成绩。');
   }
-  const md5 = String(row.beatmapmd5 ?? beatmap.checksum ?? beatmap.md5hash ?? row.md5 ?? row.checksum ?? '').toLowerCase();
-  if (!md5Pattern.test(md5)) fail('成绩缺少谱面 MD5，无法配对。');
-  const user = fields(row.user ?? row.player);
-  const uid = onlineId(row.userid ?? info.userid ?? user.id ?? owner.userid);
-  const name = [row.player, row.username, user.username, row.playername, row.user, owner.username, owner.player]
-    .find(s => typeof s === 'string' && s.trim());
-  const player = name?.trim() || (uid ? 'osu! #' + uid : '');
-  if (!player || player.length > 256) fail('成绩缺少有效的玩家名或账号 ID。');
-  const at = time(row.endedat ?? row.createdat ?? row.at ?? row.date ?? row.timestamp);
-  if (!Number.isFinite(at) || at < Date.UTC(2007,0,1) || at > Date.now()) fail('成绩时间无效。');
-  const stats = fields(info.statistics ?? row.statistics);
-  const maximum = fields(info.maximumstatistics ?? row.maximumstatistics);
-  const actual = summary(stats, true) ?? summary(fields(row.counts)) ?? summary(row);
-  if (!actual?.total) fail('成绩缺少有效的六档判定。');
-  const {total, acc, counts} = actual;
-  const max = summary(maximum);
-  if (max && max.total !== actual.total) fail('判定数与整谱最大统计不符。');
+  // Check mod eligibility before requiring the payload of a supported score.
   const outerMods = row.mods ?? row.enabledmods;
   const mask = typeof outerMods === 'number' ? outerMods : 0;
   if (mask) modList(mask); // Check key mods in both representations.
@@ -164,9 +152,34 @@ function lazerScore(row, info, owner = {}) {
   const speed = 'speedchange' in info ? info.speedchange : 'speedchange' in row ? row.speedchange : row.clockrate ?? row.rate;
   // JSON can split a mod list and its custom settings across the two levels.
   // Preserve both, allowing explicit settings to override a matching default.
+  // Conflicting speed mods are unsupported in exports. A replay extension
+  // contradicting its binary header remains a damaged collector object.
+  const conflict = jsonOwner ? ineligible : fail;
   const outer = info.mods != null && outerMods != null && typeof outerMods !== 'number'
-    ? conditions(outerMods, speed, 0) : null;
-  const {rate, mirror, classic, v2, speedMod, od} = conditions(mods, outer?.speed ?? speed, mask, outer);
+    ? conditions(outerMods, speed, 0, null, conflict) : null;
+  const {rate, mirror, classic, v2, speedMod, od} = conditions(mods, outer?.speed ?? speed, mask, outer, conflict);
+  const hash = row.beatmapmd5 ?? beatmap.checksum ?? beatmap.md5hash ?? row.md5 ?? row.checksum;
+  if (typeof hash !== 'string' || !md5Pattern.test(hash)) fail('成绩缺少谱面 MD5，无法配对。');
+  const md5 = hash.toLowerCase();
+  const at = time(row.endedat ?? row.createdat ?? row.at ?? row.date ?? row.timestamp);
+  if (!Number.isFinite(at) || at < Date.UTC(2007,0,1) || at > Date.now()) fail('成绩时间无效。');
+  const statistics = info.statistics ?? row.statistics;
+  const maximumStatistics = info.maximumstatistics ?? row.maximumstatistics;
+  if ((statistics != null && !record(statistics)) || (maximumStatistics != null && !record(maximumStatistics)))
+    fail('成绩判定统计格式无效。');
+  const stats = fields(statistics), maximum = fields(maximumStatistics);
+  const actual = summary(stats, true) ?? summary(fields(row.counts)) ?? summary(row);
+  if (!actual?.total) fail('成绩缺少有效的六档判定。');
+  const {total, acc, counts} = actual;
+  const max = summary(maximum);
+  if (max && max.total !== total) fail('判定数与整谱最大统计不符。');
+  const user = fields(row.user ?? row.player);
+  const uid = onlineId(row.userid ?? info.userid ?? user.id ?? jsonOwner?.userid);
+  const name = [row.player, row.username, user.username, row.playername, row.user, jsonOwner?.username, jsonOwner?.player]
+    .find(s => typeof s === 'string' && s.trim());
+  const player = name?.trim() || (uid ? 'osu! #' + uid : '');
+  if (!player && jsonOwner) ineligible('已跳过无法关联账号的导出成绩。');
+  if (!player || player.length > 256) fail('成绩缺少有效的玩家名或账号 ID。');
   const legacy = [row, info].some(o => o.islegacy === true || o.islegacyscore === true ||
     o.legacyscoreid > 0 || o.source === 'stable');
   const native = [row, info].some(o => o.islegacy === false || o.islegacyscore === false);
@@ -185,10 +198,24 @@ function lazerScore(row, info, owner = {}) {
     ...(od != null ? {od} : {}), ...(uid ? {userId: uid} : {})};
 }
 
+// Match tosu/local-db.js, including offline Guest plays with no online ID.
+export function realmPlayerName(value) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  return name.length <= 64 && !/[\x00-\x1f\x7f]/.test(name) ? name : '';
+}
+
+// W19 projects both sets onto the same six grades. A completed play must
+// account for every judgement, including misses, when a maximum is present.
+const gradeTotal = stats => nativeGrades.reduce((n,key) => n + (stats?.[key] ?? 0), 0);
+export function inconsistentRealmTotals(row) {
+  return row.maximumStatistics != null && gradeTotal(row.stats) !== gradeTotal(row.maximumStatistics);
+}
+
 // Only W19's validated Realm records can supply content addresses. API JSON
 // cannot direct a subsequent folder picker to arbitrary named files.
 export function realmPlay(row) {
-  if (typeof row?.playerName !== 'string' || !row.playerName.trim() ||
+  const player = realmPlayerName(row?.playerName);
+  if (!player ||
       row.keys !== 4 || row.passed !== true || row.deleted || !Number.isFinite(row.dateUtcMs) ||
       !Number.isFinite(row.accuracyV1) || !Number.isFinite(row.rate) || !Array.isArray(row.mods) ||
       !nativeGrades.every(k => Number.isSafeInteger(row.stats?.[k]) && row.stats[k] >= 0)) return null;
@@ -198,7 +225,7 @@ export function realmPlay(row) {
   try {
     play = lazerScore({
       mode:3, keys:4, beatmapmd5:row.beatmapMd5, at:row.dateUtcMs,
-      username:row.playerName, userid:row.playerOnlineId, mods:row.mods,
+      username:player, userid:row.playerOnlineId, mods:row.mods,
       statistics:row.stats, maximumstatistics:row.maximumStatistics, islegacy:legacy,
     }, {});
   } catch { return null; } // e.g. unsupported mods
@@ -217,7 +244,7 @@ export function readLazerJSON(bytes) {
   if (!Array.isArray(rows)) fail('请选择成绩数组或含 scores 的 JSON 文件。');
   const owner = fields(root.user);
   const scores = [], warnings = new Set();
-  let skipped = 0;
+  let skipped = 0, damagedCount = 0;
   for (const entry of rows) {
     try {
       const row = fields(entry);
@@ -225,11 +252,12 @@ export function readLazerJSON(bytes) {
         username: owner.username ?? root.username, userid: owner.id ?? root.userid, player: root.player,
       }));
     } catch (error) {
+      if (error.code !== 'V5_INELIGIBLE') damagedCount++;
       if (warnings.size < 3) warnings.add(error.message);
       skipped++;
     }
   }
-  return {scores, skipped, warnings: [...warnings]};
+  return {scores, skipped, damagedCount, warnings: [...warnings]};
 }
 
 // Keep frame decoding lazy. The original parser applies its old narrow mod
@@ -239,7 +267,7 @@ export function readLazerReplay(input) {
   const r = new Reader(input);
   const header = readScoreHeader(r);
   if (header.version < 30000000 || header.version > 30000019 || header.mode !== 3)
-    fail('回放版本或模式不支持。');
+    ineligible('回放版本或模式不支持。');
   const length = r.i32();
   if (length < 0 || length > 32 * MB) fail('回放帧长度无效。');
   const payload = r.slice(length);

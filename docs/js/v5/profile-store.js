@@ -1,6 +1,7 @@
 // One local profile with an ordered account list. Model-dependent data
 // always lives in a separate namespace for each model build.
 import {SOLVER_VERSION} from './personal-predictor.js';
+import {isSparkRating} from './rating-kind.js?v=20270101b';
 
 export const DB_NAME = 'osu-star-v5-local';
 const TABLES = ['players', 'plays', 'ratings', 'profiles'];
@@ -8,9 +9,10 @@ const memories = new Map();
 const buses = new Map();
 const SLOT = '__v5ProfileSlot';
 const digest = v => v == null ? null : JSON.stringify(v);
+const copy = globalThis.structuredClone ?? (value => JSON.parse(JSON.stringify(value)));
 
 function checkRating(rating) {
-  if (rating?.isSpark || rating?.mode === 'spark' || rating?.model === 'v5-spark')
+  if (isSparkRating(rating))
     throw Error('V5 Spark 读数不能写入 V5 缓存或个人档案。');
 }
 
@@ -20,7 +22,7 @@ const ascending = (a, b) => a - b;
 // Keep only a fixed-size fingerprint in the slot, even for very large histories.
 export function playsSummary(rows) {
   const matched = rows.filter(p => !p.incomplete && !p.excluded && !p.needsReplay &&
-    Number.isFinite(p.rating?.star_pub) && p.rating.star_pub >= 0);
+    !isSparkRating(p.rating) && Number.isFinite(p.rating?.star_pub) && p.rating.star_pub >= 0);
   matched.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   const days = new Set(), bins = new Map();
   let a = 0x811c9dc5, b = 0x9e3779b9;
@@ -78,17 +80,41 @@ function unwrap(slot, legacy, summary) {
 
 const staleProfile = () => new Error('本机档案已更新，请基于最新档案重新校准。');
 
-function checkBase(expect, owner, plays, accounts) {
+function checkBase(expect, owner, plays, accounts, revision) {
   if (!expect) return;
   if ((expect.owner && expect.owner.toLowerCase() !== owner?.toLowerCase()) ||
       (expect.hadPlays && !plays.length)) {
     throw expect.clearedError ?? new DOMException('档案已清除，导入已取消。', 'AbortError');
   }
-  if (('accounts' in expect && (expect.owner !== (owner ?? null) || digest(expect.accounts) !== digest(accounts))) ||
+  if ((expect.revision != null && expect.revision !== revision) ||
+      ('accounts' in expect && (expect.owner !== (owner ?? null) || digest(expect.accounts) !== digest(accounts))) ||
       (expect.rawCount != null && expect.rawCount !== plays.length) ||
       (expect.playsDigest != null && playsSummary(plays).playsDigest !== expect.playsDigest)) {
     throw Object.assign(staleProfile(), {code:'V5_PLAYS_CONFLICT'});
   }
+}
+
+// Both backends require a complete read before any import writes.
+function checkImport(input, existing, total, revision) {
+  if (!input) return;
+  const {integrity, stopOffset, replace, profile, plays, fitPlaysDigest,
+    completeCount, fitCount, pendingCount, oldCount} = input;
+  if (integrity !== 'complete' || stopOffset !== null || input.damagedCount)
+    throw new Error('成绩库未读完整，已保留原档案。');
+  if (input.hasScoreDb && !(completeCount > 0 && input.parsedCount >= completeCount))
+    throw new Error('成绩库没有可用的完整成绩，已保留原档案。');
+  if (!replace) {
+    if (profile === null && playsSummary(existing).matchedCount)
+      throw new Error('没有可拟合的成绩，已保留原档案。');
+    return;
+  }
+  if (oldCount !== total || input.expect.revision !== revision)
+    throw new Error('本机档案已更新，请重新确认替换。');
+  const {matchedCount, playsDigest} = playsSummary(plays);
+  if (!matchedCount || profile?.count !== matchedCount || !Number.isFinite(profile.level) ||
+      fitCount !== matchedCount || completeCount !== plays.length || pendingCount !== plays.length - matchedCount ||
+      new Set(plays.map(p => p.id.trim())).size !== plays.length || fitPlaysDigest !== playsDigest)
+    throw new Error('成绩与拟合结果不符，已保留原档案。');
 }
 
 function snapshot(slot, legacy, plays) {
@@ -122,18 +148,40 @@ function checkOwner(current, next) {
   }
 }
 
+// A cache fill does not change what the user agreed to merge or replace.
+function changesArchive(changes) {
+  return changes.some(([table]) => table !== 'ratings');
+}
+
 function openDatabase(factory, name) {
   return new Promise((resolve, reject) => {
-    const request = factory.open(name, 1);
-    request.onupgradeneeded = () => {
+    // Fence out v1 via versionchange without recreating its tables.
+    const request = factory.open(name, 2);
+    // Requests queued behind a blocked upgrade get no blocked event of their own.
+    let blocked = false, timedOut = false;
+    request.onblocked = () => { blocked = true; };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      const reason = blocked ? '另一个旧版标签页正在占用本机档案' : '本机档案打开超时，可能有旧版标签页正在占用';
+      reject(Object.assign(Error(reason + '，请关闭旧标签页后刷新重试。'), {code:'V5_DB_BLOCKED'}));
+    }, 3000);
+    request.onupgradeneeded = event => {
+      clearTimeout(timer);
+      if (event?.oldVersion > 0) return;
       for (const table of TABLES) {
         const store = request.result.createObjectStore(table);
         if (table === 'plays') store.createIndex('byModel', 'modelVersion');
       }
     };
-    request.onerror = () => reject(request.error);
+    request.onerror = () => {
+      clearTimeout(timer);
+      reject(request.error);
+    };
     request.onsuccess = () => {
+      clearTimeout(timer);
       const db = request.result;
+      // IDBOpenDBRequest cannot be cancelled when the caller falls back to memory.
+      if (timedOut) return db.close();
       db.onversionchange = () => db.close();
       resolve(db);
     };
@@ -157,6 +205,11 @@ function indexedBackend(db) {
   }
   const readPlays = (tx, version) => tx.objectStore('plays').index('byModel').getAll(version);
   const unpack = req => req.result.map(row => row.play);
+  function archiveRevision(tx) {
+    const players = tx.objectStore('players'), req = players.get('revision');
+    const value = () => req.result ?? 0;
+    return {players, req, value, advance:() => players.put(value() + 1, 'revision')};
+  }
   function profileRequests(tx, version, profileKey) {
     const profiles = tx.objectStore('profiles');
     const current = profiles.get(profileKey);
@@ -167,8 +220,7 @@ function indexedBackend(db) {
   function putProfile(tx, store, key, profile, fitPlaysDigest, readHistory, fail) {
     if (typeof store.get !== 'function') return store.put(wrap(profile, null, null), key);
     const legacy = store.get(key[0]);
-    // This request follows every play put. Direct snapshot saves bind to the
-    // resulting history, including any rows not present in the update batch.
+    // After upserts, bind direct saves to the entire resulting history.
     const rows = readHistory && readPlays(tx, key[0]);
     (rows || legacy).onsuccess = () => {
       try {
@@ -189,38 +241,42 @@ function indexedBackend(db) {
     async plays(version) {
       return unpack(await execute(['plays'], 'readonly', tx => readPlays(tx, version)));
     },
+    async countPlays() {
+      return (await execute(['plays'], 'readonly', tx => tx.objectStore('plays').count())).result;
+    },
     async snapshot(version, profileKey) {
       const requests = await execute(['profiles', 'plays'], 'readonly', tx =>
         profileRequests(tx, version, profileKey));
       return requests.value();
     },
-    // An unlocked tab can still commit between a final read and this write.
-    // Validate the source and put the derived profile in one transaction.
+    // Validate and save atomically even without Web Locks.
     async replaceProfile(version, profileKey, update) {
       let written = false;
-      await execute(['profiles', 'plays'], 'readwrite', (tx, fail) => {
+      await execute(['profiles', 'plays', 'players'], 'readwrite', (tx, fail) => {
+        const revision = archiveRevision(tx);
         const {profiles, rows, value} = profileRequests(tx, version, profileKey);
         rows.onsuccess = () => {
           try {
             const slot = replacement(value(), update);
             if (!slot) return;
             profiles.put(slot, profileKey);
+            revision.advance();
             written = true;
           } catch (error) { fail(error); }
         };
       });
       return written;
     },
-    write(changes, {player, version, expect, fitPlaysDigest, readHistory, replace} = {}) {
+    write(changes, {player, version, expect, fitPlaysDigest, readHistory, replace, input} = {}) {
       const tables = new Set(changes.map(change => change[0]));
-      if (player || expect) tables.add('players');
+      if (!tables.size && !player && !expect) return;
+      const archive = replace || changesArchive(changes);
+      if (archive || player || expect) tables.add('players');
       if (expect) tables.add('profiles');
       if (expect || readHistory) tables.add('plays');
-      if (!tables.size) return;
       return execute([...tables], 'readwrite', (tx, fail) => {
         function apply() {
-          // The owner is shared by all model builds. Retire every old fit
-          // and play in this transaction, keeping the chart rating cache.
+          // The owner spans builds. Preserve only the chart cache.
           if (replace) {
             tx.objectStore('plays').clear();
             tx.objectStore('profiles').clear();
@@ -232,27 +288,34 @@ function indexedBackend(db) {
             else store.put(value, key);
           }
         }
-        if (!player && !expect) return apply();
-        // Verify the complete read set before binding an owner or issuing any
-        // puts. Without Web Locks another tab may have committed during fit.
-        const players = tx.objectStore('players');
-        const req = players.get('current');
+        if (!tables.has('players')) return apply();
+        const revision = archiveRevision(tx), {players} = revision;
+        const req = (player || expect) && players.get('current');
         const accounts = expect && players.get('accounts');
+        const total = replace && tx.objectStore('plays').count();
         const rows = expect && readPlays(tx, version);
-        (rows || req).onsuccess = () => {
+        (rows || req || revision.req).onsuccess = () => {
           try {
-            checkBase(expect, req.result, rows && unpack(rows), accounts?.result);
+            const previous = rows && unpack(rows);
+            checkImport(input, previous, total?.result, revision.value());
+            checkBase(expect, req?.result, previous, accounts?.result, revision.value());
             if (player) {
               checkOwner(req.result, player);
               if (!req.result) players.put(player, 'current');
             }
             apply();
+            if (archive || (player && !req.result)) revision.advance();
           } catch (error) { fail(error); }
         };
       });
     },
-    clear: () => execute(TABLES, 'readwrite', tx => {
+    clear: () => execute(TABLES, 'readwrite', (tx, fail) => {
+      const revision = archiveRevision(tx);
       for (const table of TABLES) tx.objectStore(table).clear();
+      revision.req.onsuccess = () => {
+        try { revision.advance(); }
+        catch (error) { fail(error); }
+      };
     }),
   };
 }
@@ -260,7 +323,8 @@ function indexedBackend(db) {
 function memoryBackend(name) {
   if (!memories.has(name)) memories.set(name, Object.fromEntries(TABLES.map(t => [t, new Map()])));
   const tables = memories.get(name);
-  const copy = globalThis.structuredClone ?? (value => JSON.parse(JSON.stringify(value)));
+  const revisionKey = JSON.stringify('revision');
+  const revision = () => tables.players.get(revisionKey) ?? 0;
   const rows = version => Array.from(tables.plays.values()).filter(row => row.modelVersion === version).map(row => row.play);
   const legacy = version => tables.profiles.get(JSON.stringify(version));
   function readSnapshot(version, profileKey) {
@@ -270,19 +334,21 @@ function memoryBackend(name) {
   return {
     read: (table, keys) => copy(keys.map(key => tables[table].get(JSON.stringify(key)) ?? null)),
     plays: version => copy(rows(version)),
+    countPlays: () => tables.plays.size,
     snapshot:readSnapshot,
     replaceProfile(version, profileKey, update) {
       const slot = replacement(readSnapshot(version, profileKey), update);
       if (!slot) return false;
       tables.profiles.set(JSON.stringify(profileKey), copy(slot));
+      tables.players.set(revisionKey, revision() + 1);
       return true;
     },
-    write(changes, {player, version, expect, fitPlaysDigest, readHistory, replace} = {}) {
-      const entries = copy(changes);
+    write(entries, {player, version, expect, fitPlaysDigest, readHistory, replace, input} = {}) {
       const ownerKey = JSON.stringify('current');
       const current = tables.players.get(ownerKey);
       const existing = expect && rows(version);
-      checkBase(expect, current, existing, tables.players.get(JSON.stringify('accounts')));
+      checkImport(input, existing, tables.plays.size, revision());
+      checkBase(expect, current, existing, tables.players.get(JSON.stringify('accounts')), revision());
       if (player) checkOwner(current, player);
       // Validate before changing either the owner or the stored rows.
       for (const entry of entries) {
@@ -305,8 +371,14 @@ function memoryBackend(name) {
         if (value === null) tables[table].delete(JSON.stringify(key));
         else tables[table].set(JSON.stringify(key), value);
       }
+      if (replace || (player && !current) || changesArchive(entries))
+        tables.players.set(revisionKey, revision() + 1);
     },
-    clear() { for (const table of TABLES) tables[table].clear(); },
+    clear() {
+      const next = revision() + 1;
+      for (const table of TABLES) tables[table].clear();
+      tables.players.set(revisionKey, next);
+    },
   };
 }
 
@@ -370,42 +442,62 @@ function changeBus(name, persistent) {
 export async function openProfileStore(options = {}) {
   const name = nonempty(options.name ?? DB_NAME, '数据库名');
   const modelVersion = nonempty(options.modelVersion ?? 'v5', '模型版本');
-  // Older tabs refit on every solver mismatch. Keep their model-only key
-  // as a migration source and share the underlying plays and ratings.
+  // Cached pages may only supply the fallback key.
+  const readOnly = !!(options.preview || options.fallback || options.readOnly ||
+    /(?:^|\/)(?:future-plugin-r1|preview|fallback)$/i.test(modelVersion));
+  // The old model-only key remains a migration source.
   const profileKey = [modelVersion, SOLVER_VERSION];
-  // Only the frozen s17 release owns this namespace. Preview parameters
-  // and future weights retain their own model-bound compound keys.
+  // Only the frozen s17 release owns this namespace.
   const s17 = modelVersion === 's17-da70da5a/e86e7802cd6ab1f8ab5c9a27a84062ccbd4bca3e47a98add928f80cc581980f2';
   const localKey = ([,md5,tick]) => 'v5-s17:' + md5 + ':' + tick / 100;
-  let db;
+  let db, openWarning;
   try {
     const factory = 'indexedDB' in options ? options.indexedDB : globalThis.indexedDB;
-    if (factory) db = await openDatabase(factory, name);
-  } catch { /* Private browsing or a blocked origin. Expose persistent=false. */ }
-  const backend = db ? indexedBackend(db) : memoryBackend(name);
-  const bus = changeBus(name, Boolean(db));
+    if (factory) {
+      const connection = await openDatabase(factory, name);
+      // Fence off v1 even when the first upgraded page is a preview.
+      if (readOnly) connection.close();
+      else db = connection;
+    }
+  } catch (error) {
+    // Preserve the session-only fallback for private browsing and blocked origins.
+    if (error?.code === 'V5_DB_BLOCKED') openWarning = error.message;
+  }
+  const backend = db ? indexedBackend(db) : memoryBackend(readOnly ? null : name);
+  const bus = changeBus(readOnly ? null : name, Boolean(db));
   const subscribers = new Set();
   const dispatch = event => { for (const fn of subscribers) fn(event); };
   bus.listeners.add(dispatch);
   let closed = false;
   function guard() { if (closed) throw new Error('本机档案已关闭'); }
+  function guardWrite(source) {
+    guard();
+    if (readOnly || source?.preview || source?.fallback)
+      throw new Error('备用预览只读，刷新页面恢复正式参数后再试。');
+  }
   async function readOne(table, key) {
     guard();
     return (await backend.read(table, [key]))[0];
   }
-  async function saveSnapshot({player, accounts, replace = false, plays = [], profile, expect, fitPlaysDigest}) {
-    guard();
+  async function saveSnapshot(data) {
+    guardWrite(data);
+    // Check and persist the same private snapshot, including delayed IDB writes.
+    data = copy(data);
+    const {player, accounts, replace = false, plays = [], profile, expect, fitPlaysDigest, ratings = []} = data;
     for (const play of plays) checkRating(play.rating);
-    if (profile !== undefined) bus.profileEpoch++;
+    // Catch legacy null merges while allowing chart-only rechecks.
+    const input = replace || data.hasScoreDb || 'integrity' in data || (accounts && profile === null)
+      ? {...data, plays} : undefined;
+    if (input && !expect) throw staleProfile();
     const owner = player?.trim();
     const changes = plays.map(play => [
       'plays', [modelVersion, nonempty(play.id, '成绩编号')], {modelVersion, play},
     ]);
-    // Only an import bound to the observed owner and account list may
-    // change the display name. Plain setPlayer/saveSnapshot stay strict.
+    // Only a checked account import can change the owner.
     if (accounts || replace) {
-      if (!owner || !accounts?.length || !expect || !('accounts' in expect) ||
-          (replace && (!plays.length || profile === undefined))) throw staleProfile();
+      if (!owner || !accounts?.length || !expect || !('accounts' in expect)) throw staleProfile();
+      if (replace && (!plays.length || profile == null))
+        throw new Error('没有可用的拟合结果，已保留原档案。');
       changes.push(['players', 'current', owner], ['players', 'accounts', accounts]);
     }
     if (profile === null) {
@@ -413,23 +505,25 @@ export async function openProfileStore(options = {}) {
     } else if (profile !== undefined) {
       changes.push(['profiles', profileKey, profile]);
     }
-    // Imports supply the fitted fingerprint and check the base atomically.
-    // Direct saves must derive it after the upserts, or verify a nonempty base.
+    // Direct saves derive the fingerprint after upserts.
     const readHistory = profile != null && (
       (fitPlaysDigest == null && (plays.length > 0 || profile.count != null)) ||
       (profile.count > 0 && !plays.length && !expect?.hadPlays));
+    for (const entry of ratings) changes.push(ratingChange(entry));
+    if (profile !== undefined) bus.profileEpoch++;
     await backend.write(changes, {player:accounts ? undefined : owner, version:modelVersion, expect,
-      fitPlaysDigest, readHistory, replace});
+      fitPlaysDigest, readHistory, replace, input});
     bus.emit({type:'save', modelVersion, ...(replace ? {replaced:true} : {})});
   }
+  function ratingChange({md5, rate, rating}) {
+    checkRating(rating);
+    const key = ratingKey(modelVersion, md5, rate);
+    const local = s17 && rating?.screened && rating.source === 'unranked';
+    return ['ratings', local ? localKey(key) : key, rating];
+  }
   async function putRatings(entries) {
-    guard();
-    await backend.write(entries.map(({md5, rate, rating}) => {
-      checkRating(rating);
-      const key = ratingKey(modelVersion, md5, rate);
-      const local = s17 && rating?.screened && rating.source === 'unranked';
-      return ['ratings', local ? localKey(key) : key, rating];
-    }));
+    guardWrite();
+    await backend.write(copy(entries).map(ratingChange));
   }
   async function getRatings(entries) {
     guard();
@@ -447,7 +541,7 @@ export async function openProfileStore(options = {}) {
   }
   const getProfile = async () => (await getSnapshot()).profile;
   async function replaceProfile(update) {
-    guard();
+    guardWrite();
     const written = await backend.replaceProfile(modelVersion, profileKey, update);
     if (written) {
       bus.profileEpoch++;
@@ -456,17 +550,17 @@ export async function openProfileStore(options = {}) {
     return written;
   }
   return {
-    persistent: Boolean(db), modelVersion,
+    persistent: Boolean(db), modelVersion, readOnly, openWarning,
     get solverIsolation() { return SOLVER_VERSION; },
     withProfileLock:bus.withProfileLock,
     playsSummary,
     getPlayer: () => readOne('players', 'current'),
     getAccounts: () => readOne('players', 'accounts'),
+    getRevision: async () => (await readOne('players', 'revision')) ?? 0,
     setPlayer: player => saveSnapshot({player}),
     getProfile, getSnapshot,
     async saveProfile(profile, options) {
-      // saveSnapshot advances the epoch before its first await. Deletion can
-      // therefore run inside the caller's lock and invalidate a pending fit.
+      // Deletion invalidates pending fits before the first await.
       if (profile === null || options?.expected === undefined) return saveSnapshot({profile});
       const expected = digest(options.expected);
       await replaceProfile(current => {
@@ -475,15 +569,12 @@ export async function openProfileStore(options = {}) {
       });
     },
     async refitIfNeeded(needsFit, fit) {
-      guard();
-      // A cached importer can pass the predictor predicate straight through.
-      // This store owns an isolated slot even when that caller predates it.
+      guardWrite();
       const required = saved => needsFit(saved, {isolated:true}) || saved?.solverVersion === 'stale-plays';
       return bus.withProfileLock(async () => {
         const startEpoch = bus.profileEpoch;
         if (db && !globalThis.navigator?.locks) {
-          // Without a cross-tab lock, run the synchronous upgrade entirely
-          // inside the live readwrite transaction.
+          // Upgrade synchronously inside the transaction.
           let reload = false;
           const written = await replaceProfile((saved, plays) => {
             if (bus.profileEpoch !== startEpoch) return;
@@ -504,6 +595,7 @@ export async function openProfileStore(options = {}) {
       });
     },
     async listPlays() { guard(); return backend.plays(modelVersion); },
+    async countPlays() { guard(); return backend.countPlays(); },
     putPlays: plays => saveSnapshot({plays}),
     saveSnapshot,
     async getRating(md5, rate) { return (await getRatings([{md5, rate}]))[0]; },
@@ -517,10 +609,9 @@ export async function openProfileStore(options = {}) {
       return JSON.stringify(exportAnonymousProfile(profile), null, 2);
     },
     async clear() {
-      guard();
+      guardWrite();
       bus.profileEpoch++;
-      // Serialize with the multi-step read/fit/write in v5-import.js. A fit
-      // already in progress must finish before its source history is erased.
+      // Finish in-flight fits before clearing their history.
       await bus.withProfileLock(() => backend.clear());
       bus.emit({type: 'clear', modelVersion});
     },

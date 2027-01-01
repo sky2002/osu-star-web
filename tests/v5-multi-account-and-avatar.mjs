@@ -376,6 +376,7 @@ if (process.env.V5_PLAYWRIGHT_MODULE) test('Chrome avatar and account controls s
   const ctx = await browser.newContext({locale:'zh-CN', viewport:{width:1280, height:900}});
   ctx.setDefaultTimeout(15000);
   const origin = 'http://localhost', errors = [], requests = [];
+  let preview = false;
   const types = {js:'text/javascript', mjs:'text/javascript', html:'text/html; charset=utf-8',
     css:'text/css', json:'application/json', wasm:'application/wasm'};
   await ctx.route('**/*', async route => {
@@ -384,6 +385,8 @@ if (process.env.V5_PLAYWRIGHT_MODULE) test('Chrome avatar and account controls s
     const file = new URL(path, docs);
     if (url.origin !== origin || !file.href.startsWith(docs.href)) return route.abort();
     requests.push(path);
+    if (preview && path.endsWith('/frozen_v5_plugin_params.json'))
+      return route.fulfill({body:'{}', contentType:types.json});
     const body = await readFile(file).catch(() => null);
     if (!body) return route.fulfill({status:404});
     await route.fulfill({body, contentType:types[path.split('.').pop()] ?? 'application/octet-stream'});
@@ -454,6 +457,9 @@ if (process.env.V5_PLAYWRIGHT_MODULE) test('Chrome avatar and account controls s
   await journal.check('#players [value="D"]');
   await journal.check('#choose-replace');
   await journal.click('#choose-confirm');
+  await journal.waitForSelector('#confirm-replace[open]');
+  assert.match(await journal.innerText('#replace-summary'), /原档共 5 局.*完整 1 局.*可拟合 1 局.*待匹配 0 局/);
+  await journal.click('#replace-approve');
   await synced('D');
   await main.reload({waitUntil:'networkidle'});
   assert.equal(await main.innerText('#account'), 'D');
@@ -464,5 +470,50 @@ if (process.env.V5_PLAYWRIGHT_MODULE) test('Chrome avatar and account controls s
   await main.click('#choose-confirm');
   await synced('D (#98) + D (#99)');
   assert.match(await main.getAttribute('[data-profile]', 'title'), /2 \/ 2/);
+
+  // Preserve every key in the real origin, including solver slots and ratings.
+  const snapshot = () => main.evaluate(() => new Promise((resolve, reject) => {
+    const open = indexedDB.open('osu-star-v5-local');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction([...db.objectStoreNames]);
+      const reads = [...db.objectStoreNames].map(name => {
+        const table = tx.objectStore(name);
+        return [name, table.getAllKeys(), table.getAll()];
+      });
+      tx.oncomplete = () => {
+        db.close();
+        resolve(reads.map(([name, keys, values]) => [name, keys.result, values.result]));
+      };
+      tx.onabort = () => reject(tx.error);
+    };
+  }));
+  const before = await snapshot();
+  const file = {name:'scores.db', mimeType:'application/octet-stream',
+    buffer:Buffer.from(await stable(['E'], ['E', at + 1]).arrayBuffer())};
+  await main.setInputFiles('#history-files', {...file, buffer:file.buffer.subarray(0, -1)});
+  await main.waitForFunction(() => document.querySelector('#status').textContent.includes('已保留原档案'));
+  assert.ok(!await main.isVisible('#choose'));
+  assert.deepEqual(await snapshot(), before);
+  // Ignore this context's warm CacheStorage to exercise calibration failure
+  // across reloads while the other tabs still have a live official handle.
+  preview = true;
+  for (const tab of [pp, journal, main]) {
+    await tab.addInitScript(() => Object.defineProperty(window, 'caches', {value:undefined}));
+    await tab.reload({waitUntil:'networkidle'});
+    assert.match(await tab.innerText('#account'), /只读/);
+    for (const selector of ['#profile [data-history]', '#history-folder', '#clear', '#choose-replace',
+      ...(tab === journal ? ['#choose-files', '#folder', '#retry'] : tab === main ? ['#manual'] : [])])
+      assert.ok(await tab.isDisabled(selector), selector);
+    await tab.setInputFiles('#history-files', file);
+    assert.match(await tab.innerText('#status'), /只读/);
+    assert.ok(!await tab.isVisible('#choose'));
+    assert.deepEqual(await snapshot(), before);
+  }
+  preview = false;
+  for (const tab of tabs) await tab.reload({waitUntil:'networkidle'});
+  await synced('D (#98) + D (#99)');
+  assert.deepEqual(await snapshot(), before);
   assert.deepEqual(errors, []);
 });

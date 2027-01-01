@@ -117,23 +117,30 @@ test('IndexedDB opens exactly four stores and does not announce a failed commit'
       return {createIndex(index, key) { assert.deepEqual([name, index, key], ['plays', 'byModel', 'modelVersion']); }};
     },
     transaction(tables, mode) {
-      assert.deepEqual([tables, mode], [['profiles'], 'readwrite']);
+      assert.deepEqual([tables, mode], [['profiles','players'], 'readwrite']);
+      const requests = [];
       const tx = {
-        objectStore: () => ({put(value, key) {
+        objectStore: name => name === 'players' ? {
+          get(key) { const req = {key}; requests.push(req); return req; },
+          put(value, key) { assert.deepEqual([key, value], ['revision', 1]); },
+        } : ({put(value, key) {
           writes++;
           assert.deepEqual(key, ['v5', SOLVER_VERSION]);
           assert.deepEqual(value, {__v5ProfileSlot:1, profile:{level:9}, legacy:null, plays:null});
         }}),
         error: new Error('quota'),
       };
-      queueMicrotask(() => tx.onabort());
+      queueMicrotask(() => {
+        for (const req of requests) req.onsuccess?.();
+        tx.onabort();
+      });
       return tx;
     },
     close() {},
   };
   const indexedDB = {
     open(name, version) {
-      assert.deepEqual([name, version], [DB_NAME, 1]);
+      assert.deepEqual([name, version], [DB_NAME, 2]);
       const req = {result: db};
       queueMicrotask(() => { req.onupgradeneeded(); req.onsuccess(); });
       return req;
@@ -295,7 +302,7 @@ for (const previous of [true, false]) {
         assert.deepEqual(await profileRow(db, 'v5'), ghost);
       } else {
         await assert.rejects(pending, {message:'本机档案已更新，请基于最新档案重新校准。'});
-        assert.deepEqual(transactions, [{names:['profiles', 'plays'], mode:'readwrite'}]);
+        assert.deepEqual(transactions, [{names:['profiles', 'plays', 'players'], mode:'readwrite'}]);
         assert.deepEqual(profileWrites, []);
       }
       assert.equal(await profileRow(db, ['v5', SOLVER_VERSION]), null);

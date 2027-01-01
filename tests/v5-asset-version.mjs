@@ -117,7 +117,9 @@ test('The chart, Dan references, journal and PP scoring modules share the releas
   for (const [file, ...dependencies] of [
     ['js/v5/app.js', './model/dan-references-v5.json', './rates.js', './acc-curve.js', './chart-retry.js',
       './retry-predictor.js', './plots.js', './manual.js', './pack-nav.js', './ui.js', './catalog-retry.js'],
-    ['js/v5/ui.js', './worker-client.js', './profile-store.js', '../../tizhi/js/v5-import.js'],
+    ['js/v5/ui.js', './worker-client.js', './profile-store.js', './history-ui.js', '../../tizhi/js/v5-import.js'],
+    ['js/v5/profile-store.js', './rating-kind.js'],
+    ['js/v5/history-ui.js', './ui.js'],
     ['js/v5/pack-nav.js', './ui.js'],
     ['js/v5/catalog.js', './catalog-retry.js'],
     ['js/v5/acc-curve.js', './rates.js'],
@@ -125,7 +127,8 @@ test('The chart, Dan references, journal and PP scoring modules share the releas
     ['js/v5/plots.js', './rates.js', './ui.js'],
     ['js/v5/manual.js', './rates.js', './ui.js', '../../tizhi/js/v5-import.js'],
     ['js/v5/worker-client.js', './worker.js'],
-    ['js/v5/worker.js', './worker-files.js', './catalog.js', './catalog-retry.js', './legacy.js', './spark.js'],
+    ['js/v5/worker.js', './worker-files.js', './catalog.js', './catalog-retry.js', './legacy.js', './spark.js',
+      './worker-total.js', './worker-pool.js', '../../tizhi/js/v5-import-reader.js'],
     ['js/v5/legacy.js', './spark.js'],
     ['js/v5/spark.js', './model/weights_v5_spark_fp32.bin'],
     ['js/v5/worker-files.js', '../../tizhi/js/v5-dan5-catalog.js'],
@@ -136,7 +139,11 @@ test('The chart, Dan references, journal and PP scoring modules share the releas
     ['tizhi/js/v5-calibration-panel.js', '../../js/v5/ui.js', './v5-calibration.js'],
     ['tizhi/js/v5-chart-name.js', '../../js/v5/ui.js'],
     ['tizhi/js/v5-chart-flags.js', '../../js/v5/catalog-retry.js'],
-    ['tizhi/js/v5-import.js', './v5-chart-flags.js', './v5-calibration.js'],
+    ['tizhi/js/v5-import.js', './v5-chart-flags.js', './v5-calibration.js', './v5-import-worker.js', './v5-import-reader.js',
+      '../../js/v5/rating-kind.js'],
+    ['tizhi/js/v5-import-worker.js', './v5-import-reader.js'],
+    ['tizhi/js/v5-import-reader.js', './v5-lazer.js', './collector-zip.js'],
+    ['tizhi/js/v5-lazer.js', './scores-db.js', './lzma.js', './osr-parser.js'],
     ['tizhi/js/v5-journal.js', './v5-dan5-panel.js', './v5-import.js', './v5-chart-flags.js',
       './v5-chart-name.js', './v5-calibration-panel.js', '../../js/v5/ui.js'],
     ['tizhi/js/v5-dan5-panel.js', './v5-dan5-catalog.js', './v5-chart-flags.js', './v5-chart-name.js',
@@ -147,7 +154,7 @@ test('The chart, Dan references, journal and PP scoring modules share the releas
     ['tizhi/js/v5-unranked.js', './v5-unranked-worker.js', './v5-unranked-scan.js', '../../js/v5/catalog-retry.js',
       '../../js/v5/worker-client.js', './v5-import.js', './v5-chart-flags.js'],
     ['tizhi/js/v5-unranked-worker.js', './v5-unranked-scan.js'],
-    ['tizhi/js/v5-unranked-scan.js', './v5-dan5-catalog.js', '../../js/v5/catalog-retry.js'],
+    ['tizhi/js/v5-unranked-scan.js', './v5-dan5-catalog.js', '../../js/v5/catalog-retry.js', './scores-db.js', './osr-parser.js'],
     ['pp/app.js', './history.js', './worker.js', '../js/v5/ui.js'],
     ['pp/history.js', '../js/v5/retry-predictor.js', './ratio.js', '../js/pp-math.js'],
     ['pp/ratio.js', '../js/v5/rates.js', '../js/v5/catalog-retry.js'],
@@ -156,6 +163,9 @@ test('The chart, Dan references, journal and PP scoring modules share the releas
     ['pp/worker.js', './recommend.js', '../js/v5/retry-predictor.js', './ratio.js', '../js/pp-math.js'],
   ]) {
     const urls = [...read(file).matchAll(/['"](\.\.?\/[^'"\s]+)['"]/g)].map(match => match[1]);
+    for (const url of urls) {
+      if (url.includes('?v=')) assert.ok(url.endsWith(stamp), file + ' → ' + url);
+    }
     for (const dependency of dependencies) {
       assert.ok(statSync(new URL(dependency, new URL(file,docs))).isFile(), file + ' → ' + dependency);
       const refs = urls.filter(url => url.split('?')[0] === dependency);

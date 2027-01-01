@@ -320,9 +320,11 @@ test('replacing an account cancels its pending scan before an old .osb can exclu
     ...ctx, checkpoint() { paused.resolve(); return resume.promise; },
   });
   await paused.promise;
-  const next = await importHistory([scores([{...play, player:'New'}])], {
+  // Keep the local chart pending, alongside a verified play that permits replacement.
+  const next = await importHistory([scores([{...play, player:'New'}, {...row(w8, 1, 1, 454), player:'New'}])], {
     ...ctx, choosePlayer:() => ({players:['New'], mode:'replace'}),
   });
+  assert.deepEqual([next.matched, next.pending], [1, 1]);
   resume.resolve();
   const result = await job;
   assert.deepEqual(await ctx.store.listPlays(), next.plays);

@@ -90,6 +90,12 @@ export function useProfile(store, owner, file, automatic = false) {
 // restores the previous source, including any calibration attached to it.
 export function useDatabase(store, owner, profile, summary, { refit = false } = {}) {
   if (!account(owner) || !settings(store).precisionMode) throw Error('请先登录并开启精准预测模式。');
+  const { integrity, stopOffset, completeCount, fitCount, pendingCount } = summary ?? {};
+  if (!profile || integrity !== 'complete' || stopOffset !== null || summary.damagedCount || !Number.isSafeInteger(fitCount) ||
+      fitCount <= 0 || fitCount !== summary.matched || !Number.isSafeInteger(pendingCount) ||
+      pendingCount < 0 || completeCount !== fitCount + pendingCount || completeCount > summary.total) {
+    throw Error('成绩库不完整或没有可拟合的成绩，原档案没动。');
+  }
   const clean = parseProfile(JSON.stringify(profile));
   const { kind, total, matched, lastPlayUtcMs, peakTheta, peakIndex, peakDate, unranked = 0, refined = 0 } = summary ?? {};
   if (!['stable', 'lazer'].includes(kind) || !Number.isSafeInteger(total) || total < matched ||
@@ -100,7 +106,7 @@ export function useDatabase(store, owner, profile, summary, { refit = false } = 
       (clean.peakStarPub != null && clean.peakStarPub !== publicLevel(peakTheta))) {
     throw Error('成绩库摘要无效，请重新读取。');
   }
-  const counts = { kind, total, matched, lastPlayUtcMs, peakTheta };
+  const counts = { kind, total, matched, lastPlayUtcMs, peakTheta, integrity, stopOffset, completeCount, fitCount, pendingCount };
   if (peakIndex != null || peakDate != null) {
     if (!Number.isSafeInteger(peakIndex) || peakIndex < 0 || peakIndex >= clean.player.nodes ||
         typeof peakDate !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(peakDate) ||
@@ -109,15 +115,14 @@ export function useDatabase(store, owner, profile, summary, { refit = false } = 
     }
     Object.assign(counts, { peakIndex, peakDate });
   }
-  const key = calibrationKey(owner, true);
-  const cal = refit && readCalibration(store, key);
+  const cal = refit && readCalibration(calibrationSlot(store, owner, true));
   // A supplement to the open database keeps the player's calibration, but
   // recalculates its level offset against the newly fitted axes and slope.
-  if (cal) writeCalibration(store, key, { ...cal, base: clean.player, peakTheta }, cal.calibratedAt);
-  else if (store.get(key)) store.set(key, null);
+  const calibration = cal ? prepareCalibration({ ...cal, base: clean.player, peakTheta }, cal.calibratedAt) : null;
   if (unranked) counts.unranked = unranked;
   if (refined) counts.refined = refined;
-  store.set(databaseKey(owner), { source: 'database', profile: clean, summary: counts });
+  // Replace the fit and its calibration with one atomic localStorage write.
+  store.set(databaseKey(owner), { source: 'database', profile: clean, summary: counts, calibration }, { strict: true });
 }
 
 function database(store, owner, opts) {
@@ -153,8 +158,8 @@ export function recordResult(store, row, { star_hm, s, v }, { calibrationOnly = 
   const { owner, id, at, acc, checksum: md5, rate, fingerprint, observedAt } = row;
   if (!owner) return false;
   const opts = settings(store);
-  const calKey = calibrationKey(owner, !!database(store, owner, opts));
-  const cal = readCalibration(store, calKey);
+  const slot = calibrationSlot(store, owner, !!database(store, owner, opts));
+  const cal = readCalibration(slot);
   // A second overlay may see the third result after the session closed.
   if (cal?.mode === 'auto' && cal.samples.some(x => samePlay(x, row))) return false;
   if (!cal?.active && (calibrationOnly || !opts.autoRecord || row.calibrationOnly)) return false;
@@ -165,13 +170,13 @@ export function recordResult(store, row, { star_hm, s, v }, { calibrationOnly = 
         at < cal.startedAt - DUPLICATE_MS) return false;
     const sample = { acc, star_hm, s, v, id, at, observedAt, fingerprint };
     const samples = [...cal.samples, sample];
-    writeCalibration(store, calKey, { ...cal, samples, active: samples.length < 3 }, Date.now());
+    writeCalibration(slot, { ...cal, samples, active: samples.length < 3 }, Date.now());
     return () => {
-      const current = readCalibration(store, calKey);
+      const current = readCalibration(slot);
       if (current?.mode !== 'auto' || current.startedAt !== cal.startedAt) return;
       const kept = current.samples.filter(x => x.id !== id || x.at !== at);
       if (kept.length === current.samples.length) return;
-      writeCalibration(store, calKey, { ...current, active: true, samples: kept }, cal.calibratedAt);
+      writeCalibration(slot, { ...current, active: true, samples: kept }, cal.calibratedAt);
     };
   }
   const item = { id, at, acc, md5, rate, fingerprint, observedAt, star_hm, s, v };
@@ -196,8 +201,27 @@ export function addScore(store, row, chart) {
   return !!recordResult(store, row, chart);
 }
 
-function readCalibration(store, key, params = DEFAULT_PARAMS) {
-  const cal = store.get(key);
+// Earlier installs store database calibration in a separate key. Keep using
+// it until a successful import, and let an explicit null supersede it.
+function calibrationSlot(store, owner, db) {
+  const key = calibrationKey(owner, db);
+  const snapshot = () => db && store.get(databaseKey(owner));
+  return {
+    get() {
+      const current = snapshot();
+      return current && Object.hasOwn(current, 'calibration') ? current.calibration : store.get(key);
+    },
+    set(calibration) {
+      const current = snapshot();
+      if (current && Object.hasOwn(current, 'calibration')) {
+        store.set(databaseKey(owner), { ...current, calibration }, { strict: true });
+      } else store.set(key, calibration);
+    },
+  };
+}
+
+function readCalibration(slot, params = DEFAULT_PARAMS) {
+  const cal = slot.get();
   if (!cal || cal.paramsVersion !== params?.version || !['auto', 'manual', 'offset'].includes(cal.mode) ||
       !Array.isArray(cal.samples) || cal.samples.length > 3 || !Number.isFinite(cal.peakTheta) ||
       !Number.isFinite(cal.theta_now) || !Number.isFinite(cal.deltaLevel) ||
@@ -206,14 +230,18 @@ function readCalibration(store, key, params = DEFAULT_PARAMS) {
   return cal;
 }
 
-function writeCalibration(store, key, cal, time) {
+function prepareCalibration(cal, time) {
   const { base, samples, mode, peakTheta, offset } = cal;
   const player = mode === 'offset' ? offsetPlayer(base, offset)
     : samples.length ? recalibrate(base, samples) : base;
   const deltaLevel = publicLevel(player.theta) - publicLevel(peakTheta);
-  const next = { ...cal, theta_now: player.theta, deltaLevel,
+  return { ...cal, theta_now: player.theta, deltaLevel,
     calibratedAt: samples.length || mode === 'offset' ? time : null };
-  store.set(key, next);
+}
+
+function writeCalibration(slot, cal, time) {
+  const next = prepareCalibration(cal, time);
+  slot.set(next);
   return next;
 }
 
@@ -230,7 +258,7 @@ export function setCalibration(store, owner, { mode, samples = [], offset = 0 },
       manual.push(star_hm == null ? { acc, star_pub } : { acc, star_hm, v, s });
     }
   }
-  return writeCalibration(store, calibrationKey(owner, profile.source === 'database'), {
+  return writeCalibration(calibrationSlot(store, owner, profile.source === 'database'), {
     paramsVersion: DEFAULT_PARAMS.version, mode, active: mode === 'auto', startedAt: now,
     base: profile.calibration?.base ?? profile.player, peakTheta: profile.peakTheta,
     // Imported and database snapshots keep their own immutable peak metadata.
@@ -240,18 +268,18 @@ export function setCalibration(store, owner, { mode, samples = [], offset = 0 },
 }
 
 export function resetCalibration(store, owner) {
-  if (owner) store.set(calibrationKey(owner, !!database(store, owner, settings(store))), null);
+  if (owner) calibrationSlot(store, owner, !!database(store, owner, settings(store))).set(null);
 }
 
 export function calibrating(store, owner) {
-  return !!owner && !!readCalibration(store, calibrationKey(owner, !!database(store, owner, settings(store))))?.active;
+  return !!owner && !!readCalibration(calibrationSlot(store, owner, !!database(store, owner, settings(store))))?.active;
 }
 
 export function finishCalibration(store, owner) {
   if (!owner) return;
-  const key = calibrationKey(owner, !!database(store, owner, settings(store)));
-  const cal = readCalibration(store, key);
-  if (cal?.active) store.set(key, cal.samples.length ? { ...cal, active: false } : null);
+  const slot = calibrationSlot(store, owner, !!database(store, owner, settings(store)));
+  const cal = readCalibration(slot);
+  if (cal?.active) slot.set(cal.samples.length ? { ...cal, active: false } : null);
 }
 
 export function activeProfile(store, owner, params = DEFAULT_PARAMS) {
@@ -279,7 +307,7 @@ export function activeProfile(store, owner, params = DEFAULT_PARAMS) {
       }
     } catch { /* An old or corrupted snapshot cannot override local results. */ }
   }
-  const cal = readCalibration(store, calibrationKey(owner, view.source === 'database'), params);
+  const cal = readCalibration(calibrationSlot(store, owner, view.source === 'database'), params);
   let peak = view.summary;
   // A 0.5.0 local calibration saved the peak level without its date.
   // Recover that date only when the recorded plays still reproduce the fit.

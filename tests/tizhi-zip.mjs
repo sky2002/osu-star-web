@@ -3,7 +3,7 @@ import test from 'node:test';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {zipSync,strToU8} from '../docs/vendor/fflate/fflate.mjs';
+import {Zip,ZipPassThrough,zipSync,strToU8} from '../docs/vendor/fflate/fflate.mjs';
 vm.runInThisContext(fs.readFileSync(new URL('../docs/tizhi/js/collector-zip.js',import.meta.url),'utf8'));
 const TZ=globalThis.TZ;
 function object(kind,bytes){return {bytes,meta:{kind,size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')}};}
@@ -16,6 +16,31 @@ const b=object('beatmap',strToU8('osu file format v14\r\n// 中文 fixture\n'.re
 test('stored and deflated Blob/Uint8Array inputs preserve manifest order and binary bytes',async()=>{
   for(const level of [0,6]){const raw=archive(manifest([b,r]),[r,b],level);for(const input of [raw,new Blob([raw])])await check(await TZ.openCollectorZip(input),[b,r]);}
   // Kills stored-only decoding, reversed kinds and ZIP-order output.
+});
+test('only a verified ordinary directory gets the non-collector exemption',async()=>{
+  const empty=zipSync({}), skin=zipSync({'皮肤/skin.ini':strToU8('[General]')});
+  for (const raw of [empty,skin]) await assert.rejects(TZ.openCollectorZip(raw),{code:'NOT_COLLECTOR_ZIP'});
+  const forged=Buffer.concat([Buffer.of(1),empty]);
+  forged.writeUInt32LE(1,17);
+  skin[30]^=1;
+  for (const raw of [forged,skin]) await assert.rejects(TZ.openCollectorZip(raw),{code:'INCOMPLETE_COLLECTOR'});
+});
+test('stored streaming ZIPs use the directory CRC even with zero local fields and a data descriptor',async()=>{
+  const chunks=[];
+  const zip=new Zip((error,chunk)=>{assert.ifError(error);chunks.push(chunk);});
+  for (const [name,bytes] of [['manifest.json',strToU8(JSON.stringify(manifest([r])))],['objects/'+r.meta.sha256,r.bytes]]) {
+    const file=new ZipPassThrough(name);
+    zip.add(file);
+    file.push(bytes,true);
+  }
+  zip.end();
+  const raw=Buffer.concat(chunks);
+  assert.ok(raw.readUInt16LE(6)&8);
+  assert.equal(raw.readUInt32LE(14),0);
+  await check(await TZ.openCollectorZip(raw),[r]);
+  const directory=raw.readUInt32LE(raw.length-6);
+  raw[directory+16]^=1;
+  await assert.rejects(TZ.openCollectorZip(raw),{code:'INCOMPLETE_COLLECTOR',message:/CRC32/});
 });
 test('a later SHA or size mismatch rejects the whole archive',async()=>{
   const changed=b.bytes.slice();changed[0]^=255;

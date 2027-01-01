@@ -29,7 +29,7 @@ export function createDbPanel({ store, refresh }) {
   const pick = $('dbPick'), input = $('dbFile'), reload = $('dbReload'), drop = $('dbDrop');
   const choose = $('dbChoose'), account = $('dbAccount'), apply = $('dbApply');
   const merge = $('dbMerge'), checks = $('dbChecks'), combined = $('dbCombined');
-  let owner = '', worker, previous, fitting, nativeTicket, ticket = 0;
+  let owner = '', worker, previous, fitting, nativeTicket, ticket = 0, savedCount = 0;
   let library, selected, names, applied, scanning = false, submitted = false;
   const stopping = new Map();
   let picker = typeof globalThis.showOpenFilePicker === 'function';
@@ -115,14 +115,16 @@ export function createDbPanel({ store, refresh }) {
     combined.textContent = account.hidden ? '已选 ' + names.length + ' 个账号 · ' + selected.count + ' 局' : '';
     scan.show(selected, library.kind, library.cacheFailed);
     apply.disabled = !selected?.count;
-    const action = selected ? '会把「' + selected.name + '」的成绩算进当前账号「' + owner + '」。'
+    const action = selected ? '当前账号「' + owner + '」旧档 ' + savedCount + ' 局。所选「' + selected.name +
+      '」完整 ' + (selected.count + selected.missing) + ' 局，可拟合 ' + selected.count + ' 局，待匹配 ' +
+      selected.missing + ' 局。应用后将替换精准预测档案。'
       : '请先勾上你自己的库内账号，再应用到「' + owner + '」。';
     message([...(library.warnings ?? []), action].join(' '));
   }
 
   function save(fit) {
     try { useDatabase(store, owner, fit.profile, fit.summary, { refit: applied === fit.name }); }
-    catch (error) { return fail(error.message); }
+    catch (error) { fail(error.message); return false; }
     applied = fit.name;
     fitting = null;
     clearChoices();
@@ -132,6 +134,7 @@ export function createDbPanel({ store, refresh }) {
     if ($('unranked').hidden) cancel();
     message('已更新「' + owner + '」的个人预测，档案不含原始成绩。');
     refresh();
+    return true;
   }
 
   function read(file, id, handle) {
@@ -151,7 +154,11 @@ export function createDbPanel({ store, refresh }) {
           file = null;
           return;
         }
-        if (data.type === 'error') return fail(data.message);
+        if (data.type === 'error') {
+          const detail = data.integrity === 'partial' ? ' 旧档 ' + savedCount + ' 局，已读完整 ' +
+            data.completeCount + ' 局，未替换。' + (data.stopOffset == null ? '' : '中止位置 ' + data.stopOffset + ' 字节。') : '';
+          return fail(data.message + detail);
+        }
         if (data.type === 'accounts') {
           if (!data.accounts.length) return fail('没找到能用的 4K 成绩，确认一下没选错成绩库，且打的是常规 Mod。');
           library = data;
@@ -190,9 +197,9 @@ export function createDbPanel({ store, refresh }) {
         } else if (data.type === 'done' && scanning && data.name === selected.name) {
           Object.assign(selected, data.item);
           scan.progress(data.stats, true);
-          if (data.fit) save(data.fit);
-          else message('目录里没找到能用的 4K 谱，原档案没动。确认一下是不是选对了目录，或谱面版本对不对。', true);
-          if (data.fit && !data.stats.resolved && (selected.missing || selected.custom)) {
+          if (!data.fit) return message('目录里没找到能用的 4K 谱，原档案没动。确认一下是不是选对了目录，或谱面版本对不对。', true);
+          if (!save(data.fit)) return;
+          if (!data.stats.resolved && (selected?.missing || selected?.custom)) {
             message('这次没多算出新成绩，已按现有成绩重新估算。' + (data.stats.stopped ? '' : '可以核对一下谱面目录和版本。'));
           }
         }
@@ -285,6 +292,7 @@ export function createDbPanel({ store, refresh }) {
   }
 
   function update({ owner: name, enabled, playing, summary }) {
+    savedCount = summary?.completeCount ?? summary?.matched ?? 0;
     $('dbPanel').hidden = !enabled;
     const next = enabled && !playing ? name : '';
     if (next !== owner) {

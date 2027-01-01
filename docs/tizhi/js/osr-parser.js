@@ -32,9 +32,10 @@
     state.forEach((word,i)=>digest.setUint32(i*4,word,true));
     return Array.from(new Uint8Array(digest.buffer),b=>b.toString(16).padStart(2,"0")).join("");
   }
-  function parseFrames(bytes) {
+  function parseFrames(bytes,validateOnly=false) {
     const text=decode.decode(bytes), frames=[];
-    let time=0, pos=0, raw=0;
+    const maxManiaMask=(1<<18)-1; // Two nine-key playfields.
+    let time=0, pos=0, raw=0, count=0, observable=false, wider=false;
     while (pos<text.length) {
       const comma=text.indexOf(",",pos), end=comma<0 ? text.length : comma;
       if (end-pos>256) throw Error("回放帧的字段长度无效。");
@@ -42,20 +43,26 @@
       pos=end+1;
       const index=raw++;
       if (!row || row.startsWith("-12345|")) continue;
-      if (frames.length>=1000000) throw Error("回放超过一百万帧。");
+      if (++count>1000000) throw Error("回放超过一百万帧。");
       const fields=row.split("|");
       if (fields.length!==4 || fields.some(x=>!x.trim())) throw Error("回放帧的字段不完整。");
       const [delta,x,y,other]=fields.map(Number);
       if (!Number.isSafeInteger(delta) || !Number.isFinite(y) || !Number.isFinite(other))
         throw Error("回放帧的时间或字段有误。");
       const placeholder=index<2 && x===256 && y===-500;
-      if (!placeholder && (!Number.isInteger(x) || x<0 || x>15))
-        throw Error("回放含有四轨以外的按键。");
+      if (!placeholder) {
+        if (!Number.isInteger(x) || x<0 || x>maxManiaMask) throw Error("回放的按键字段无效。");
+        if (x>15) wider=true;
+        observable=true;
+      }
       time+=delta;
       if (!Number.isSafeInteger(time)) throw Error("回放时间超出范围。");
-      frames.push({time,keys:placeholder ? 0 : x,observable:!placeholder});
+      if (!validateOnly) frames.push({time,keys:placeholder ? 0 : x,observable:!placeholder});
     }
-    if (!frames.some(f=>f.observable)) throw Error("回放没有可用的按键帧。");
+    if (!observable) throw Error("回放没有可用的按键帧。");
+    // A valid wider mania mask is an eligibility filter, even without a key mod.
+    if (validateOnly) return !wider;
+    if (wider) throw Error("回放含有四轨以外的按键。");
     if (frames.length>=2 && frames[1].time<frames[0].time) {
       frames[1].time=frames[0].time; frames[0].time=0;
     }
@@ -67,6 +74,10 @@
   const payloads=new WeakMap();
   function decodeReplayFrames(payload) {
     return parseFrames(TZ.decodeLzma(payload));
+  }
+  // Validate the entire stream without retaining up to a million frame objects.
+  function checkReplay4K(payload) {
+    return parseFrames(TZ.decodeLzma(payload),true);
   }
   function parseReplay(input,{lazy=false}={}) {
     const r=new Reader(input), s=readScoreHeader(r);
@@ -255,5 +266,5 @@
     if (!maps.length) maps.warnings.push("谱面包中没有可用的 mania 四轨谱面。");
     return maps;
   }
-  Object.assign(TZ,{md5,parseReplay,parseMap,parseArchive,decodeReplayFrames,replayPayload:replay=>payloads.get(replay)});
+  Object.assign(TZ,{md5,parseReplay,parseMap,parseArchive,decodeReplayFrames,checkReplay4K,replayPayload:replay=>payloads.get(replay)});
 })();

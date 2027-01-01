@@ -1,14 +1,24 @@
-// Shared by both V5 previews. Journal ACC is a percentage (96.5) and times
+// Shared by all three V5 pages. Journal ACC is a percentage (96.5) and times
 // are UTC milliseconds. Native ratioV1/ratioApp are separate fractions.
 import {accountCandidates, bindAccount, displayName, localAccounts, onlineId} from './v5-accounts.js';
 import {offsetProfile} from './v5-calibration.js?v=20270101b';
 import {fitProfile, needsSolverUpgrade, SOLVER_VERSION} from '../../js/v5/personal-predictor.js';
+import {isSparkRating} from '../../js/v5/rating-kind.js?v=20270101b';
 
 const noop = () => {};
 const key = ({md5, rate}) => md5 + '@' + Math.round(rate * 100);
 const complete = r => r?.v?.length === 4 && r.v.every(Number.isFinite) && Number.isFinite(r.s) && r.s > 0;
-const usable = r => !r?.isSpark && Number.isFinite(r?.star_pub) && r.star_pub >= 0;
+const usable = r => !isSparkRating(r) && Number.isFinite(r?.star_pub) && r.star_pub >= 0;
 const matchedPlay = p => !p.incomplete && !p.excluded && !p.needsReplay && usable(p.rating);
+
+function requireWritable({store, preview, fallback}) {
+  if (preview || fallback || store.readOnly) throw Error('备用预览只读，刷新页面恢复正式参数后再试。');
+}
+
+function replacementCounts({oldCount, completeCount, fitCount, pendingCount}) {
+  return `原档共 ${oldCount} 局，本次完整 ${completeCount} 局，可拟合 ${fitCount} 局，待匹配 ${pendingCount} 局。`;
+}
+
 const needsMap = (p, needsScan) => p.source !== 'manual' && !p.incomplete &&
   (!complete(p.rating) || p.sourceKind === 'lazer-counts' ||
     (needsScan ? needsScan(p) : p.ratingSource !== 'catalog' &&
@@ -16,17 +26,17 @@ const needsMap = (p, needsScan) => p.source !== 'manual' && !p.incomplete &&
 
 function offload(data, progress = noop) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./v5-import-worker.js', import.meta.url), {type: 'module'});
-    function finish(error, result) {
+    const worker = new Worker(new URL('./v5-import-worker.js?v=20270101b', import.meta.url), {type: 'module'});
+    function finish(error, result, details) {
       worker.terminate();
-      if (error) reject(Error(error));
+      if (error) reject(Object.assign(Error(error), details));
       else resolve(result);
     }
     worker.onerror = event => finish(event.message || '本地读取没启动起来，刷新页面再试试。');
     worker.onmessageerror = () => finish('无法读取导入结果。');
     worker.onmessage = ({data}) => {
       if (data.progress) progress(data.progress);
-      else finish(data.error, data.result);
+      else finish(data.error, data.result, data);
     };
     try { worker.postMessage(data); }
     catch (error) { finish(error.message); }
@@ -94,7 +104,7 @@ async function selectPlayer(scores, owner, saved, previous, options, warnings) {
   const matches = candidates.filter(g => g.match);
   const split = candidates.some(g => g.suffix);
   const {choosePlayer} = options;
-  let chosen = owner ? matches : [candidates[0]], replace = false;
+  let chosen = owner ? matches : [candidates[0]], replace = false, oldCount = previous.length;
   // A known multi-account profile still needs the dialog to replace it
   // with a subset of the same database.
   const needsChoice = owner ? matches.length !== players.length || (options.reviewIdConflicts && accounts.length > 1)
@@ -114,8 +124,9 @@ async function selectPlayer(scores, owner, saved, previous, options, warnings) {
       g.account.name.toLowerCase() === a.name.toLowerCase()));
     const warning = split ? warnings[0] : conflict
       ? `本机存档里「${conflict.name}」的账号编号是 #${conflict.userId}。文件里有同名但不是同一个号的成绩，请核对编号再勾。` : undefined;
-    const choice = await choosePlayer(players, warning,
-      {owner, count:previous.length, details, preselected});
+    // Replacement retires every model build sharing this account.
+    if (owner && options.store.countPlays) oldCount = await options.store.countPlays();
+    const choice = await choosePlayer(players, warning, {owner, count:oldCount, details, preselected});
     const names = typeof choice === 'string' ? [choice] : Array.isArray(choice) ? choice : choice?.players;
     if (!names?.length) throw new DOMException('已取消账号选择。', 'AbortError');
     if (!Array.isArray(names) || names.some(name => typeof name !== 'string') ||
@@ -134,7 +145,7 @@ async function selectPlayer(scores, owner, saved, previous, options, warnings) {
 
   const selected = chosen.flatMap(group => bindAccount(accounts, group, replace));
   if (chosen.length < players.length) warnings.push(`已跳过其余 ${players.length - chosen.length} 个账号。`);
-  return {player:displayName(accounts), accounts, selected, replace};
+  return {player:displayName(accounts), accounts, selected, replace, oldCount};
 }
 
 // File handles live only in this page, so adding a chart in a later drop can
@@ -487,8 +498,9 @@ async function ratingsFor(rows, charts, {store, client, onProgress = noop, dan5B
       if (error.code === 'V5_ASSET' || /wasm|\.mjs|s17|fetch|404|权重|引擎未/i.test(error.message)) break;
     }
   }
-  if (save.length) await store.putRatings(save);
-  return result;
+  // Stage cache entries with the snapshot. A cancelled replacement or a
+  // failed commit must not leave even a partially populated rating cache.
+  return {ratings:result, cache:save};
 }
 
 // Protect the read/fit/write cycle across tabs. saveSnapshot also checks the
@@ -629,7 +641,8 @@ async function previousSources(plays, store) {
   return sources;
 }
 
-function mergeHistory(parsed, options, startEpoch = sessionFor(options.store).epoch) {
+async function mergeHistory(parsed, options, startEpoch = sessionFor(options.store).epoch) {
+  requireWritable(options);
   const session = sessionFor(options.store);
   const clearedError = new DOMException('档案已清除，导入已取消。', 'AbortError');
   const checkClear = () => { if (session.epoch !== startEpoch) throw clearedError; };
@@ -654,14 +667,15 @@ async function merge(parsed, options, batch) {
   // Account selection, duplicate resolution and rejudging can mutate rows.
   const scores = (parsed.scores ?? []).map(p => ({...p}));
   const chartFiles = [...(parsed.chartFiles ?? [])], warnings = [...(parsed.warnings ?? [])];
+  // Capture before the first archive read and both dialogs. A calibration
+  // in another model can change without changing any visible row or count.
+  const revision = await store.getRevision?.();
   const [current, owner, savedAccounts] = await Promise.all([store.listPlays(), store.getPlayer(), store.getAccounts?.()]);
   batch.checkClear();
-  const expect = store.playsSummary && {owner, accounts:savedAccounts, hadPlays:current.length > 0,
+  const expect = store.playsSummary && {revision, owner, accounts:savedAccounts, hadPlays:current.length > 0,
     rawCount:current.length, playsDigest:store.playsSummary(current).playsDigest, clearedError:batch.clearedError};
-  if (parsed.realm && !scores.length && !chartFiles.length && !deferred.length) {
-    return summary(current, owner, await store.getProfile(), warnings);
-  }
-  const {player, selected, accounts, replace} = await selectPlayer(scores, owner, savedAccounts, current, options, warnings);
+  const {player, selected, accounts, replace, oldCount = current.length} =
+    await selectPlayer(scores, owner, savedAccounts, current, options, warnings);
   batch.checkClear();
   if ((replace || accounts.length > 1) && !store.getAccounts) throw Error('请刷新页面后再合并或替换账号。');
   const previous = replace ? [] : current;
@@ -695,7 +709,7 @@ async function merge(parsed, options, batch) {
   addScores(rows, selected);
   const session = sessionFor(store);
   const files = replace ? new Map() : session.files;
-  const excluded = replace ? new Set() : session.excluded;
+  const excluded = new Set(replace ? [] : session.excluded);
   for (const md5 of parsed.excluded ?? []) excluded.add(md5);
   for (const play of previous) if (play.excluded) excluded.add(play.md5);
   const issues = {};
@@ -710,7 +724,7 @@ async function merge(parsed, options, batch) {
     rows.set(id, applyRejudge({...p}, {acc, total, accV2}));
     dirty.add(id);
   }
-  const ratings = await ratingsFor(rows.values(), charts, options, warnings, excluded, issues);
+  const {ratings, cache} = await ratingsFor(rows.values(), charts, options, warnings, excluded, issues);
   const sources = options.recoverSources && await previousSources(previous, store);
   const plays = [], updates = [], enriched = new Set();
   let partial = 0, filtered = 0;
@@ -772,9 +786,29 @@ async function merge(parsed, options, batch) {
   if (filtered || parsed.excluded?.size) warnings.push(`已排除变速、故事板或非四轨谱面${filtered ? '的 ' + filtered + ' 局成绩' : ''}。`);
   if (partial) warnings.push(`${partial} 局判定数与整谱不符，已跳过。`);
   if (selected.some(p => p.od != null)) warnings.push('带 DA 的回放会按原谱 OD 重算；没带回放、只按六档判定数换算时，会保留自定义判定窗的影响。');
-  if (replace && !plays.length) throw Error('所选账号没有可导入的成绩，已保留原档案。');
+  // Count only the selected, deduplicated input. Old matches must never
+  // make an all-pending file look like a successful replacement.
+  let report;
+  if (parsed.integrity && scores.length) {
+    const ids = new Set(selected.map(p => p.id));
+    let completeCount = 0, fitCount = 0;
+    for (const play of plays) {
+      if (play.incomplete || !ids.has(play.id)) continue;
+      completeCount++;
+      if (matchedPlay(play)) fitCount++;
+    }
+    report = {hasScoreDb:parsed.hasScoreDb, damagedCount:parsed.damagedCount,
+      integrity:parsed.integrity, stopOffset:parsed.stopOffset, warnings, oldCount,
+      parsedCount:parsed.completeCount, completeCount, fitCount, pendingCount:completeCount - fitCount};
+    if (replace && !fitCount)
+      throw Object.assign(Error(replacementCounts(report) + '没有可拟合的成绩，已保留原档案。'), report);
+  }
   const saved = replace ? null : await store.getProfile();
   batch.checkClear();
+  if (parsed.hasScoreDb && !report?.completeCount) {
+    warnings.push('本次没有可用的完整成绩，已保留原档案。');
+    return {...summary(current, owner, saved, warnings), ...report};
+  }
   const upgrade = store.solverIsolation === SOLVER_VERSION && needsRefit(saved);
   const bindings = selected.length && store.getAccounts ? accounts : undefined;
   if (!updates.length && ((!upgrade && saved?.history) || !plays.some(matchedPlay))) {
@@ -782,8 +816,10 @@ async function merge(parsed, options, batch) {
     // import. Do not bind accounts whose entire batch was screened out.
     const matched = bindings && selected.some(row => savedRows.has(row.id));
     if (matched && JSON.stringify(accounts) !== JSON.stringify(savedAccounts))
-      await store.saveSnapshot({player, accounts, expect});
-    return summary(plays, matched ? player : owner, saved, warnings, importedCharts, issues);
+      await store.saveSnapshot({player, accounts, expect, ratings:cache, ...report});
+    else if (cache.length) await store.putRatings(cache);
+    session.excluded = excluded;
+    return {...summary(plays, matched ? player : owner, saved, warnings, importedCharts, issues), ...report};
   }
   // Importing an unrelated pending play or an identical score must not
   // discard calibration. A changed fit needs a new historical baseline.
@@ -803,11 +839,18 @@ async function merge(parsed, options, batch) {
   const reuse = saved && !upgrade && !fitChanged && (updates.length > 0 || !!saved.calibration);
   const profile = reuse ? saved
     : await solve(plays, params, keepCalibration && saved.calibration);
+  if (replace) {
+    const counts = replacementCounts(report);
+    if (!profile || profile.count !== report.fitCount)
+      throw Object.assign(Error(counts + '拟合未完成，已保留原档案。'), report);
+    if (options.confirmReplace && !await options.confirmReplace({...report, owner, player, counts}))
+      throw new DOMException('已取消替换。', 'AbortError');
+  }
   if (saved?.calibration && !keepCalibration) warnings.push('有效成绩变了，已自动取消之前的水平校准，按最新成绩重新估算。');
   batch.checkClear();
-  await store.saveSnapshot({player, accounts:bindings, replace, plays: updates,
-    profile: reuse ? undefined : profile, expect, fitPlaysDigest});
-  if (replace) Object.assign(session, {files, excluded});
+  await store.saveSnapshot({player, accounts:bindings, replace, plays:updates, ratings:cache,
+    profile: reuse ? undefined : profile, expect, fitPlaysDigest, ...report});
+  Object.assign(session, {files, excluded});
   // Keep a bounded working set for subsequent drops. Never retain rejected,
   // rejudged or cross-account replays, even for the current tab.
   let retained = 0;
@@ -820,11 +863,12 @@ async function merge(parsed, options, batch) {
       retained += file.size;
     }
   }
-  return summary(plays, player, profile, warnings, importedCharts, issues);
+  return {...summary(plays, player, profile, warnings, importedCharts, issues), ...report};
 }
 
 /** stable/lazer history, collector ZIPs, original charts and hashed files/. */
 export async function importHistory(files, options) {
+  requireWritable(options);
   const progress = options.onProgress ?? noop;
   progress('正在读取本地成绩…');
   const input = Array.from(files, file => /\.realm\.(bak|backup)$/i.test(file.name) && file instanceof Blob
@@ -834,7 +878,7 @@ export async function importHistory(files, options) {
     // Capture directory provenance before Chrome clones the files into the worker.
     const readOptions = {folderDb:input.some(f => f.webkitRelativePath && /^scores\.db$/i.test(f.name))};
     if (input.some(f => /\.osb$/i.test(f.name))) {
-      const {storyboardIndices} = await import('./v5-import-reader.js');
+      const {storyboardIndices} = await import('./v5-import-reader.js?v=20270101b');
       readOptions.storyboards = storyboardIndices(input);
     }
     if (input.length > 128) {
@@ -852,10 +896,45 @@ export async function importHistory(files, options) {
       readOptions.pending = plays.filter(p => needsMap(p, needsScan)).map(p => p.md5);
     }
     return typeof Worker === 'undefined'
-      ? (await import('./v5-import-reader.js')).readHistory(input, progress, readOptions)
+      ? (await import('./v5-import-reader.js?v=20270101b')).readHistory(input, progress, readOptions)
       : offload({job: 'read', files: input, options:readOptions}, progress);
   }
-  return mergeHistory(await read(), options, startEpoch);
+  let parsed;
+  try { parsed = await read(); }
+  catch (error) {
+    if (error.name === 'AbortError') throw error;
+    parsed = {integrity:'failed', hasScoreDb:error.hasScoreDb, damagedCount:error.damagedCount,
+      stopOffset:error.stopOffset ?? null, completeCount:error.completeCount ?? 0,
+      warnings:error.warnings ?? [error.message]};
+  }
+  const hasScoreDb = !!parsed?.hasScoreDb || input.some(f => /^scores\.(db|json)$/i.test(f.name) ||
+    /\.realm$/i.test(f.name) || /^client(?:_\d+)?\.realm(?!\.(?:lock|note|management)\b)/i.test(f.name));
+  // Fail closed even if an old cached Worker returned a prefix without
+  // integrity metadata. Never pass it to the picker or mutate scan state.
+  if (parsed?.integrity !== 'complete' || parsed.stopOffset !== null || parsed.damagedCount !== 0 ||
+      typeof parsed.hasScoreDb !== 'boolean' ||
+      !Array.isArray(parsed.scores) || parsed.completeCount !== parsed.scores.length) {
+    const {store} = options;
+    const oldCount = store.countPlays ? await store.countPlays() : (await store.listPlays()).length;
+    const {stopOffset = null, warnings = [], completeCount = 0} = parsed ?? {};
+    const message = `原档共 ${oldCount} 局，本次读完 ${completeCount} 局。成绩库未读完整，未匹配，已保留原档案。`;
+    throw Object.assign(Error([message, ...warnings].join(' ')), {
+      hasScoreDb, damagedCount:parsed?.damagedCount ?? 0,
+      integrity:parsed?.integrity === 'partial' ? 'partial' : 'failed', stopOffset, warnings,
+      oldCount, completeCount, fitCount:0, pendingCount:completeCount,
+    });
+  }
+  // A database with no usable scores must not be reinterpreted as a
+  // chart-only recheck, which can legitimately remove old matches.
+  if (hasScoreDb && !parsed.completeCount) {
+    const {store} = options;
+    const oldCount = store.countPlays ? await store.countPlays() : (await store.listPlays()).length;
+    const report = {hasScoreDb, integrity:'complete', stopOffset:null, warnings:parsed.warnings,
+      oldCount, completeCount:0, fitCount:0, pendingCount:0};
+    const detail = parsed.warnings?.join(' ') ?? '';
+    throw Object.assign(Error(replacementCounts(report) + '成绩库没有可用成绩，已保留原档案。' + detail), report);
+  }
+  return mergeHistory({...parsed, hasScoreDb}, options, startEpoch);
 }
 
 /** Revisit pending plays whenever the user adds charts or a catalog appears. */
@@ -864,7 +943,9 @@ export function refreshHistory(options) {
 }
 
 /** rows = [{rating, acc: 96.5, rate?, md5?, title?, version?, at?}], one to five. */
-export async function addManualPlays(rows, {store, params}) {
+export async function addManualPlays(rows, options) {
+  requireWritable(options);
+  const {store, params} = options;
   if (!Array.isArray(rows) || !rows.length || rows.length > 5) throw Error('请填写 1–5 张谱面。');
   const now = Date.now();
   const added = rows.map(({rating, acc, rate = 1, md5, title, version, at = now}, i) => {
@@ -882,7 +963,7 @@ export async function addManualPlays(rows, {store, params}) {
 
 /** Explicit sample action only. Does not accept a store or touch resident maps. */
 export async function previewDemo({params} = {}) {
-  const {demoPlays} = await import('./v5-import-reader.js');
+  const {demoPlays} = await import('./v5-import-reader.js?v=20270101b');
   const plays = await demoPlays();
   return summary(plays, plays[0].player, await solve(plays, params),
     ['模拟谱面与成绩，仅供体验，不会写入个人档案。'], [], {demo:true});

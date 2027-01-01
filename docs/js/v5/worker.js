@@ -98,7 +98,7 @@ function preparedPool(limit) {
 export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runtime,
   preparedBudgetBytes = 32 * 1024 * 1024,
   helperFactory = typeof Worker === 'function'
-    ? () => new Worker(new URL('./worker-total.js', import.meta.url), { type: 'module' }) : null,
+    ? () => new Worker(new URL('./worker-total.js?v=20270101b', import.meta.url), { type: 'module' }) : null,
   helperIdleMs,
   catalogFactory = async (options, attempt) => {
     // Browsers can remember a rejected module import for the worker's lifetime.
@@ -236,7 +236,7 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
     // writes settle. Helpers must never race those writes or fetch on a miss.
     const backend = await engine();
     job.check();
-    const compute = await (helpers ??= import('./worker-pool.js').then(({ createTotalPool }) =>
+    const compute = await (helpers ??= import('./worker-pool.js?v=20270101b').then(({ createTotalPool }) =>
       createTotalPool({ limit, runtimeOptions: { ...runtimeOptions, helperAssets }, helperFactory, helperIdleMs })
     ).catch(() => null));
     job.check();
@@ -443,7 +443,7 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
       case 'rejudge': {
         const record = charts.get(m.chartId);
         if (!record) throw needChart();
-        const { rejudgeLazer } = await import('../../tizhi/js/v5-import-reader.js');
+        const { rejudgeLazer } = await import('../../tizhi/js/v5-import-reader.js?v=20270101b');
         job.check();
         return rejudgeLazer(record.bytes, m.replays);
       }

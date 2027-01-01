@@ -51,7 +51,7 @@ test('the W19 reader and web adapter match their pinned bytes', async () => {
   }
 });
 
-test('only a Realm file loads the bridge and reader, with actionable errors on corrupt input', async t => {
+test('only a Realm file loads the raw reader, with actionable errors on corrupt input', async t => {
   const loaded = [];
   const hooks = registerHooks({load(url, options, next) {
     if (url.includes('/tizhi/js/realm-')) loaded.push(url.split('/').pop());
@@ -72,7 +72,7 @@ test('only a Realm file loads the bridge and reader, with actionable errors on c
       return true;
     });
   }
-  assert.deepEqual(loaded, ['realm-v5-adapter.mjs', 'realm-reader.mjs']);
+  assert.deepEqual(loaded, ['realm-reader.mjs']);
 });
 
 const withAssets = db => [db, new File(['unreferenced'], 'a'.repeat(64))];
@@ -183,6 +183,83 @@ test('bad score fields skip individual plays, retain Guest and still validate th
   }
   await assert.rejects(readHistory([scoreRealm([online, {mods:'[', userLink:42}])]), /成绩玩家链接/);
 });
+
+test('P0-03 a readable export cannot hide an unreadable Realm during replacement', async t => {
+  const {readHistory} = await import('../docs/tizhi/js/v5-import-reader.js');
+  const unreadable = {name:'client.realm', arrayBuffer:assert.fail};
+  assert.equal((await readHistory([unreadable])).integrity, 'failed');
+  const store = await openStore(t);
+  const ctx = {store, params, client};
+  await importHistory([scoreRealm([{name:'Old', id:71}])], ctx);
+  const before = await store.getSnapshot();
+  await assert.rejects(importHistory([unreadable, scoresJSON(2, 4)], {
+    ...ctx, choosePlayer:() => ({mode:'replace', players:['Name']}),
+  }), {integrity:'partial', stopOffset:null, completeCount:1});
+  assert.equal(await store.getPlayer(), 'Old');
+  assert.deepEqual(await store.getSnapshot(), before);
+});
+
+for (const linked of [false, true]) {
+  test(`P0-03 Realm ${linked ? 'with files/' : 'alone'} rejects damaged snapshots and mixed drops before replacing a calibrated archive`, async t => {
+    const {readHistory} = await import('../docs/tizhi/js/v5-import-reader.js');
+    const store = await openStore(t);
+    const ctx = {store, params, client, choosePlayer:assert.fail, confirmReplace:assert.fail};
+    const first = await importHistory([scoreRealm([{name:'Old', id:71}, {name:'Old', id:71}])], ctx);
+    await saveCalibration({...ctx, profile:first.profile}, -.25);
+    const snapshot = () => Promise.all([store.getPlayer(), store.getAccounts(), store.getSnapshot()]);
+    const before = await snapshot(), events = [];
+    store.subscribe(e => events.push(e.type));
+    const files = db => linked ? withAssets(db) : [db];
+    const valid = scoreRealm([online, {passed:false}, {mods:'["RD"]'}]);
+    // The records and root still fit, but the declared logical file length does not.
+    const truncated = new File([valid.slice(0, -8)], 'client.realm');
+    const changing = scoreRealm([online]);
+    const slice = changing.slice.bind(changing);
+    let headers = 0;
+    changing.slice = (start, end) => start === 0 && end === 24 && ++headers === 2
+      ? new Blob([new Uint8Array(24)]) : slice(start, end);
+    for (const [db, reason] of [[truncated, /截断/], [changing, /变化/]]) {
+      await assert.rejects(importHistory(files(db), ctx), {
+        integrity:'failed', stopOffset:null, oldCount:2, completeCount:0, fitCount:0, pendingCount:0, message:reason,
+      });
+      assert.deepEqual(await snapshot(), before);
+    }
+
+    // A sibling database failure used to be reduced to a warning in both adapters.
+    const header = Buffer.alloc(8);
+    header.writeInt32LE(20250101);
+    header.writeInt32LE(1, 4);
+    for (const [input, stopOffset] of [
+      [files(scoreRealm([online, {stats:'{'}])), null],
+      [[...files(valid), new File([header], 'scores.db')], 8],
+    ]) {
+      const parsed = await readHistory(input);
+      assert.equal(parsed.integrity, 'partial');
+      assert.equal(parsed.stopOffset, stopOffset);
+      assert.equal(parsed.completeCount, 1);
+      assert.equal(parsed.scores[0].player, 'Name');
+      await assert.rejects(importHistory(input, ctx), {
+        integrity:'partial', stopOffset, oldCount:2, completeCount:1, fitCount:0, pendingCount:1,
+      });
+      assert.deepEqual(await snapshot(), before);
+    }
+    assert.deepEqual(events, []);
+
+    // Normal eligibility filters (failed plays and unsupported mods) are not damage.
+    assert.equal((await readHistory(files(valid))).integrity, 'complete');
+    let confirmed;
+    const result = await importHistory(files(valid), {
+      ...ctx, choosePlayer:() => ({mode:'replace', players:['Name']}),
+      confirmReplace(report) { confirmed = report; return true; },
+    });
+    assert.partialDeepStrictEqual(confirmed, {
+      integrity:'complete', stopOffset:null, oldCount:2, completeCount:1, fitCount:1, pendingCount:0,
+    });
+    assert.equal(result.player, 'Name');
+    assert.equal(result.profile.count, 1);
+    assert.deepEqual(events, ['save']);
+  });
+}
 
 // One Score.Files link to a replay, independent of the optional SDK fixtures.
 function linkListRealm(format, specType, keyType, attr, specAttr = attr) {
@@ -494,7 +571,7 @@ if (root) {
     const axes = () => page.locator('#affinity-bars b').allTextContents();
     await drop(join(fixtures, 'standard.realm'), 'V5 fixture');
     await page.locator('#calibration.away').waitFor();
-    assert.deepEqual(requests.filter(r => r.path.includes('/realm-')).map(r => r.bytes), [4832, 36134]);
+    assert.deepEqual(requests.filter(r => r.path.includes('/realm-')).map(r => r.bytes), [36134]);
     assert.match(await text('#summary'), /已匹配 3 局/);
     assert.equal(await text('#level'), '3.35');
     const originalAxes = await axes();

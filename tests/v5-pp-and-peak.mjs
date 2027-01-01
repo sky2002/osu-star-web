@@ -7,6 +7,7 @@ import {pathToFileURL} from 'node:url';
 import {join} from 'node:path';
 import {gunzipSync} from 'node:zlib';
 import {scoreRealm} from './realm-fixture.mjs';
+import {replayFrames} from './fixtures/v5-scores-db.mjs';
 import {zipSync} from '../docs/vendor/fflate/fflate.mjs';
 import {
   AXES, createPriorScorer, evaluateM1, exportAnonymousProfile, fitProfile, historicalPeak,
@@ -117,7 +118,7 @@ function stableFile(name = 'scores.db', mods = 0) {
     int(3,1), int(20240501), str(md5), str('Fixture'), str('bc'.repeat(16)),
     ...[c300,c100,c50,cMax,c200,cMiss].map(n => int(n,2)),
     int(123456), int(120,2), int(0,1), int(mods), int(0,1), ticks,
-    ...(db ? [int(-1)] : [int(1),int(0,1)]), Buffer.alloc(8),
+    ...(db ? [int(-1)] : [int(replayFrames.length), replayFrames]), Buffer.alloc(8),
   ],name);
 }
 function checkPair(p, client) {

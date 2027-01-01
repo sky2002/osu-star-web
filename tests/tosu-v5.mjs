@@ -1304,12 +1304,132 @@ test('scores.db decodes Unicode, mixed trailer lengths, ticks, mods, judgement c
   const buf = stableDb(rows);
   const parsed = parseScoresDb(buf, { now });
   assert.equal(parsed.total, rows.length);
+  // Retain historical decoding, but the last zero-byte ID is ambiguous.
+  assert.equal(parsed.integrity, 'partial');
+  assert.equal(parsed.completeCount, 3);
+  assert.throws(() => matchScores(parsed), /没读全/);
   assert.equal(parsed.kind, 'stable');
   assert.deepEqual(parsed.scores.map(s => [s.player, s.rate]), [['星图', 1], ['Alice', 1.5], ['Alice', .75], ['Bob', 1]]);
   assert.equal(parsed.scores[0].at, now);
   near(parsed.scores[0].acc, 950 / 18);
   for (const bad of [buf.subarray(0, 32), Buffer.alloc(8), Buffer.concat([buf, Buffer.of(1)]),
     Buffer.concat([buf.subarray(0, 8), Buffer.of(11, 255, 255, 255, 255, 255)])]) assert.throws(() => parseScoresDb(bad));
+});
+
+test('M1 · tosu refuses corrupt stable and Realm records but accepts an ordinary mod filter', async () => {
+  const bytes = stableDb([{}, {md5:other}]);
+  bytes.writeBigInt64LE(0n, bytes.length - 20);
+  const table = await lookup();
+  for (const parsed of [parseScoresDb(bytes), parseScoresDb(stableDb([{}, {checksum:other}])),
+    await parseLocalDb(scoreRealm([{name:'Alice'}, {name:'Alice', stats:'{}'}]))]) {
+    assert.partialDeepStrictEqual(parsed, {integrity:'partial', completeCount:1, damagedCount:1});
+    assert.throws(() => matchScores(parsed, table), /没读全/);
+  }
+  const filtered = parseScoresDb(stableDb([{}, {mods:1 << 18}]));
+  assert.partialDeepStrictEqual(filtered, {integrity:'complete', completeCount:1, damagedCount:0});
+  assert.equal(fitAccount(matchScores(filtered, table), 'Alice').summary.fitCount, 1);
+});
+
+test('packaged tosu refuses a Realm judgement overflow before account selection or fitting', async () => {
+  const messages = [];
+  const handle = createDbHandler({ catalogue: lookup, cache: memoryRatings(), post: m => messages.push(m) });
+  const file = scoreRealm([{name:'Alice'}, {name:'Alice', stats:'{"perfect":453,"miss":1}', max:'{"perfect":453}'}]);
+  await handle({type:'open', file});
+  await handle({type:'fit', name:'Alice'});
+  assert.deepEqual(messages.map(m => m.type), ['error','error']);
+  assert.partialDeepStrictEqual(messages[0], {integrity:'partial', damagedCount:1, completeCount:1});
+});
+
+test('P0-03 · tosu rejects truncated stable and Realm input before any replacement', async () => {
+  const table = await lookup();
+  const second = table.get({ beatmap_id: 193128 }).md5;
+  const complete = stableDb([{}, { md5: second }]);
+  const messages = [];
+  const handle = createDbHandler({ catalogue: lookup, cache: memoryRatings(), post: m => messages.push(m) });
+  const run = async file => {
+    messages.length = 0;
+    await handle({ type: 'open', file });
+    await handle({ type: 'fit', name: 'Alice' });
+    return messages;
+  };
+  for (const [remaining, field] of [[16, 20], [10, 12], [4, 8]]) {
+    const file = complete.subarray(0, -remaining);
+    const expected = { integrity: 'partial', stopOffset: complete.length - field, completeCount: 1 };
+    assert.throws(() => parseScoresDb(file), expected);
+    const [error, after] = await run(file);
+    assert.equal(error.type, 'error');
+    assert.equal(after.type, 'error', 'cannot fit a previous selection after a bad open');
+    for (const key of Object.keys(expected)) assert.equal(error[key], expected[key]);
+  }
+  const old = stableDb([{}, { md5: second, version: 20130101 }]);
+  assert.equal((await run(old.subarray(0, -4)))[0].integrity, 'partial');
+  const mixed = stableDb([{version:20130101, width:4}, {md5:second, version:20130101, width:4}]);
+  const [ambiguous] = await run(mixed);
+  assert.equal(ambiguous.integrity, 'partial');
+  assert.match(ambiguous.message, /旧式短编号.*截断.*完整备份/);
+  mixed.writeInt32LE(20130101);
+  assert.equal((await run(mixed))[1].summary.fitCount, 2);
+  const realm = scoreRealm([{ name: 'Alice', id: 2 }, { name: 'Alice', id: 2, stats: '[' }]);
+  const partial = await parseLocalDb(realm);
+  assert.equal(partial.integrity, 'partial');
+  assert.equal(partial.completeCount, 1);
+  assert.throws(() => matchScores(partial, table), /没读全/);
+  assert.partialDeepStrictEqual((await run(realm))[0], {integrity:'partial', damagedCount:1});
+  assert.equal((await run(realm.slice(0, 32)))[0].integrity, 'failed');
+  const [pending, empty] = await run(stableDb([{ md5: other }]));
+  assert.equal(pending.accounts[0].missing, 1);
+  assert.equal(empty.type, 'error');
+  const [accounts, fit] = await run(complete);
+  assert.equal(accounts.integrity, 'complete');
+  assert.equal(fit.summary.fitCount, 2);
+  assert.throws(() => fitAccount({ ...matchScores(parseScoresDb(complete), table), integrity: 'partial' }, 'Alice'),
+    /没读全/);
+});
+
+test('P0-03 · tosu preserves every database and calibration key on bad summaries, empty fits and quota errors', async () => {
+  const table = await lookup();
+  const fit = rows => fitAccount(matchScores(parseScoresDb(stableDb(rows)), table), 'Alice');
+  const original = fit([{}, { at: now - dayMs }]);
+  const { profile, summary } = fit([{}, { md5: other }]);
+  assert.deepEqual([summary.completeCount, summary.fitCount, summary.pendingCount], [2, 1, 1]);
+  const { store, storage, db } = memory();
+  configure(store, { precisionMode: true });
+  useDatabase(store, 'Alice', original.profile, original.summary);
+  setCalibration(store, 'Alice', { mode: 'offset', offset: -.25 });
+  const read = () => activeProfile(store, 'Alice');
+  const saved = read();
+  const key = [...db.keys()].find(k => k.includes('|database|'));
+  const { calibration, ...legacy } = store.get(key);
+  // Simulate upgrading an existing install with a separate calibration key.
+  store.set(key, legacy);
+  store.set(key.replace('|database|', '|calibration|db|'), calibration);
+  assert.deepEqual(read(), saved);
+  const snapshot = [...db];
+  function unchanged() {
+    assert.deepEqual([...db], snapshot);
+    assert.deepEqual(read(), saved);
+    assert.deepEqual(activeProfile(localStore(storage), 'Alice'), saved);
+  }
+  for (const change of [{ integrity: 'partial' }, { integrity: 'failed' }, { integrity: undefined },
+    { fitCount: 0 }, { pendingCount: 0 }, { stopOffset: 80 }, { damagedCount: 1 }]) {
+    assert.throws(() => useDatabase(store, 'Alice', profile, { ...summary, ...change }), /原档案没动/);
+    unchanged();
+  }
+  assert.throws(() => useDatabase(store, 'Alice', null, summary), /原档案没动/);
+  unchanged();
+  const write = storage.setItem;
+  storage.setItem = (k, value) => {
+    if (k === key) throw new DOMException('quota', 'QuotaExceededError');
+    write(k, value);
+  };
+  for (const refit of [false, true]) {
+    assert.throws(() => useDatabase(store, 'Alice', profile, summary, { refit }), /存储空间/);
+    unchanged();
+  }
+  storage.setItem = write;
+  useDatabase(store, 'Alice', profile, summary);
+  assert.equal(read().calibration, null);
+  assert.deepEqual(read().player, profile.player);
 });
 
 test('scores.db → W8 → per-account P1 prior, historical peak, privacy and reversible opt-in', async () => {
@@ -1389,7 +1509,8 @@ if (hasRealm) test('W19 release is byte-identical to the manifest and parses the
   assert.equal(eligible.length, 11);
   const parsed = await parseLocalDb(file);
   assert.deepEqual(parsed, await parseLocalDb(bytes));
-  assert.deepEqual(parsed, { kind: 'lazer', total: 17, warnings: raw.warnings, scores: eligible.map(r => ({
+  assert.deepEqual(parsed, { kind: 'lazer', total: 17, integrity: 'complete', stopOffset: null, completeCount: 11, damagedCount: 0,
+    warnings: raw.warnings, scores: eligible.map(r => ({
     player: r.playerName, md5: r.beatmapMd5, at: r.dateUtcMs, acc: r.accuracyV1 * 100, rate: r.rate,
     beatmapFileHash: r.beatmapFileHash,
   })) });
@@ -1418,12 +1539,14 @@ if (hasRealm) test('W19 standard.realm → exact W8 hashes → 3 P1 samples → 
   [.00281042885293594, -.004584710135048391, .0976232611655233, .001253710365380311]
     .forEach((expected, i) => near(profile.player.u[i], expected));
   assert.deepEqual(summary, { kind: 'lazer', total: 17, matched: 3, lastPlayUtcMs: 1755389065037,
+    integrity: 'complete', stopOffset: null, completeCount: 3, fitCount: 3, pendingCount: 0,
     peakTheta: profile.player.theta, peakIndex: 0, peakDate: '2025-08-17' });
   const messages = [];
   const worker = createDbHandler({ post: msg => messages.push(msg), catalogue: lookup, cache: memoryRatings() });
   await worker({ type: 'open', file });
   await worker({ type: 'fit', name: fixtureOwner });
   assert.deepEqual(messages, [{ type: 'accounts', accounts: matched.accounts, kind: 'lazer', total: 17, cacheFailed: false,
+    integrity: 'complete', stopOffset: null, completeCount: 11,
     warnings: matched.warnings },
     { type: 'fit', ...fitted }]);
   const { store, db } = memory();
@@ -1538,7 +1661,11 @@ test('W19 T-DB preflight, strict pass/keys/deletion gates, nulls, speed_change a
   assert.deepEqual(parsed.scores.map(r => r.rate), [1.15, .85]);
   near(parsed.scores[0].acc, 950 / 18);
   near(parsed.scores[1].acc, 800 / 9);
-  const matched = matchScores(parsed, table);
+  assert.equal(parsed.damagedCount, 6);
+  assert.throws(() => matchScores(parsed, table), /没读全/);
+  const clean = parseRealmScores({totalScores:3, maniaScores:[base, base, bob]}, {now});
+  assert.deepEqual(clean.scores, parsed.scores);
+  const matched = matchScores(clean, table);
   const chart = table.get({ md5: w8Hash });
   const alice = matched.groups.get('alice')[0], otherPlayer = matched.groups.get('bob')[0];
   near(publicLevel(alice.star_hm), chart.nm[0] * .4 + chart.stars[3] * .6);
@@ -1668,6 +1795,7 @@ test('manual, slider and automatic fits use the original baseline and report the
   configure(store, { precisionMode: true });
   const peakTheta = baseline.theta + .25;
   useDatabase(store, 'Alice', profile, { kind: 'stable', total: 5000, matched: baseline.n,
+    integrity: 'complete', stopOffset: null, completeCount: baseline.n, fitCount: baseline.n, pendingCount: 0,
     lastPlayUtcMs: now - 28 * dayMs, peakTheta });
   const read = () => activeProfile(store, 'Alice');
   const original = read(), raw = [...db.entries()];
@@ -1814,20 +1942,29 @@ if (process.env.TOSU_V5_CHROME === '1') test('Chrome · offline tosu, stable, li
   });
 
   const dir = mkdtempSync(join(fixtures, 'tmp-chrome-'));
-  let child, exited, cdp;
+  let child, exited, cdp, browser, session;
   async function until(probe, description) {
     const limit = Date.now() + 15000;
-    while (Date.now() < limit && child.exitCode === null) {
+    while (Date.now() < limit && (browser ? browser.isConnected() : child.exitCode === null)) {
       const value = await probe();
       if (value) return value;
       await sleep(60);
     }
     throw Error('Chrome timeout: ' + description);
   }
-  try {
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    const origin = 'http://127.0.0.1:' + server.address().port + '/';
+  async function launch(origin) {
+    // Use the same pipe transport as the web tests on hosts where the
+    // standalone Chrome renderer crashes before the first navigation.
+    if (process.env.V5_PLAYWRIGHT_MODULE) {
+      const {createRequire} = await import('node:module');
+      const {chromium} = createRequire(import.meta.url)(process.env.V5_PLAYWRIGHT_MODULE);
+      browser = await chromium.launch({executablePath:chrome, headless:true,
+        args:['--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
+      const page = await browser.newPage();
+      session = await page.context().newCDPSession(page);
+      await page.goto(origin);
+      return;
+    }
     child = spawn(chrome, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-sync',
       '--disable-background-networking', '--disable-component-update', '--disable-extensions', '--disable-gpu',
       '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--remote-debugging-port=0',
@@ -1843,8 +1980,19 @@ if (process.env.TOSU_V5_CHROME === '1') test('Chrome · offline tosu, stable, li
     }, 'test page');
     cdp = new WebSocket(page.webSocketDebuggerUrl);
     await once(cdp, 'open', { signal: AbortSignal.timeout(5000) });
+  }
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const origin = 'http://127.0.0.1:' + server.address().port + '/';
+    await launch(origin);
     let serial = 0;
     async function command(method, params) {
+      if (session) {
+        const result = await session.send(method, params);
+        if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails));
+        return result;
+      }
       const id = ++serial;
       const { promise, resolve, reject } = Promise.withResolvers();
       const timer = setTimeout(() => reject(Error('Chrome script timeout')), 5000);
@@ -2079,6 +2227,7 @@ if (process.env.TOSU_V5_CHROME === '1') test('Chrome · offline tosu, stable, li
   } finally {
     if (cdp?.readyState === WebSocket.OPEN) cdp.send(JSON.stringify({ id: 999999, method: 'Browser.close' }));
     cdp?.close();
+    await browser?.close();
     if (child) {
       await Promise.race([exited, sleep(3500, null, { ref: false })]);
       if (child.exitCode === null) child.kill();
@@ -2358,7 +2507,8 @@ test('Unranked per-clock out11 keys validate and strip unrelated model and perso
 
 test('Unranked import deduplicates work for 10,000 plays, retaining every valid repeat and existing W8 matches', async () => {
   const chart = (await lookup()).get({ md5: w8Hash });
-  const data = { kind: 'stable', total: 10000, scores: Array.from({ length: 10000 }, (_, i) => ({
+  const data = { kind: 'stable', total: 10000, integrity: 'complete', stopOffset: null, completeCount: 10000,
+    scores: Array.from({ length: 10000 }, (_, i) => ({
     player: 'Alice', md5: i < 2000 ? w8Hash : md5, rate: i % 2 ? 1.5 : 1, at: now - i * 1000, acc: 96,
   })) };
   const cache = memoryRatings(), reads = [];
@@ -2824,7 +2974,7 @@ test('abort drains accepted writes, terminates both slots and ignores late resul
   assert.deepEqual([...cache.entries.keys()], [ratingKey(md5, 1)]);
 });
 
-test('setup keeps the single-player dropdown in sync, locks the checked accounts and saves interrupted fits only to the original owner', async t => {
+function panelFixture(t) {
   const html = source('setup.html');
   const nodes = new Map();
   const element = () => ({
@@ -2858,7 +3008,7 @@ test('setup keeps the single-player dropdown in sync, locks the checked accounts
     emit(data) { this.onmessage({ data }); }
     terminate() { this.dead = true; }
   });
-  const { db, store } = memory();
+  const { db, store, storage } = memory();
   configure(store, { precisionMode: true });
   panel = createDbPanel({ store, refresh() {} });
   const update = (owner, playing = false) => panel.update({ owner, enabled: true, playing });
@@ -2872,6 +3022,38 @@ test('setup keeps the single-player dropdown in sync, locks the checked accounts
     task.emit(batch.sent[0]);
     return { task, batch };
   };
+  return {db, store, storage, update, open, ui};
+}
+
+test('Minor 1 · a zero-gain scan that hits quota stops after fail() clears the selection', async t => {
+  const {storage, store, db, update, open, ui} = panelFixture(t);
+  update('Alice');
+  const {task, batch} = await open([{}, {md5:other}]);
+  ui('dbApply').onclick();
+  await batch.handler(task.sent.at(-1));
+  task.emit(batch.sent.at(-1));
+  const before = structuredClone(db), profile = activeProfile(store, 'Alice');
+  assert.equal(profile.player.n, 1);
+  ui('scanPick').onclick();
+  ui('scanFiles').files = [new ScanFile('Songs/unrelated.osu', osu)];
+  await ui('scanFiles').onchange();
+  await batch.handler({...task.sent.at(-1), source:ui('scanFiles').files});
+  const done = batch.sent.at(-1);
+  assert.equal(done.type, 'done');
+  assert.ok(done.fit);
+  assert.equal(done.stats.resolved, 0);
+  let attempts = 0;
+  storage.setItem = () => { attempts++; throw new DOMException('quota', 'QuotaExceededError'); };
+  assert.doesNotThrow(() => task.emit(done));
+  assert.equal(attempts, 1);
+  assert.equal(task.dead, true);
+  assert.match(ui('dbStatus').textContent, /存储空间不足.*原档案没动/);
+  assert.deepEqual(db, before);
+  assert.deepEqual(activeProfile(store, 'Alice'), profile);
+});
+
+test('setup keeps the single-player dropdown in sync, locks the checked accounts and saves interrupted fits only to the original owner', async t => {
+  const {db, store, update, open, ui} = panelFixture(t);
   update('Current');
   await open([{ player: 'Solo' }]);
   assert.equal(ui('dbAccount').value, 'Solo');
@@ -2900,6 +3082,7 @@ test('setup keeps the single-player dropdown in sync, locks the checked accounts
     for (const box of checks.elements) box.checked = box.value !== 'Third';
     checks.onchange();
     assert.match(ui('unrankedCount').textContent, /还有 2 局/);
+    assert.match(ui('dbStatus').textContent, /旧档 0 局.*完整 3 局，可拟合 1 局，待匹配 2 局/);
     assert.ok(!ui('dbApply').disabled && select.hidden);
     ui('dbApply').onclick();
     assert.ok(checks.disabled);

@@ -223,8 +223,10 @@ test('scores.json accepts API v2, legacy count fields and collector rows, isolat
     mods: 256, scoreInfo: {mods: [{acronym: 'HT', settings: {speed_change: .9}}]}};
   const invalid = [{mods: ['7K']}, {mods: [{acronym: 'RD'}]}, {mods: ['HT', 'DT']},
     {mods: speed(4.01)}, {mods: speed(.24)}, {mods: [{acronym: 'DA', settings: {circle_size: 7}}]},
-    {ruleset_id: 0}, {beatmap: {checksum: md5, cs: 7}}, {passed: false}, {rank: 'F'},
-    {statistics: {perfect: -1, great: 4}}, {maximum_statistics: {perfect: 4}}];
+    {ruleset_id: 0}, {beatmap: {checksum: md5, cs: 7}}, {passed: false}, {rank: 'F'}];
+  const damaged = [api(20, {statistics: {perfect: -1, great: 4}}), api(21, {maximum_statistics: {perfect: 4}})];
+  await assert.rejects(importHistory([json([modern, ...damaged])], ctx),
+    {integrity:'partial', completeCount:1, damagedCount:2});
   const rows = [modern, legacy, api(4, {user: {username: 'Other'}}), ...invalid.map((x, i) => api(i + 10, x))];
   const result = await importHistory([json(rows), json({schema_version: 1, scores: [collector]}), file('a.osu', map)],
     {...ctx, choosePlayer: () => player});

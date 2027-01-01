@@ -333,7 +333,7 @@ async function infer(rev) {
     }
     const dualHit = item && dualInput?.checked && pack.cached(item, speed, true);
     if (!dualHit) show(single);
-    if (!single.isSpark && !hit && chart.md5 && single.v) {
+    if (!context.preview && !single.isSpark && !hit && chart.md5 && single.v) {
       const {segments, ...total} = single;
       const {n_obj,n_ln,title,version} = chart;
       store.putRating(chart.md5, speed, {...total,n_obj,n_ln,title,version}).catch(() => notice('此读数未能写入本机缓存。',true));

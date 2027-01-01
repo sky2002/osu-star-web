@@ -7,9 +7,11 @@ import {registerHooks} from 'node:module';
 // their in-page buses separate without modifying source or the checkout.
 registerHooks({
   load(url, context, nextLoad) {
-    if (!url.startsWith('v5-old:/docs/')) return nextLoad(url, context);
+    const release = url.startsWith('v5-old:/docs/') ? '3d888d7'
+      : url.startsWith('v5-v1:/docs/') ? 'd7755bb' : null;
+    if (!release) return nextLoad(url, context);
     const path = new URL(url).pathname.slice(1);
-    const source = execFileSync('git', ['show', '3d888d7:' + path], {
+    const source = execFileSync('git', ['show', release + ':' + path], {
       cwd:new URL('../../', import.meta.url), encoding:'utf8', windowsHide:true,
     });
     return {format:'module', source, shortCircuit:true};
@@ -38,7 +40,7 @@ export function setLocks(t, enabled) {
 // Node does not expose IndexedDB. Queue requests by transaction, including any
 // queued from onsuccess, so two overlapping writers observe commit order.
 export function transactionFixture({count = false} = {}) {
-  let rows = new Map();
+  let rows = new Map(), commitError;
   const profileWrites = [], transactions = [];
   const db = {
     createObjectStore(name) {
@@ -61,6 +63,7 @@ export function transactionFixture({count = false} = {}) {
           const data = () => tables.get(name);
           return {
             get: key => request(() => data().get(JSON.stringify(key))),
+            count: () => request(() => data().size),
             put: (value, key) => request(() => {
               if (name === 'profiles') profileWrites.push(key);
               data().set(JSON.stringify(key), structuredClone(value));
@@ -85,6 +88,11 @@ export function transactionFixture({count = false} = {}) {
           task();
         }
         if (aborted) return tx.onabort();
+        if (mode === 'readwrite' && commitError) {
+          tx.error = commitError;
+          commitError = undefined;
+          return tx.onabort();
+        }
         if (mode === 'readwrite') rows = tables;
         tx.oncomplete();
       });
@@ -93,6 +101,8 @@ export function transactionFixture({count = false} = {}) {
   };
   return {
     db, profileWrites, transactions,
+    dump: () => structuredClone(rows),
+    failNextCommit(error) { commitError = error; },
     open() {
       const req = {result: db};
       queueMicrotask(() => {

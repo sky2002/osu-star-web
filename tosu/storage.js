@@ -9,11 +9,15 @@ export function localStore(storage) {
       if (fallback.has(key)) return fallback.get(key);
       try { return JSON.parse(storage?.getItem(key) ?? 'null'); } catch { return null; }
     },
-    set(key, value) {
+    set(key, value, { strict = false } = {}) {
       try {
         storage.setItem(key, JSON.stringify(value));
         fallback.delete(key);
-      } catch { fallback.set(key, value); }
+      } catch {
+        // A failed replacement must not shadow the last saved database in RAM.
+        if (storage && strict) throw Error('浏览器存储空间不足或不可用，原档案没动。');
+        fallback.set(key, value);
+      }
     },
   };
 }

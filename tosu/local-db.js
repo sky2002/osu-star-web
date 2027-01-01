@@ -74,8 +74,12 @@ class Reader {
     const extra = mods & 8388608 ? 8 : 0;
     const width = v => extra + (v >= 20140721 ? 8 : v >= 20121008 ? 4 : 0);
     const usual = width(dbVersion), old = width(version);
-    this.take(old < usual && !this.boundary(this.pos + usual, next) &&
-      this.boundary(this.pos + old, next) ? old : usual);
+    const historical = old < usual && !this.boundary(this.pos + usual, next) &&
+      this.boundary(this.pos + old, next);
+    // A following record proves a shorter width. EOF cannot distinguish
+    // migration from truncation, even in a file with other short IDs.
+    this.take(historical ? old : usual);
+    return historical && next === 'end';
   }
 }
 
@@ -96,10 +100,21 @@ function unique(seen, player, identity) {
 
 export function parseScoresDb(input, { now = Date.now() } = {}) {
   const reader = new Reader(input);
+  const scores = [];
+  try { return readStable(reader, scores, now); }
+  catch (error) {
+    if (error instanceof LocalDbError) Object.assign(error, {
+      integrity: scores.length ? 'partial' : 'failed', stopOffset: reader.pos, completeCount: scores.length,
+    });
+    throw error;
+  }
+}
+
+function readStable(reader, scores, now) {
   const version = reader.int(), maps = reader.int();
   if (!validVersion(version) || !validCount(maps)) throw new LocalDbError('这不是正常的 stable scores.db 文件，请确认没选错。');
-  const scores = [], seen = new Set();
-  let total = 0;
+  const seen = new Set();
+  let total = 0, stopOffset = null, completeCount, damagedCount = 0;
   for (let i = 0; i < maps; i++) {
     const group = reader.string().toLowerCase(), count = reader.int();
     if (!validCount(count)) throw new LocalDbError('scores.db 里的成绩记录损坏，没法读取。');
@@ -117,19 +132,27 @@ export function parseScoresDb(input, { now = Date.now() } = {}) {
       const size = reader.int();
       if (size < -1) throw new LocalDbError('scores.db 里的回放数据损坏，没法读取。');
       if (size > 0) reader.take(size);
-      reader.trailer(version, replayVersion, mods, j + 1 < count ? 'score' : i + 1 < maps ? 'map' : 'end');
+      const start = reader.pos;
+      if (reader.trailer(version, replayVersion, mods, j + 1 < count ? 'score' : i + 1 < maps ? 'map' : 'end')) {
+        stopOffset = start;
+        completeCount = scores.length;
+      }
       const rate = stableRate(mods);
-      if (mode !== 3 || !player || !validVersion(replayVersion) || !rate || md5 !== group ||
-          !MD5.test(md5) || !validDate(at, now)) continue;
+      if (mode > 3 || !validVersion(replayVersion) || md5 !== group ||
+          !MD5.test(md5) || !validDate(at, now)) { damagedCount++; continue; }
+      if (mode !== 3) continue;
       const acc = scoreV1Acc({ geki: perfect, 300: great, katu: good, 100: ok, 50: meh, 0: miss });
-      if (acc == null) continue;
+      if (!player || acc == null) { damagedCount++; continue; }
+      if (!rate) continue;
       const identity = MD5.test(hash) && !/^0+$/.test(hash) ? hash :
         [md5, at, mods, score, combo, great, ok, meh, perfect, good, miss].join('/');
       if (unique(seen, player, identity)) scores.push({ player, md5, at, acc, rate });
     }
   }
   if (reader.pos !== reader.data.length) throw new LocalDbError('scores.db 文件末尾有多余数据，请确认文件完整没选错。');
-  return { kind: 'stable', total, scores };
+  completeCount ??= scores.length;
+  const integrity = stopOffset === null && !damagedCount ? 'complete' : completeCount ? 'partial' : 'failed';
+  return { kind: 'stable', total, scores, integrity, stopOffset, completeCount, damagedCount };
 }
 
 export async function loadRealmReader() {
@@ -332,6 +355,9 @@ export function groupPlayers(scores, warnings, knownSplits) {
     (offline ? '没有编号的离线成绩单列在「离线/无ID」。' : '') + '请在列表中选择你自己的号。');
 }
 
+// Match v5-lazer.js on W19's six grades, excluding ticks and bonuses.
+const gradeTotal = stats => ['perfect','great','good','ok','meh','miss'].reduce((n,key) => n + (stats?.[key] ?? 0), 0);
+
 // W19 already resolved the mania ruleset, pass state, six ScoreV1 judgements
 // and custom clock. Never substitute accuracyRaw or turn a null rate into 1×.
 export function parseRealmScores(data, { now = Date.now() } = {}) {
@@ -340,15 +366,20 @@ export function parseRealmScores(data, { now = Date.now() } = {}) {
     throw new LocalDbError('lazer 读取器返回格式无效，请检查插件版本。');
   }
   const scores = [], seen = new Set(), warnings = [...(data.warnings ?? [])];
-  let skipped = 0;
+  let skipped = 0, damagedCount = 0;
   for (const row of rows) {
     if (row?.passed !== true || row.deleted || row.keys !== 4) continue;
     const { beatmapMd5: hash, dateUtcMs: at, accuracyV1, rate } = row;
     const player = playerName(row.playerName);
     if (!player || typeof hash !== 'string' || !MD5.test(hash) || !validDate(at, now) ||
+        (row.maximumStatistics != null && gradeTotal(row.stats) !== gradeTotal(row.maximumStatistics)) ||
         (row.accuracyRaw != null && (!Number.isFinite(row.accuracyRaw) || row.accuracyRaw < 0 || row.accuracyRaw > 1)) ||
-        !Number.isFinite(accuracyV1) || accuracyV1 < 0 || accuracyV1 > 1 ||
-        !Number.isFinite(rate) || rate < .25 || rate > 4 || !eligibleMods(row.mods, rate)) {
+        !Number.isFinite(accuracyV1) || accuracyV1 < 0 || accuracyV1 > 1) {
+      damagedCount++;
+      skipped++;
+      continue;
+    }
+    if (!Number.isFinite(rate) || rate < .25 || rate > 4 || !eligibleMods(row.mods, rate)) {
       skipped++;
       continue;
     }
@@ -366,7 +397,15 @@ export function parseRealmScores(data, { now = Date.now() } = {}) {
     const { player, md5, at, rate, acc } = score;
     if (unique(seen, player, [md5, at, rate, acc].join('/'))) distinct.push(score);
   }
-  return { kind: 'lazer', total, scores: distinct, warnings };
+  // W19 rejects broken structures but can still omit malformed score payloads.
+  // Its other warnings (e.g. unsupported clocks) are ordinary eligibility filters.
+  for (const warning of warnings)
+    damagedCount += Number(/^已跳过 (\d+) 条原始准度/.exec(warning)?.[1] ?? 0);
+  const incomplete = (data.integrity !== undefined && data.integrity !== 'complete') ||
+    data.stopOffset != null || damagedCount > 0;
+  const integrity = !incomplete ? 'complete' : distinct.length && data.integrity !== 'failed' ? 'partial' : 'failed';
+  return { kind: 'lazer', total, scores: distinct, warnings, integrity, damagedCount,
+    stopOffset: data.stopOffset ?? null, completeCount: distinct.length };
 }
 
 export async function parseLocalDb(file, { loadRealmReader: load = loadRealmReader, now = Date.now() } = {}) {
@@ -378,7 +417,10 @@ export async function parseLocalDb(file, { loadRealmReader: load = loadRealmRead
   const magic = data[16] === 84 && data[17] === 45 && data[18] === 68 && data[19] === 66;
   if (!magic) {
     if (/\.realm$/i.test(file?.name)) throw new LocalDbError('不是有效的 client.realm，缺少 T-DB 文件头。');
-    return parseScoresDb(blob ? await file.arrayBuffer() : data, { now });
+    const bytes = blob ? await file.arrayBuffer() : data;
+    if (Number.isSafeInteger(file?.size) && file.size !== bytes.byteLength)
+      throw new LocalDbError('scores.db 读取长度与文件大小不符，原档案没动。');
+    return parseScoresDb(bytes, { now });
   }
   const { readLazerClientRealm, isRealmFileHeader } = await load();
   if (typeof readLazerClientRealm !== 'function' || typeof isRealmFileHeader !== 'function') {
@@ -407,7 +449,17 @@ export function lookupRating(chart, rates, rate) {
   return { star_hm, s: nm[9], v: nm.slice(5, 9) };
 }
 
-export function matchScores({ kind, total, scores, warnings }, lookup) {
+function requireComplete({ kind, integrity, stopOffset, completeCount, damagedCount }) {
+  if (integrity !== 'complete' || stopOffset != null || damagedCount) {
+    const detail = kind === 'stable' && stopOffset != null ? '末局可能保留了旧式短编号，也可能被截断。' : '';
+    throw Object.assign(new LocalDbError('成绩库没读全，原档案没动。' + detail + '请退出游戏后重新复制文件，或选择完整备份。'),
+      { integrity: integrity === 'partial' ? 'partial' : 'failed', stopOffset, completeCount, damagedCount });
+  }
+}
+
+export function matchScores(parsed, lookup) {
+  requireComplete(parsed);
+  const { kind, total, scores, warnings, integrity, stopOffset, completeCount } = parsed;
   if (!DEFAULT_PARAMS) throw new LocalDbError('V5 个人预测参数不可用，请检查插件文件。');
   const groups = new Map(), accounts = [], pending = new Map();
   const excluded = new Set();
@@ -443,7 +495,7 @@ export function matchScores({ kind, total, scores, warnings }, lookup) {
     for (const entry of pending.get(key)) item[entry.replace ? 'custom' : 'missing']++;
   }
   accounts.sort((a, b) => b.count - a.count || b.missing - a.missing || a.name.localeCompare(b.name));
-  return { kind, total, accounts, groups, pending, excluded, warnings };
+  return { kind, total, accounts, groups, pending, excluded, warnings, integrity, stopOffset, completeCount };
 }
 
 // Only validated s17 vectors from the local scanner or its cache reach here.
@@ -508,9 +560,10 @@ export function scanTargets(matched, selected) {
 }
 
 export function fitAccount(matched, selected) {
-  const { kind, total, groups } = matched;
+  requireComplete(matched);
+  const { kind, total, groups, integrity, stopOffset } = matched;
   const items = selectedAccounts(matched, selected);
-  const { name, unranked, refined } = accountSummary(items);
+  const { name, unranked, refined, missing } = accountSummary(items);
   const plays = [];
   let lastPlayUtcMs = 0;
   for (const item of items) {
@@ -522,7 +575,8 @@ export function fitAccount(matched, selected) {
   if (!plays.length) throw new LocalDbError('所选账号没有可用于估算的 4K 成绩。');
   const fit = fitProfile(plays, DEFAULT_PARAMS, { history: true });
   const { peakIndex, peakDate } = fit;
-  const summary = { kind, total, matched: plays.length, lastPlayUtcMs,
+  const summary = { kind, total, matched: plays.length, lastPlayUtcMs, integrity, stopOffset,
+    completeCount: plays.length + missing, fitCount: plays.length, pendingCount: missing,
     peakTheta: fit.history[peakIndex].level, peakIndex, peakDate };
   if (unranked) summary.unranked = unranked;
   if (refined) summary.refined = refined;

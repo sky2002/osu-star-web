@@ -147,59 +147,7 @@ export function acceptHistoryFile({name, fullPath, webkitRelativePath}) {
   return !name.includes('.') || /^(?:scores\.db|.*\.(?:osu|osz|osr|osb|zip|json))$/i.test(name);
 }
 
-function choosePlayer(players, warning, {owner, count, details, preselected} = {}) {
-  const dialog = $('choose');
-  const box = $('players');
-  $('choose-owner').textContent = owner ? `当前档案「${owner}」· ${count} 局` : '';
-  $('choose-warning').textContent = warning || '';
-  $('choose-mode').hidden = !owner;
-  $('choose-merge').checked = true;
-  box.replaceChildren();
-  const checks = players.map(({name, count}, i) => {
-    const {source, userId} = details?.get(name) ?? {};
-    const label = el('label', '', 'row'), input = el('input');
-    input.type = 'checkbox';
-    input.value = name;
-    input.checked = preselected ? preselected.has(name) : i === 0;
-    const who = el('span', name);
-    if (userId && name !== 'osu! #' + userId) who.append(el('small', ' #' + userId));
-    label.append(input, who);
-    if (source) label.append(el('small', source, 'badge'));
-    label.append(el('b', count + ' 局'));
-    box.append(label);
-    return input;
-  });
-  function update() {
-    const n = checks.filter(c => c.checked).length;
-    const total = players.reduce((sum, p, i) => sum + (checks[i].checked ? p.count : 0), 0);
-    $('choose-total').textContent = `已选 ${n} 个账号 · 共 ${total} 局`;
-    $('choose-confirm').disabled = !n;
-  }
-  box.onchange = update;
-  for (const id of ['choose-all', 'choose-none']) $(id).onclick = () => {
-    for (const input of checks) input.checked = id === 'choose-all';
-    update();
-  };
-  update();
-  return new Promise(resolve => {
-    let choice;
-    $('choose-confirm').onclick = () => {
-      const names = checks.filter(c => c.checked).map(c => c.value);
-      if (!names.length) return;
-      choice = {players:names, mode:owner && $('choose-replace').checked ? 'replace' : 'merge'};
-      dialog.close();
-    };
-    dialog.onclose = () => {
-      box.replaceChildren();
-      box.onchange = dialog.onclose = null;
-      for (const id of ['choose-all', 'choose-none', 'choose-confirm']) $(id).onclick = null;
-      $('choose-owner').textContent = $('choose-warning').textContent = '';
-      resolve(choice);
-    };
-    dialog.showModal();
-    box.scrollTop = 0;
-  });
-}
+const historyUI = () => import('./history-ui.js?v=20270101b');
 
 function wireTheme() {
   const button = $('theme');
@@ -249,7 +197,7 @@ function shell(journal, pp) {
     <span>osu!mania 4K · V5${journal ? ' · <a href="./legacy.html">旧版四轨手记</a>' : ''}</span>
     <span class="row"><i data-icon="shield"></i>本地计算不上传 · <span id="storage">档案只存在当前浏览器</span></span>`;
   document.body.insertAdjacentHTML('beforeend', `
-    <div id="drop" hidden><div class="row"><i data-icon="drop"></i>松开即可导入本地文件</div></div>
+    <div id="drop" hidden><div class="row"><i data-icon="drop"></i><span id="drop-label">松开即可导入本地文件</span></div></div>
     <input type="file" multiple hidden accept=".realm,.realm.bak,.realm.backup,.osr,.json,.db,.zip,.osu,.osz,.osb" id="history-files">
     <input type="file" multiple webkitdirectory hidden id="history-folder-files">
     <dialog id="profile">
@@ -279,9 +227,13 @@ function shell(journal, pp) {
         <span id="choose-total" role="status"></span></div>
       <div id="choose-mode" role="radiogroup" aria-label="如何处理当前档案" hidden>
         <label class="row"><input type="radio" name="choose-mode" id="choose-merge" value="merge" checked><span>合并到当前档案<small>把选中的账号和现有成绩算到一起</small></span></label>
-        <label class="row"><input type="radio" name="choose-mode" id="choose-replace" value="replace"><span>替换现有档案<small class="warn">清掉旧记录，只留这次选的号</small></span></label>
+        <label class="row"><input type="radio" name="choose-mode" id="choose-replace" value="replace"><span>替换现有档案<small class="warn">匹配后再确认，替换会清掉所有旧记录</small></span></label>
       </div>
       <div class="actions"><button data-close>取消</button><button id="choose-confirm" class="primary" disabled>确认导入</button></div>
+    </dialog>
+    <dialog id="confirm-replace"><h2>确认替换档案？</h2>
+      <p id="replace-summary"></p><p class="warn small">所有版本的旧成绩和校准都会清空，无法撤销。</p>
+      <div class="actions"><button data-close autofocus>取消</button><button id="replace-approve" class="warn">确认替换</button></div>
     </dialog>`);
   for (const i of document.querySelectorAll('[data-icon]')) i.outerHTML = icon(i.dataset.icon);
   for (const b of document.querySelectorAll('[data-close]')) b.onclick = () => b.closest('dialog').close();
@@ -290,6 +242,7 @@ function shell(journal, pp) {
 
 // All pages use the same model key. A changed calibration must never reuse a
 // profile fit with different coefficients, even under the same public label.
+const previewNotice = '备用预览只读，正式档案未载入。请联网刷新后再导入或修改。';
 async function calibration() {
   const url = new URL('./model/frozen_v5_plugin_params.json', import.meta.url);
   const key = 'e86e7802cd6ab1f8ab5c9a27a84062ccbd4bca3e47a98add928f80cc581980f2';
@@ -302,9 +255,9 @@ async function calibration() {
     }
     return {params:normalizeParams(raw),key};
   } catch {
-    notice('个人预测参数加载失败，暂时切到备用预览模式，不影响你原来的 V5 档案。',true);
+    notice('个人预测参数加载失败。' + previewNotice, true);
   }
-  return {params:DEFAULT_PARAMS, key:'future-plugin-r1'};
+  return {params:DEFAULT_PARAMS, key:'future-plugin-r1', preview:true};
 }
 
 export async function setup({journal = false, pp = false, deferCatalog = false, onState, onDrop, getCharts, onCharts}) {
@@ -357,16 +310,28 @@ export async function setup({journal = false, pp = false, deferCatalog = false, 
     if (retryButton) retryButton.onclick = preload;
     if (!deferCatalog) void preload();
   }
-  const {params, key} = await calibration();
-  const store = await openProfileStore({modelVersion:'s17-da70da5a/' + key});
+  const {params, key, preview = false} = await calibration();
+  const store = await openProfileStore({modelVersion:'s17-da70da5a/' + key, preview});
   let revision = 0, latestRefresh, busy = false;
-  const local = store.persistent ? '数据只存在当前浏览器，不会上传；评星、手记、PP 推荐共用这份档案。'
+  const local = store.openWarning ? store.openWarning + (preview ? previewNotice : '本页暂用内存，刷新或关闭后新记录会丢失。')
+    : preview ? previewNotice : store.persistent ? '数据只存在当前浏览器，不会上传；评星、手记、PP 推荐共用这份档案。'
     : '当前浏览器禁用了本地存储（如无痕模式），关掉页面后数据会清空，也无法跨页同步。';
+  if (store.openWarning) notice(local, true);
   $('local-info').textContent = local;
   if (!store.persistent) $('storage').textContent = local;
-  if (key === 'future-plugin-r1') $('storage').append(' · 个人预测暂用备用参数');
-  const context = {store, params, get client() { return getClient(); },
-    choosePlayer, reviewIdConflicts:true, onProgress: msg => notice(msg)};
+  if (preview) {
+    $('drop-label').textContent = journal || pp ? '备用预览只读，暂时不能导入成绩' : '备用预览只读，只能打开谱面';
+    for (const b of document.querySelectorAll('[data-history], #history-folder, #clear, #erase, #manual, #shortcut, #choose-merge, #choose-replace')) {
+      b.disabled = true;
+      b.title = previewNotice;
+    }
+    for (const a of document.querySelectorAll('a[href$="#manual"]')) a.hidden = true;
+    if (pp) $('preview-import').textContent = previewNotice;
+  }
+  const context = {store, params, preview, get client() { return getClient(); },
+    choosePlayer:async (...args) => (await historyUI()).choosePlayer(...args),
+    confirmReplace:async info => (await historyUI()).confirmReplace(info),
+    reviewIdConflicts:true, onProgress: msg => notice(msg)};
   // A save notification can supersede the initial read. Keep setup waiting
   // until the latest snapshot has actually reached onState.
   function refresh() {
@@ -402,8 +367,9 @@ export async function setup({journal = false, pp = false, deferCatalog = false, 
       }
     }
     const total = plays.length, matched = profile?.count ?? 0;
-    $('owner').textContent = (player || (total ? '本机手填' : '尚未建档')) + ' · 已匹配 ' + matched + ' / ' + total + ' 局';
-    $('account').textContent = player || (total ? '我的档案' : '个人档案');
+    $('owner').textContent = preview ? '备用预览 · 只读' :
+      (player || (total ? '本机手填' : '尚未建档')) + ' · 已匹配 ' + matched + ' / ' + total + ' 局';
+    $('account').textContent = preview ? '只读预览' : player || (total ? '我的档案' : '个人档案');
     $('account').parentElement.classList.toggle('connected', !!matched);
     const names = accounts?.map(a => a.name + (a.suffix || '')).join('、');
     $('owner').title = $('account').parentElement.title = accounts?.length > 1
@@ -416,36 +382,21 @@ export async function setup({journal = false, pp = false, deferCatalog = false, 
       hasAxes:plays.some(p=>p.rating?.v)});
   }
   async function history(files, retry = false) {
+    if (preview) return notice(previewNotice, true);
     if (busy) return notice('上一批成绩还没读完，稍等一下。');
     busy = true;
     notice('正在本地读取成绩…');
     try {
-      const api = await import('../../tizhi/js/v5-import.js?v=20270101b');
+      const [api, ui] = await Promise.all([import('../../tizhi/js/v5-import.js?v=20270101b'), historyUI()]);
       const options = {...context, charts:getCharts?.() ?? []};
       const outcome = await (retry ? api.refreshHistory(options) : api.importHistory(files, options));
       if (outcome.importedCharts?.length) onCharts?.(outcome.importedCharts);
       await refresh();
-      const text = outcome.total ? '已匹配 ' + outcome.matched + ' / ' + outcome.total + ' 局'
-        : '已读入 ' + outcome.importedCharts.length + ' 张谱面，接着拖入成绩文件或回放即可。';
-      if (outcome.workerFailed || workerFailed) {
-        notice([text, ...outcome.warnings].join(' '), true);
-        offerReload();
-      } else if (outcome.catalogFailed && outcome.pending > 0) {
-        if (warning) warning.hidden = true;
-        const [reason, ...other] = outcome.warnings;
-        notice(text + '。' + reason, true);
-        const button = el('button', '重新匹配', 'text');
-        button.id = 'match-retry';
-        button.type = 'button';
-        button.onclick = () => history([], true);
-        $('status').append(' ', button);
-        if (other.length) {
-          const more = el('details', '');
-          more.append(el('summary','查看其他导入提示'), ...other.map(note => el('p', note)));
-          $('status').append(more);
-        }
-      } else notice([text, ...outcome.warnings].join(' '), outcome.catalogFailed);
-    } catch (err) { notice(err.name === 'AbortError' ? '导入已取消' : err.message, true); }
+      ui.showImportResult(outcome, {workerFailed, offerReload, warning, retry:() => history([], true)});
+    } catch (err) {
+      notice(err.name === 'AbortError' ? '导入已取消' : err.name === 'QuotaExceededError'
+        ? '本机存储空间不足，导入已取消，原档案没动。' : err.message, true);
+    }
     finally { busy = false; }
   }
   for (const b of document.querySelectorAll('[data-profile]')) b.onclick = () => {
@@ -472,10 +423,12 @@ export async function setup({journal = false, pp = false, deferCatalog = false, 
     catch (err) { if ($('profile').open) $('profile-status').textContent = err.message; else notice(err.message,true); }
   };
   $('clear').onclick = () => {
+    if (preview) return;
     if (busy) { $('profile-status').textContent = '上一批还在导入，等一下再清。'; return; }
     $('confirm-clear').showModal();
   };
   $('erase').onclick = async () => {
+    if (preview) return;
     $('confirm-clear').close();
     try {
       await store.clear();

@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {Worker as NodeWorker} from 'node:worker_threads';
 import {unzipSync, zipSync} from '../docs/vendor/fflate/fflate.mjs';
+import {replayFrames as frames} from './fixtures/v5-scores-db.mjs';
 import {openProfileStore} from '../docs/js/v5/profile-store.js';
 import {createV5Runtime} from '../docs/js/v5/wasm-loader.js';
 import {createV5Catalog} from '../docs/js/v5/catalog.js';
@@ -46,15 +47,14 @@ function database(rows, map = md5) {
     ...rows.flatMap(row => [header({...row, map}), i32(-1), i64(0n)])]));
 }
 function replay(options = {}) {
-  // LZMA-alone fixtures: two on-time keypresses, and a lazer DC speed of .8.
-  const frames = Buffer.from('XQAAgAD//////////wAYHx8EWDEQ52a5oWsYeIAFZoDwNmL3sVCwyWDk4p7vPmHzq+P7JW8A', 'base64');
+  // LZMA-alone fixture with a lazer DC speed of .8.
   const info = Buffer.from('XQAAgAD//////////wA9iImnM6k3P/XEghJ2CoyRHaMBmhTYKocNNwS1b4hYQuZOEKagd/a53jE9UXu7qWRqE1lgFMUUxi4akqTf//5Wl8A=', 'base64');
   return Buffer.concat([header(options), i32(frames.length), frames, i64(0n),
     ...(options.lazer ? [i32(info.length), info] : [])]);
 }
-function collector(corrupt = false) {
+function collector(corrupt = false, osr = replay()) {
   const entries = {}, objects = [];
-  for (const [kind, bytes] of [['beatmap', chart], ['replay', replay()]]) {
+  for (const [kind, bytes] of [['beatmap', chart], ['replay', osr]]) {
     const sha256 = hash('sha256', bytes);
     entries['objects/' + sha256] = corrupt ? Buffer.alloc(bytes.length) : bytes;
     objects.push({kind, sha256, size: bytes.length});
@@ -140,13 +140,13 @@ test('unrelated ZIPs in a stable folder cannot block scores.db or contribute unv
   const ctx = await context(t, {[md5]: {n_obj: 2, nm: rating}});
   const skin = file('skins.zip', zipSync({'skin.ini':Buffer.from('skin')}));
   const db = database([{id: 8}]);
-  const files = [skin, db, collector(true)];
+  const files = [skin, db];
   for (const f of files) Object.defineProperty(f, 'webkitRelativePath', {value:'osu!/' + f.name});
   const result = await importHistory(files, ctx);
   assert.equal(result.matched, 1);
   assert.equal(result.total, 1);
   assert.match(result.warnings.join(' '), /manifest\.json/);
-  assert.match(result.warnings.join(' '), /SHA-256/);
+  await assert.rejects(importHistory([...files, collector(true)], ctx), {integrity:'partial', message:/SHA-256/});
   await assert.rejects(importHistory([collector(true)], ctx), /SHA-256/);
 });
 
@@ -371,6 +371,22 @@ test('collector verification is atomic, excludes partial plays, and leaves the m
   assert.ok(result.warnings.some(msg => msg.includes('判定数')));
   assert.equal((await ctx.client.search('fixture'))[0].chartId, 'selected');
   assert.ok((await ctx.client.infer('selected', 1)).star_pub);
+});
+
+test('collector lazer frames are checked before matching, unsupported mods remain ordinary skips', async () => {
+  const {readHistory} = await import('../docs/tizhi/js/v5-import-reader.js');
+  const options = {lazer:true, mods:256};
+  const osr = replay(options);
+  const read = bytes => readHistory([database([{id:4}]), collector(false, bytes)]);
+  assert.partialDeepStrictEqual(await read(osr), {integrity:'complete', damagedCount:0, completeCount:2});
+  osr[header(options).length + 4 + 13] = 1;
+  assert.partialDeepStrictEqual(await read(osr), {integrity:'partial', damagedCount:1, completeCount:1});
+  for (const mods of [1 << 18, 1 << 21]) for (const lazer of [false,true]) {
+    const skipped = replay({mods,lazer});
+    assert.partialDeepStrictEqual(await read(skipped), {integrity:'complete', damagedCount:0, completeCount:1});
+    skipped[header({mods,lazer}).length + 4 + 13] = 1;
+    assert.partialDeepStrictEqual(await read(skipped), {integrity:'partial', damagedCount:1, completeCount:1});
+  }
 });
 
 test('lazer native judgments are excluded until paired and rejudged at the embedded rate', async t => {

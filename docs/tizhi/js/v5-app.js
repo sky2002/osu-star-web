@@ -38,8 +38,13 @@ for (const [btn, box] of [['ingest-help', 'ingest-info'], ['affinity-help', 'aff
     $(btn).setAttribute('aria-expanded', !$(box).hidden);
   };
 }
-wireImport(context);
-showPending = wireUnranked(context);
+if (context.preview) {
+  for (const id of ['choose-files', 'folder', 'retry']) $(id).disabled = true;
+  $('unranked').hidden = true;
+} else {
+  wireImport(context);
+  showPending = wireUnranked(context);
+}
 await render(local);
 $('demo').onclick = async () => {
   if (sample) {

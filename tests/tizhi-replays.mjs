@@ -37,6 +37,31 @@ function osr({version=30000019,mods=256,scoreInfo=info(),tail,tailLength,
   return Buffer.concat(parts);
 }
 
+test('LZMA accepts streamed EOS and fixed lengths with or without EOS, rejecting damaged tails',()=>{
+  const streamed=lzma('A'), fixed=Buffer.from(streamed);
+  fixed.writeBigUInt64LE(1n,5);
+  // One literal with the range coder flushed directly, no end marker.
+  const bare=Buffer.from('5d00008000010000000000000000207ffc0000','hex');
+  for (const data of [streamed,fixed,bare]) {
+    assert.deepEqual([...TZ.decodeLzma(data)],[65]);
+    const corrupt=Buffer.from(data);
+    corrupt[corrupt.length-2]^=1;
+    for (const bad of [corrupt,data.subarray(0,-1),Buffer.concat([data,Buffer.of(0)])])
+      assert.throws(()=>TZ.decodeLzma(bad));
+  }
+  const missing=Buffer.from(bare);
+  missing.writeBigInt64LE(-1n,5);
+  assert.throws(()=>TZ.decodeLzma(missing));
+});
+
+test('collector frame checks distinguish wider mania from malformed frames through the last row',()=>{
+  assert.equal(TZ.checkReplay4K(lzma('0|0|0|0,100|15|0|0,')),true);
+  const wide=lzma('0|0|0|0,100|64|0|0,');
+  assert.equal(TZ.checkReplay4K(wide),false);
+  assert.throws(()=>TZ.decodeReplayFrames(wide),/四轨以外/);
+  assert.throws(()=>TZ.checkReplay4K(lzma('0|0|0|0,100|64|0|0,incomplete,')),/字段不完整/);
+});
+
 test('lazer versions preserve native metadata and decode actual speed and mirror',()=>{
   const scoreInfo=info([{acronym:'DC',settings:{speed_change:.8}},{acronym:'MR'},
     {acronym:'AC',settings:{restart:true,minimum_accuracy:.95,accuracy_judge_mode:0}}]);

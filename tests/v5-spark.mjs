@@ -7,6 +7,7 @@ import {exampleBytes} from '../docs/js/v5/example.js';
 import {inferSpark, prepareSpark} from '../docs/js/v5/spark.js';
 import {openProfileStore} from '../docs/js/v5/profile-store.js';
 import {addManualPlays} from '../docs/tizhi/js/v5-import.js';
+import {transactionFixture} from './fixtures/v5-profile-store.mjs';
 import {V5WorkerClient} from '../docs/js/v5/worker-client.js';
 import {createWorkerHandler} from '../docs/js/v5/worker.js';
 
@@ -164,10 +165,60 @@ test('profile writes reject Spark even for mixed transactions and manual submiss
   await assert.rejects(store.putRatings([{md5:'b',rate:1,rating:{star_pub:2}},
     {md5:'a',rate:1,rating:{mode:'spark',star_pub:3}}]),/Spark/);
   await assert.rejects(store.putPlays([{id:'x',rating}]),/Spark/);
+  const snapshot = {player:'A', plays:[{id:'good',rating:{star_pub:2}}],
+    profile:{level:2}, ratings:[{md5:'b',rate:1,rating:{star_pub:2}}]};
+  await assert.rejects(store.saveSnapshot({...snapshot, plays:[...snapshot.plays, {id:'x',rating}]}), /Spark/);
+  await assert.rejects(store.saveSnapshot({...snapshot, ratings:[...snapshot.ratings,
+    {md5:'a',rate:1,rating:{model:'v5-spark',star_pub:3}}]}), /Spark/);
+  assert.equal(await store.getPlayer(), null);
+  assert.equal(await store.getProfile(), null);
+  assert.equal(await store.getRevision(), 0);
   await assert.rejects(addManualPlays([{rating,acc:96}],{store}),/星数/);
   assert.ok(!(await store.getRating('a',1)) && !(await store.getRating('b',1)));
   assert.deepEqual(await store.listPlays(),[]);
 });
+
+for (const persistent of [false,true]) {
+  const backend = persistent ? 'IndexedDB' : 'memory';
+  test(backend + ' snapshots and cache writes isolate their checked ratings from later mutations', async t => {
+    const store = await openProfileStore({indexedDB:persistent ? transactionFixture() : null, name:t.name});
+    t.after(() => store.close());
+    const valid = {star_pub:5, s:1, g:.2, v:[1,2,3,4]};
+    const spark = {star_pub:7, isSpark:true, mode:'spark', model:'v5-spark'};
+    for (const id of ['sync','microtask']) {
+      const plays = [{id, rating:structuredClone(valid)}];
+      const ratings = [{md5:id, rate:1, rating:structuredClone(valid)}];
+      const cache = [{md5:id, rate:2, rating:structuredClone(valid)}];
+      const change = () => {
+        plays[0].rating = spark;
+        Object.assign(ratings[0].rating, spark);
+        cache[0].rating.v[0] = 42;
+        Object.assign(cache[0].rating, spark);
+      };
+      if (id === 'microtask') queueMicrotask(change);
+      const saving = store.saveSnapshot({player:'Name', plays, ratings, profile:{level:5}});
+      const caching = store.putRatings(cache);
+      if (id === 'sync') change();
+      await Promise.all([saving,caching]);
+      assert.deepEqual((await store.listPlays()).find(p => p.id === id).rating, valid);
+      assert.deepEqual(await store.getRatings([{md5:id,rate:1}, {md5:id,rate:2}]), [valid,valid]);
+    }
+  });
+  test(backend + ' manual submissions reject Spark mode and model even without isSpark', async t => {
+    const store = await openProfileStore({indexedDB:persistent ? transactionFixture() : null, name:t.name});
+    t.after(() => store.close());
+    const valid = {star_pub:4, s:1, g:.2, v:[1,2,3,4]};
+    for (const marker of [{mode:'spark'}, {model:'v5-spark'}]) {
+      const rating = {...valid, ...marker};
+      await assert.rejects(addManualPlays([{rating:valid,acc:95},{rating,acc:96}], {store}), /星数|Spark/);
+      await assert.rejects(store.putRating('map', 1, rating), /Spark/);
+      await assert.rejects(store.saveSnapshot({plays:[{id:'p',rating}]}), /Spark/);
+    }
+    assert.equal(await store.getRevision(), 0);
+    assert.equal(await store.getProfile(), null);
+    assert.deepEqual(await store.listPlays(), []);
+  });
+}
 
 test('switching to Spark bypasses a blocked full load and prevents its follow-up fetch', async t => {
   const port = {postMessage:m => queueMicrotask(() => handle(m)), terminate() {}};

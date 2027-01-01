@@ -42,9 +42,10 @@ export function createDbHandler({ post = data => self.postMessage(data), open = 
         if (current !== generation) return;
         lookup = table;
         matched = next;
-        const { accounts, kind, total, warnings } = matched;
+        const { accounts, kind, total, warnings, integrity, stopOffset, completeCount } = matched;
         if (!accounts.length) throw new LocalDbError('没找到能用的 4K 成绩，确认一下成绩库是否完整，以及谱面是不是原生 4K、没开改判或自动 Mod。');
-        post({ type: 'accounts', accounts, kind, total, cacheFailed, ...(warnings?.length ? { warnings } : {}) });
+        post({ type: 'accounts', accounts, kind, total, integrity, stopOffset, completeCount, cacheFailed,
+          ...(warnings?.length ? { warnings } : {}) });
       } else if (batch) return;
       else if (type === 'fit' && matched) {
         const chosen = selection(names);
@@ -70,7 +71,11 @@ export function createDbHandler({ post = data => self.postMessage(data), open = 
     } catch (error) {
       if (current !== generation) return;
       batch = null;
-      post({ type: 'error', message: error instanceof LocalDbError ? error.message :
+      const details = type === 'open' ? { integrity: error?.integrity === 'partial' ? 'partial' : 'failed',
+        stopOffset: Number.isSafeInteger(error?.stopOffset) ? error.stopOffset : null,
+        damagedCount: Number.isSafeInteger(error?.damagedCount) ? error.damagedCount : 0,
+        completeCount: Number.isSafeInteger(error?.completeCount) ? error.completeCount : 0 } : {};
+      post({ type: 'error', ...details, message: error instanceof LocalDbError ? error.message :
         '读取成绩库或估算水平时出错了，请检查文件有没有损坏，以及插件目录是否完整。' });
     }
   };

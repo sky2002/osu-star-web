@@ -128,6 +128,15 @@ async def serve(mock):
 
 @asynccontextmanager
 async def chrome(tmp):
+    if os.environ.get("V5_PLAYWRIGHT_LAUNCH") == "1":
+        driver = partial(asyncio.create_subprocess_exec, creationflags=NO_WINDOW)
+        with patch.object(asyncio, "create_subprocess_exec", driver):
+            async with async_playwright() as pw:
+                async with await pw.chromium.launch(executable_path=CHROME, headless=True, args=[
+                        "--disable-gpu", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]) as browser:
+                    print("Chrome", browser.version)
+                    yield browser
+        return
     profile = tmp / "profile"
     port_file = profile / "DevToolsActivePort"
     port = None
@@ -246,7 +255,7 @@ async def exercise(mock, origin, browser):
         await expect(c("#cause")).to_contain_text("多押叠")
         assert float((await c("#acc").text_content()).strip("%")) < 88
         title = await c("#caution").get_attribute("title")
-        assert "置信度低" in title and "选择偏差" in title
+        assert "只有 2 局成绩，估得还不稳" in title and "低于 88% 时参考性会变差" in title
         assert await c("#caution").evaluate("""el => {
             const box = el.getBoundingClientRect();
             return el.scrollWidth <= el.clientWidth + 1 && box.right <= innerWidth && box.bottom <= innerHeight

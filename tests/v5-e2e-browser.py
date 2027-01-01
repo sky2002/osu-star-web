@@ -837,8 +837,8 @@ def scores_import(page, log, *, recover_at=None):
 
 
 def realm_import(page, base, log):
-    # The Realm bridge must remain lazy even after a successful stable import.
-    modules = ["/tizhi/js/realm-v5-adapter.mjs", "/tizhi/js/realm-reader.mjs"]
+    # Only the raw reader can report damage before business filters run.
+    modules = ["/tizhi/js/realm-reader.mjs"]
     start = len(log)
     load(page, base + "/tizhi/")
     assert not set(paths(log[start:])).intersection(modules)
@@ -851,7 +851,7 @@ def realm_import(page, base, log):
     select(bytes(24))
     wait(page, "document.querySelector('#status').textContent.includes('损坏')")
     assert page.is_disabled("#tosu") and page.is_visible("#starter")
-    assert [p for p in paths(log[n:]) if p in modules] == modules
+    assert [p for p in paths(log[n:]) if "/tizhi/js/realm-" in p] == modules
     result = {"lazy": True, "invalid_rejected": True}
 
     # When the optional SDK fixture is installed, also exercise a complete
@@ -1324,7 +1324,7 @@ def g11_benchmark(server, context, repeats=5):
         for key in ("single", "curve"):
             result[key] = [round(ms, 2) for ms in result[key]]
             result[key + "_median"] = statistics.median(result[key])
-        result["helpers"] = sum(url.endswith("/worker-total.js") for url in created)
+        result["helpers"] = sum(urlsplit(url).path.endswith("/worker-total.js") for url in created)
         cores, ram = result["cores"] or 0, result.get("ram") or 6
         cap = 2 if ram <= 4 else 8 if ram >= 8 else 4
         expected = min(len(result["stars"]), cores - 1, cap) if cores >= 3 and ram > 2 else 0

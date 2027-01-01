@@ -153,7 +153,10 @@
     // container's width unless only the older width lands on a record boundary.
     const standard=trailerLength(version,s.mods), historical=trailerLength(s.version,s.mods);
     const old=historical<standard && !scoreBoundary(r,r.pos+standard,next) && scoreBoundary(r,r.pos+historical,next);
-    r.take(old ? historical : standard);
+    const start=r.take(old ? historical : standard);
+    // Only a following record can corroborate a shorter migrated ID. EOF
+    // could also be a truncated standard ID, even in a mixed-width database.
+    return old && next==="end" ? start : null;
   }
   function scoreKey(s) {
     if (md5Pattern.test(s.replayHash || "")) return JSON.stringify([s.player,s.replayHash]);
@@ -162,8 +165,9 @@
   function parseScores(input) {
     const scores=[], warnings=[];
     const skipped={mode:0,invalid:0};
+    let r, stopOffset=null, confirmedPrefix;
     try {
-      const r = new Reader(input);
+      r = new Reader(input);
       const version = r.i32(), maps = r.i32();
       if (version < 20070101 || version >= 30000000 || maps < 0 || maps > 2000000)
         throw Error("文件头不符合稳定版 scores.db 格式。");
@@ -175,18 +179,37 @@
           const size = r.i32();
           if (size < -1) throw Error("成绩的回放长度无效。");
           if (size > 0) r.take(size);
-          readDatabaseTrailer(r,version,s,j+1<count ? "score" : i+1<maps ? "map" : "end");
+          const next = j+1<count ? "score" : i+1<maps ? "map" : "end";
+          stopOffset = readDatabaseTrailer(r,version,s,next);
+          // The legacy viewer can display the historical interpretation.
+          // Only the confirmed prefix may be counted by the V5 importer.
+          if (stopOffset !== null) confirmedPrefix = scores.length;
+          if (s.mode > 3 || !md5Pattern.test(group) || group !== s.md5 ||
+              s.version < 20070101 || s.version >= 30000000 ||
+              s.at === null || s.at < Date.UTC(2007,0,1) || s.at > Date.now()) {
+            skipped.invalid++;
+            continue;
+          }
           if (s.mode !== 3) { skipped.mode++; continue; }
-          if (!md5Pattern.test(group) || group !== s.md5 || !s.player.trim() ||
-              s.at === null || !s.total || s.version >= 30000000) { skipped.invalid++; continue; }
+          if (!s.player.trim() || !s.total) { skipped.invalid++; continue; }
           scores.push(s);
         }
       }
-      if (r.pos !== r.bytes.length) warnings.push("已读取声明的成绩条数，文件尾部还有未识别的数据。");
-    } catch (err) { warnings.push("成绩库读取中止，已保留完整记录。" + err.message); }
+      if (r.pos !== r.bytes.length) throw Error("已读取声明的成绩条数，文件尾部还有未识别的数据。");
+    } catch (err) {
+      // take() advances only after an entire field fits. Never expose a score
+      // until its timestamp, replay and trailing ID have all been consumed.
+      stopOffset = r?.pos ?? 0;
+      warnings.push(`成绩库读取中止（字节 ${stopOffset}），已读完 ${scores.length} 局。` + err.message);
+    }
     if (skipped.mode) warnings.push(`已跳过其他模式成绩 ${skipped.mode} 局。`);
     if (skipped.invalid) warnings.push(`已跳过谱面、时间、玩家或判定信息异常的成绩 ${skipped.invalid} 局。`);
-    return {scores,warnings};
+    const completeCount = confirmedPrefix ?? scores.length;
+    const integrity = stopOffset === null && !skipped.invalid ? "complete" : completeCount ? "partial" : "failed";
+    const result = {scores,warnings,integrity,stopOffset,completeCount,damagedCount:skipped.invalid};
+    if (confirmedPrefix != null)
+      result.integrityWarning = `末局可能保留了旧式短编号，也可能被截断（字节 ${stopOffset}）。仅能确认前 ${completeCount} 局，未替换。请退出游戏后重新复制 scores.db，或选择完整备份。`;
+    return result;
   }
   const publicLifts = new WeakMap();
   function publicLift(catalog) {
