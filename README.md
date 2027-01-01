@@ -101,6 +101,40 @@ done
 </details>
 
 <details>
+<summary>展开：V5 Spark 原生命令行跑 CAB-VA（Windows / Linux）</summary>
+
+从 [V5 Spark 原生版发布页](https://github.com/sky2002/osu-star-web/releases/tag/v5-spark-native-1.0.0) 下载对应平台的 x86-64 单线程压缩包（需 CPU 支持 AVX2 / FMA，Linux 需 glibc 2.35+），解压到独立目录，确保程序、`weights_v5_spark_fp32.bin`（与网页端相同的 14.4 KiB FP32 权重）与 `CAB.md` 同目录。
+
+V5 Spark 原生版仅输出公共星 `star_pub`（不含实验段位 `z_dan_pub`），外部评测统一使用 `--scale non-nd` 与单工作进程常驻服务。
+
+**Windows · PowerShell**（`osu-star-v5-spark-windows-x64.zip`）
+
+```powershell
+$dir = 'C:/osu-v5-spark'
+$cmd = "$dir/osu-star-v5-spark.exe --weights $dir/weights_v5_spark_fp32.bin"
+python -m cab.cli run --cmd "$cmd --osu {input}" --server-cmd "$cmd --server" --algo-name "v5-spark" --scale non-nd --workers 1 --mode standard --tier multi --no-plots --output-dir "results-v5-spark"
+```
+
+**Linux · Bash**（`osu-star-v5-spark-linux-x64.zip`）
+
+```bash
+dir="$HOME/osu-v5-spark"
+chmod +x "$dir/osu-star-v5-spark"
+cmd="$dir/osu-star-v5-spark --weights $dir/weights_v5_spark_fp32.bin"
+python3 -m cab.cli run --cmd "$cmd --osu {input}" --server-cmd "$cmd --server" --algo-name "v5-spark" --scale non-nd --workers 1 --mode standard --tier multi --no-plots --output-dir "results-v5-spark"
+```
+
+单谱命令行查询（Linux 将开头换为 `./osu-star-v5-spark`，可附加 `--rate 1.5` 或 `--od 8`）：
+
+```sh
+./osu-star-v5-spark.exe --weights weights_v5_spark_fp32.bin --osu "C:/maps/chart.osu"
+```
+
+比较六维总分中的速度项（SP）时，请在同机使用 CAB-VA 内置的 MinaCalc 测速基准并注明 CPU 型号；网页纯 JS 版与原生 C++ 版的耗时请分开报告。
+
+</details>
+
+<details>
 <summary>展开：本地预览、构建与自动化测试</summary>
 
 需要 Node.js 24，在仓库根目录安装依赖并启动静态服务：
