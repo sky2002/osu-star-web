@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
-import {getLoadedPpIndex, loadPpIndex, resetPpIndexCache} from '../docs/js/pp-math.js?v=20261231j';
-import {withCatalogRetry} from '../docs/js/v5/catalog-retry.js?v=20261231j';
-import {loadRatioS1} from '../docs/pp/ratio.js?v=20261231j';
+import {getLoadedPpIndex, loadPpIndex, resetPpIndexCache} from '../docs/js/pp-math.js?v=20270101b';
+import {withCatalogRetry} from '../docs/js/v5/catalog-retry.js?v=20270101b';
+import {loadRatioS1} from '../docs/pp/ratio.js?v=20270101b';
 import {createPpLibrary} from '../docs/pp/recommend.js';
 
 test('PP shares retries across callers, times out a stalled body and refreshes a stale manifest', async t => {

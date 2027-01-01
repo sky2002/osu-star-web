@@ -130,6 +130,29 @@ kbd { right: 14px; border: 1px solid var(--line); background: var(--layer); bord
 .drop-zone button { height: 38px; }
 #folder { background: var(--surface); }
 #folder:hover { color: var(--accent); }
+.spark-mode {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; width: fit-content;
+  margin: -4px 0 10px; padding: 4px 0; cursor: pointer; min-height: 40px;
+}
+.spark-mode .badge { color: var(--accent); background: var(--soft); padding-right: 4px; }
+#spark-mode {
+  appearance: none; flex: none; width: 36px; height: 21px; border: 0; border-radius: 20px;
+  padding: 3px; background: var(--muted);
+}
+#spark-mode::before { content: ""; display: block; width: 15px; height: 15px; background: white; border-radius: 50%; }
+#spark-mode:checked { background: var(--accent); }
+#spark-mode:checked::before { transform: translateX(15px); background: var(--on-accent); }
+#spark-mode:checked ~ strong { color: var(--accent); }
+#spark-info { margin: auto; padding: 14px 0; max-width: 22em; text-align: center; }
+#spark-info .icon { width: 36px; height: 36px; color: var(--accent); }
+#spark-info p { margin: 8px 0 16px; line-height: 1.8; }
+#spark-full { margin: auto; }
+#dan.muted { font: inherit; }
+@media (max-width: 720px) {
+  #spark-hint { flex-basis: 100%; font-size: 12px; }
+  .public { max-width: 62%; }
+  .public small, .public-label { text-wrap: balance; }
+}
 .notice { margin-bottom: var(--gap); padding: 10px 16px; background: var(--soft); font-size: 13px; border-radius: 10px; }
 .notice.warn { background: color-mix(in srgb,var(--negative) 8%,var(--surface)); }
 .record span { color: var(--tier,var(--muted)); }

@@ -1,4 +1,4 @@
-import { $, notice } from '../../js/v5/ui.js?v=20261231j';
+import { $, notice } from '../../js/v5/ui.js?v=20270101b';
 
 const phases = {scan:'扫描目录', compute:'算星中', fit:'更新档案', done:'全部算完', stopped:'已停止'};
 const get = name => $('unranked-' + name);
@@ -135,7 +135,7 @@ export function controls(context) {
     update();
     paint(active.stats);
     try {
-      const {runUnranked} = await import('./v5-unranked.js?v=20261231j');
+      const {runUnranked} = await import('./v5-unranked.js?v=20270101b');
       signal.throwIfAborted();
       const result = await runUnranked(source, {
         store:context.store, params:context.params, mode:pending.checked ? 'pending' : 'all', signal,

@@ -1,6 +1,6 @@
 // Worker-side V5 catalog. No request at import time, no query or score sent
 // over the network. Local inference may treat missing files as cache misses.
-import { withCatalogRetry, waitForCatalog, catalogError, fetchCatalogBytes, readCatalogManifest } from './catalog-retry.js?v=20261231j'
+import { withCatalogRetry, waitForCatalog, catalogError, fetchCatalogBytes, readCatalogManifest } from './catalog-retry.js?v=20270101b'
 
 const base = new URL('./model/catalog/', import.meta.url)
 // W8 ships binary ratings only. Bind the separate search metadata to the

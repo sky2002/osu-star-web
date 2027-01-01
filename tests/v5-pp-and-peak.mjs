@@ -28,7 +28,7 @@ import {convertV1G2c, expectedGapG2c, lazerAccuracy, localLazerDeltaU} from '../
 import {
   gapCoeffsFor, gapSqrtRaw, hitCountForClient, lazerDisplayAccFromCounts, maniaCustomAccFromCounts,
   maniaPp, resetPpIndexCache, scoreV1AccFromCounts,
-} from '../docs/js/pp-math.js?v=20261231j';
+} from '../docs/js/pp-math.js?v=20270101b';
 import {fitProfile as pluginFit} from '../tosu/predictor.js';
 import {parseProfile} from '../tosu/profiles.js';
 

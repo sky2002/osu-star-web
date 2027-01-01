@@ -1,4 +1,4 @@
-import { $, notice } from '../../js/v5/ui.js?v=20261231j';
+import { $, notice } from '../../js/v5/ui.js?v=20270101b';
 import { pendingUnranked, shouldRemindUnranked } from '../../js/v5/unranked-reminder.js';
 
 export function wireUnranked(context) {
@@ -12,7 +12,7 @@ export function wireUnranked(context) {
   };
   async function loadControls() {
     try {
-      const {controls} = await import('./v5-unranked-controls.js?v=20261231j');
+      const {controls} = await import('./v5-unranked-controls.js?v=20270101b');
       update ??= controls(context);
       update(pending || rescan);
     } catch { notice('无法加载本地批算面板，请刷新后重试。', true); }

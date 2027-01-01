@@ -15,7 +15,7 @@ export function chartRecord(bytes, id) {
     ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     : new Uint8Array(bytes);
   if (!data.length || data.length > MAX_CHART) throw new Error('单谱为空或超过 32 MB');
-  const h = parseOsuHeader(decodeText(data));
+  const h = parseOsuHeader(decodeText(data).replace(/\r(?!\n)/g, '\n'));
   if (!isMania4K(h) || !h.nObjects) throw new Error('请选择有物件的 osu!mania 4K 谱面');
   const md5 = md5Hex(data);
   const chart = {
@@ -70,7 +70,7 @@ export async function collectCharts(files, { check, checkpoint, progress }, scop
   const records = new Map(), issues = [];
   // The journal alone needs the optional classifier. Directory scans already
   // describe their maps before handing them to the inference workers.
-  const describe = scope === 'history' && await import('../../tizhi/js/v5-dan5-catalog.js?v=20261231j')
+  const describe = scope === 'history' && await import('../../tizhi/js/v5-dan5-catalog.js?v=20270101b')
     .then(module => module.loadDan5Describer()).catch(() => null);
   let processed = 0, skipped = 0;
   function issue(name, error) {

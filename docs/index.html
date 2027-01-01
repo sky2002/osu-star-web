@@ -9,9 +9,9 @@
   <script>try{document.documentElement.dataset.theme=localStorage.getItem('v5-theme')||''}catch{}</script>
   <title>四轨星图 · osu!mania 4K 谱面评星 V5</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="css/v5.css?v=20261231j">
-  <link rel="stylesheet" href="css/v5-chart.css?v=20261231j">
-  <link rel="stylesheet" href="css/v5-acc-curve.css?v=20261231j">
+  <link rel="stylesheet" href="css/v5.css?v=20270101b">
+  <link rel="stylesheet" href="css/v5-chart.css?v=20270101b">
+  <link rel="stylesheet" href="css/v5-acc-curve.css?v=20270101b">
 </head>
 <body>
   <header id="header"></header>
@@ -33,6 +33,12 @@
       <input type="file" multiple hidden id="maps" accept=".osu,.osz">
       <input type="file" multiple hidden id="folders" webkitdirectory>
     </section>
+    <label class="spark-mode" for="spark-mode">
+      <input type="checkbox" role="switch" id="spark-mode" aria-labelledby="spark-label" aria-describedby="spark-hint">
+      <strong id="spark-label">极速省流模式</strong>
+      <span class="badge">V5 Spark（测试版）</span>
+      <small id="spark-hint">权重仅 14.4 KiB · 本地算星免下载 4.59 MB 主模型</small>
+    </label>
     <p id="catalog-warning" class="notice warn" role="status" hidden>谱面目录没下载成功，请检查网络后重试。<button type="button" id="catalog-retry" class="text">重新下载</button></p>
     <div id="status" role="status" class="notice" hidden></div>
     <section class="pack" hidden id="pack" aria-label="当前曲包">
@@ -153,6 +159,12 @@
             <p>单看每一行是这项键型单独帮你拉高或拉低了多少，四项之间有联动不能直接硬加；真正算进预计 ACC 的总偏科看最下面那行「四项净偏科合计」。「+微量 / -微量」代表变化不到 0.005；预计低于 88% 时，因为平时大多只留过关成绩，实际准度可能掉得更狠。</p>
             <p id="acc-jack"></p>
           </div>
+          <div id="spark-info" hidden>
+            <i data-icon="speed"></i>
+            <h3>V5 Spark（测试版）</h3>
+            <p class="muted">仅计算谱面星数和局部难度。切回 V5 完整版即可查看个人偏科、预计 ACC 和实验段位。</p>
+            <button class="soft" id="spark-full">切回 V5 完整版并重算</button>
+          </div>
           <div id="cold">
             <p id="pp-preview" hidden></p>
             <div aria-hidden="true" class="lanes"><b></b><b></b><b></b><b></b><i data-icon="user"></i></div>
@@ -204,13 +216,13 @@
             <select id="dan-group" aria-label="段位参照"><option value="reform">Reform 整段</option><option value="reformSingles">Reform 单曲</option><option value="ln">LN 整段</option></select>
           </div>
           <p id="dan"></p>
-          <p class="muted small">对照 97 张段位参考谱 · 与谱面星分开算，仅供参考</p>
+          <p class="muted small" id="dan-note">对照 97 张段位参考谱 · 与谱面星分开算，仅供参考</p>
           <p class="muted small" id="dan-info" hidden>谱面星和段位估算是两套分开算的结果：谱面星看稳打 96% 有多难，段位估算看这张谱的体感接近哪个社区段位（对照 97 张参考谱推算，ζ 整段和四首单曲均取 emik 版）。段位只作参考，不会影响谱面星数（进阶工具里对应的原始分叫 star_pub 和 z_dan_pub）。</p>
         </section>
       </div>
     </div>
     <details class="panel advanced">
-      <summary><i data-icon="tune"></i>进阶工具<span>双模型复核 · 旧版对比 · 异常反馈</span></summary>
+      <summary><i data-icon="tune"></i>进阶工具<span>双模型复核 · 模型对比 · 异常反馈</span></summary>
       <div class="row options">
         <label><input type="checkbox" id="dual">双模型复核 <small>按需下载备用权重 s29 · 4.59 MB</small></label>
         <label>个人 ACC 算法<select id="method"><option value="P1_prior">标准预测（P1）</option><option value="P2_prior_gh">保守平均（P2）</option></select></label>
@@ -227,12 +239,12 @@
         <button id="feedback"><i data-icon="file"></i>导出异常反馈</button>
       </div>
       <div class="row options">
-        <label>旧模型<select id="legacy"><option>v4</option><option>v3</option><option>P1h</option><option>CNN36</option></select></label>
+        <label>模型对比<select id="legacy"><option value="v5-spark">V5 Spark（测试版）</option><option>v4</option><option>v3</option><option>P1h</option><option>CNN36</option></select></label>
         <label>自定义 OD<input id="od" type="number" min="0" max="10" step="0.1" placeholder="原谱" inputmode="decimal"></label>
         <button id="compare">加载并对比</button>
         <a class="button" href="./legacy.html">打开旧版评星</a>
       </div>
-      <div class="muted small" role="status" id="comparison">点「加载并对比」后才会下载对应旧模型；各旧版支持的倍速和 OD 范围不同。</div>
+      <div class="muted small" role="status" id="comparison">点「加载并对比」后才会下载所选模型。</div>
     </details>
     <footer></footer>
   </main>
@@ -257,6 +269,6 @@
     <pre id="payload"></pre>
     <button class="primary" id="download">下载 JSON</button>
   </dialog>
-  <script type="module" src="js/v5/app.js?v=20261231j"></script>
+  <script type="module" src="js/v5/app.js?v=20270101b"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
-import {catalogError, fetchCatalogBytes, withCatalogRetry} from '../../js/v5/catalog-retry.js?v=20261231j';
-import {catalogIndex, lookupVersion, lookupSha256} from './v5-chart-flags.js?v=20261231j';
+import {catalogError, fetchCatalogBytes, withCatalogRetry} from '../../js/v5/catalog-retry.js?v=20270101b';
+import {catalogIndex, lookupVersion, lookupSha256} from './v5-chart-flags.js?v=20270101b';
 
 const release = '631439e90b61adbd3b8fe97c84360d7c4141fd0cee5785b166ed44827bb849b5';
 const modelSha256 = '0c1166d61d886ed16be2cdaf6c6060d17ac9c313b60043dd985f52a9423a2c68';
@@ -47,7 +47,7 @@ export const loadDan5Model = lazy(async () => {
 // for known hashes, including plays at speeds absent from the rating grid.
 export async function loadDan5Describer() {
   const [model, index, {describeDan5}] = await Promise.all([
-    loadDan5Model(), catalogIndex().catch(() => null), import('./v5-dan5-geom.js?v=20261231j'),
+    loadDan5Model(), catalogIndex().catch(() => null), import('./v5-dan5-geom.js?v=20270101b'),
   ]);
   return (bytes, md5) => {
     if (index?.official.has(md5)) return;

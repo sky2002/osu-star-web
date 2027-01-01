@@ -1,5 +1,6 @@
 /* Local pack. Only the list scrolls, so paging and batch controls stay put. */
 .pack {
+  scroll-margin-top: var(--gap);
   --item: 60px; --space: 8px;
   margin-bottom: var(--gap); padding: 13px 16px; font-size: 13px;
   background: var(--surface); border: 1px solid var(--line); border-radius: 15px; box-shadow: var(--shadow);

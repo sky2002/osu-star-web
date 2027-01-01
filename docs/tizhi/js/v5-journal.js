@@ -1,9 +1,9 @@
-import { $, el, paintBar, signed, starTier } from '../../js/v5/ui.js?v=20261231j';
+import { $, el, paintBar, signed, starTier } from '../../js/v5/ui.js?v=20270101b';
 import { AXES, JACK_DESCRIPTION, historicalPeak, publicLevel } from '../../js/v5/personal-predictor.js';
-import { createCalibrationPanel } from './v5-calibration-panel.js?v=20261231j';
-import { catalogIndex } from './v5-chart-flags.js?v=20261231j';
-import { chartName } from './v5-chart-name.js?v=20261231j';
-import { withDan5Ratings } from './v5-import.js?v=20261231j';
+import { createCalibrationPanel } from './v5-calibration-panel.js?v=20270101b';
+import { catalogIndex } from './v5-chart-flags.js?v=20270101b';
+import { chartName } from './v5-chart-name.js?v=20270101b';
+import { withDan5Ratings } from './v5-import.js?v=20270101b';
 
 const dayMs = 86400000, pageSize = 12;
 let current;
@@ -225,7 +225,7 @@ export function createJournal(context) {
     if (dan5) return dan5(state, view, () => partial);
     $('dan5').hidden = true;
     if (!state.matched) return view;
-    return import('./v5-dan5-panel.js?v=20261231j').then(({createDan5Panel}) => {
+    return import('./v5-dan5-panel.js?v=20270101b').then(({createDan5Panel}) => {
       if (ticket !== revision) return;
       dan5 = createDan5Panel(context);
       return dan5(state, view, () => partial);

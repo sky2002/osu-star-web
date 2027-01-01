@@ -1,6 +1,6 @@
-import { chartRecord, collectCharts } from './worker-files.js?v=20261231j';
+import { chartRecord, collectCharts } from './worker-files.js?v=20270101b';
 import { createV5Runtime } from './wasm-loader.js';
-import { catalogError, waitForCatalog, withCatalogRetry } from './catalog-retry.js?v=20261231j';
+import { catalogError, waitForCatalog, withCatalogRetry } from './catalog-retry.js?v=20270101b';
 
 const pause = () => new Promise(resolve => setTimeout(resolve, 0));
 const cancelled = () => new DOMException('计算已取消', 'AbortError');
@@ -102,7 +102,7 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
   helperIdleMs,
   catalogFactory = async (options, attempt) => {
     // Browsers can remember a rejected module import for the worker's lifetime.
-    const url = new URL('./catalog.js?v=20261231j', import.meta.url);
+    const url = new URL('./catalog.js?v=20270101b', import.meta.url);
     const stamp = new URL(import.meta.url).searchParams.get('v');
     if (stamp) url.searchParams.set('v', stamp);
     const module = await withCatalogRetry((signal, retry) => {
@@ -111,9 +111,10 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
     }).catch(() => { throw catalogError(); });
     return module.createV5Catalog(options);
   },
-  legacy = async (...args) => (await import('./legacy.js')).inferLegacy(...args),
+  legacy = async (...args) => (await import('./legacy.js?v=20270101b')).inferLegacy(...args),
 }) {
-  const charts = new Map(), scopes = new Map(), schedule = inferenceQueue();
+  const charts = new Map(), scopes = new Map(), schedule = inferenceQueue(), scheduleSpark = inferenceQueue();
+  let fullAccess = new AbortController();
   const pool = preparedPool(preparedBudgetBytes);
   const helperAssets = new Map();
   let runtimeOptions, catalogOptions, runtime, directory, helpers, retryAt = 0, assetFailure;
@@ -132,6 +133,7 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
   }, {signal:job.signal, timeoutMs:1500, retries:0}).catch(() => []);
 
   function remove(record) {
+    if (sparkFocus?.record === record) sparkFocus = null;
     for (const controller of record.series ?? []) controller.abort();
     pool.release(record);
   }
@@ -162,13 +164,22 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
   }
 
   async function engine() {
+    const access = fullAccess;
+    access.signal.throwIfAborted();
     if (performance.now() < retryAt) throw assetFailure;
     // Share the in-flight download with foreground infer and every producer.
     return runtime ??= Promise.resolve().then(() => runtimeFactory({
       ...runtimeOptions,
+      // A mode change can land between WASM compilation and the s17 fetch.
+      // A resident backend can also request s29 after returning to full mode.
+      fetch: (url, options) => {
+        fullAccess.signal.throwIfAborted();
+        return (runtimeOptions?.fetch ?? fetch)(url,{...options,signal:fullAccess.signal});
+      },
       onUncached: helperFactory ? (url, bytes) => helperAssets.set(url, bytes) : undefined,
     })).catch(error => {
       runtime = null;
+      if (access.signal.aborted) throw cancelled();
       // Do not refetch an unavailable module for every difficulty or rate.
       retryAt = performance.now() + 5000;
       assetFailure = Object.assign(new Error('V5 引擎资源暂时不可用，请稍后重试。' + error.message), { code: 'V5_ASSET' });
@@ -176,15 +187,31 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
     });
   }
 
-  function infer(record, rate, { detail = false, dual = false }, job, priority) {
-    return schedule(priority, async () => {
+  // Keep just the focused JS chart parsed. Spark totals and details use a
+  // separate key and never enter the WASM pool or its parallel helper lanes.
+  let sparkFocus;
+  function infer(record, rate, { detail = false, dual = false, spark = false }, job, priority) {
+    // A stalled download in one mode must not block the other model's queue.
+    return (spark ? scheduleSpark : schedule)(priority, async () => {
       const id = record.chart.chartId;
       job.check();
       if (charts.get(id) !== record) throw cancelled();
-      pool.touch(record, priority === FOREGROUND);
-      const key = rate + (dual ? ':dual' : '');
+      if (!spark) pool.touch(record, priority === FOREGROUND);
+      const key = rate + (spark ? ':spark' : dual ? ':dual' : '');
       const hit = record.cache.get(key);
       if (hit && (!detail || hit.detail)) return hit.rating;
+      if (spark) {
+        const {prepareSpark} = await import('./spark.js?v=20270101b');
+        job.check();
+        if (charts.get(id) !== record) throw cancelled();
+        const run = sparkFocus?.record === record ? sparkFocus.run : prepareSpark(record.bytes);
+        if (priority === FOREGROUND || job.curve) sparkFocus = {record,run};
+        const rating = await run(rate,{detail});
+        job.check();
+        if (charts.get(id) !== record) throw cancelled();
+        record.cache.set(key,{rating,detail});
+        return rating;
+      }
       record.busy = true;
       try {
         const backend = await engine();
@@ -259,9 +286,11 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
     let items;
     if (isCurve) {
       const record = charts.get(m.chartId);
-      pool.touch(record, true);
+      if (m.spark && !record) throw needChart();
+      job.curve = true;
+      if (!m.spark) pool.touch(record, true);
       const md5 = record?.chart.md5 ?? m.chartId;
-      const rows = record ? await optionalRead(job, (dir, signal) => dir.curve(md5, {signal}))
+      const rows = m.spark ? [] : record ? await optionalRead(job, (dir, signal) => dir.curve(md5, {signal}))
         : await (await catalog()).curve(md5, {signal:job.signal, throwOnFailure:true});
       const stars = new Map(rows.map(row => [row.rate, row]));
       const rates = m.rates ?? Array.from({ length: 376 }, (_, i) => (25 + i) / 100);
@@ -275,12 +304,12 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
       const lookup = (dir, signal) => dir.lookupMany(keys, {
         signal, isCancelled: job.isCancelled, withMetadata: false,
       });
-      const rows = items.every(item => item.record) ? await optionalRead(job, lookup)
+      const rows = m.spark ? [] : items.every(item => item.record) ? await optionalRead(job, lookup)
         : await lookup(await catalog(), job.signal);
       items.forEach((item, i) => { item.hit = rows[i]; });
     }
     job.check();
-    const limit = helperFactory && Number.isInteger(m.parallelism) && m.parallelism >= 2
+    const limit = !m.spark && helperFactory && Number.isInteger(m.parallelism) && m.parallelism >= 2
       ? Math.min(8, m.parallelism) : 0;
     const misses = new Set(), records = new Set();
     for (const { record, rate, hit } of items) {
@@ -300,11 +329,12 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
     async function read({ chartId, rate, record, hit }) {
       const point = { chartId, rate };
       try {
-        const local = record?.cache.get(String(rate))?.rating;
+        const local = record?.cache.get(rate + (m.spark ? ':spark' : ''))?.rating;
         if (local) point.rating = local;
         else if (hit) point.rating = { mode: 'single', ...hit, source: 'catalog' };
         else if (!record) throw needChart();
         else if (failure) throw failure;
+        else if (m.spark) point.rating = await infer(record, rate, {spark:true}, job, BACKGROUND);
         else if (width || record.totals?.has(rate)) point.rating = await sharedTotal(record, rate, job, limit);
         else point.rating = await infer(record, rate, {}, job, BACKGROUND);
         // Avoid streaming large detail arrays back from cached single-chart requests.
@@ -314,6 +344,7 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
         }
       } catch (error) {
         if (error.name === 'AbortError') throw error;
+        if (isCurve && m.spark) throw error;
         if (error.code === 'V5_ASSET') failure = error;
         point.error = error.message;
       }
@@ -394,7 +425,7 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
       case 'infer': {
         const rate = validRate(m.rate), record = !m.catalog && charts.get(m.chartId);
         if (!record) {
-          if (m.scope === 'history') throw needChart();
+          if (m.scope === 'history' || m.spark) throw needChart();
           pool.touch(null, true);
           const hit = !m.dual && await (await catalog()).lookup(m.chartId, rate, {signal:job.signal, throwOnFailure:true});
           if (!hit) throw needChart();
@@ -421,6 +452,14 @@ export function createWorkerHandler({ postMessage, runtimeFactory = createV5Runt
   }
 
   return async function handle(m) {
+    if (m.op === 'sparkMode') {
+      if (m.enabled) fullAccess.abort();
+      else {
+        fullAccess = new AbortController();
+        sparkFocus = null;
+      }
+      return;
+    }
     if (m.op === 'configure') {
       ({ runtimeOptions, catalogOptions } = m);
       return;

@@ -1,8 +1,8 @@
-import {catalogError, fetchCatalogBytes, withCatalogRetry} from '../js/v5/catalog-retry.js?v=20261231j';
-import {estimateGapOffset} from '../js/v5/rates.js?v=20261231j';
+import {catalogError, fetchCatalogBytes, withCatalogRetry} from '../js/v5/catalog-retry.js?v=20270101b';
+import {estimateGapOffset} from '../js/v5/rates.js?v=20270101b';
 export {
   G2C_COEFFS, chartGapCorrection, expectedGapG2c, convertV1G2c, expectedGap, convertV1,
-} from '../js/v5/rates.js?v=20261231j';
+} from '../js/v5/rates.js?v=20270101b';
 
 const release = 'cbb5faad3a04617c0fb8fdd45db1fbb72d88ab595f080450fadd90f594cb26b4';
 const versionKey = '17c90d0a0760ce241bf756b099e0034db74e8c5d4ca9f73844622fdc13179f61';

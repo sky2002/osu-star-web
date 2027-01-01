@@ -1,6 +1,6 @@
-import { $, notice, setup } from '../../js/v5/ui.js?v=20261231j';
-import { wireImport } from './v5-folders.js?v=20261231j';
-import { wireUnranked } from './v5-unranked-panel.js?v=20261231j';
+import { $, notice, setup } from '../../js/v5/ui.js?v=20270101b';
+import { wireImport } from './v5-folders.js?v=20270101b';
+import { wireUnranked } from './v5-unranked-panel.js?v=20270101b';
 
 const charts = new Map();
 let context, local, sample, showJournal, showPending, demoRequest = 0;
@@ -12,7 +12,7 @@ async function render(state) {
   if (!showJournal && !state.total) return;
   try {
     if (!showJournal) {
-      const {createJournal} = await import('./v5-journal.js?v=20261231j');
+      const {createJournal} = await import('./v5-journal.js?v=20270101b');
       if (state !== (sample ?? local)) return;
       showJournal ??= createJournal(context);
     }
@@ -50,7 +50,7 @@ $('demo').onclick = async () => {
   $('demo').disabled = true;
   const request = ++demoRequest;
   try {
-    const {previewDemo} = await import('./v5-import.js?v=20261231j');
+    const {previewDemo} = await import('./v5-import.js?v=20270101b');
     const result = await previewDemo({params:context.params});
     if (request !== demoRequest) return;
     sample = {...result,params:context.params};

@@ -1,6 +1,6 @@
-import { $, icon, signed } from '../../js/v5/ui.js?v=20261231j';
+import { $, icon, signed } from '../../js/v5/ui.js?v=20270101b';
 import { publicLevel } from '../../js/v5/personal-predictor.js';
-import { daysAway, offsetProfile, recalibrate, saveCalibration } from './v5-calibration.js?v=20261231j';
+import { daysAway, offsetProfile, recalibrate, saveCalibration } from './v5-calibration.js?v=20270101b';
 
 const rows = [1, 2, 3];
 const stars = level => level.toFixed(2) + '★';

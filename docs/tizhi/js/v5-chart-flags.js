@@ -1,4 +1,4 @@
-import {catalogError, fetchCatalogBytes, withCatalogRetry} from '../../js/v5/catalog-retry.js?v=20261231j';
+import {catalogError, fetchCatalogBytes, withCatalogRetry} from '../../js/v5/catalog-retry.js?v=20270101b';
 
 // The public catalog returns ratings without the per-chart warning byte.
 // Pin the W8 light table from model/catalog/manifest.json and reuse the

@@ -1,13 +1,13 @@
 // Shared by both V5 previews. Journal ACC is a percentage (96.5) and times
 // are UTC milliseconds. Native ratioV1/ratioApp are separate fractions.
 import {accountCandidates, bindAccount, displayName, localAccounts, onlineId} from './v5-accounts.js';
-import {offsetProfile} from './v5-calibration.js?v=20261231j';
+import {offsetProfile} from './v5-calibration.js?v=20270101b';
 import {fitProfile, needsSolverUpgrade, SOLVER_VERSION} from '../../js/v5/personal-predictor.js';
 
 const noop = () => {};
 const key = ({md5, rate}) => md5 + '@' + Math.round(rate * 100);
 const complete = r => r?.v?.length === 4 && r.v.every(Number.isFinite) && Number.isFinite(r.s) && r.s > 0;
-const usable = r => Number.isFinite(r?.star_pub) && r.star_pub >= 0;
+const usable = r => !r?.isSpark && Number.isFinite(r?.star_pub) && r.star_pub >= 0;
 const matchedPlay = p => !p.incomplete && !p.excluded && !p.needsReplay && usable(p.rating);
 const needsMap = (p, needsScan) => p.source !== 'manual' && !p.incomplete &&
   (!complete(p.rating) || p.sourceKind === 'lazer-counts' ||
@@ -588,7 +588,7 @@ async function screenCharts(rows, charts, client, excluded, issues) {
   for (const p of rows.values()) if (p.source !== 'manual') external.add(p.md5);
   if (external.size) {
     try {
-      const {catalogExclusions} = await import('./v5-chart-flags.js?v=20261231j');
+      const {catalogExclusions} = await import('./v5-chart-flags.js?v=20270101b');
       const flags = await catalogExclusions();
       for (const md5 of external) if (flags.has(md5)) excluded.add(md5);
     } catch {
@@ -844,7 +844,7 @@ export async function importHistory(files, options) {
       let needsScan;
       if (plays.length) {
         try {
-          const {catalogIndex, needsDan5Scan} = await import('./v5-chart-flags.js?v=20261231j');
+          const {catalogIndex, needsDan5Scan} = await import('./v5-chart-flags.js?v=20270101b');
           const index = await catalogIndex();
           needsScan = p => (!p.version && !index.official.has(p.md5)) || needsDan5Scan(p, index);
         } catch { /* Local imports can still use saved provenance offline. */ }

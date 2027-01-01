@@ -1,6 +1,6 @@
 // Runs in the scanner Worker. Only screened chart metadata and File references
 // leave this module. In particular, never buffer the contents of an entire pack.
-import {waitForCatalog} from '../../js/v5/catalog-retry.js?v=20261231j';
+import {waitForCatalog} from '../../js/v5/catalog-retry.js?v=20270101b';
 
 const digest = /^[a-f\d]{64}$/i;
 const magic = /^\s*osu file format v\d+/i;
@@ -194,7 +194,7 @@ export async function scanDirectory(source, {
   await import('./osr-parser.js');
   const {md5, parseMap} = globalThis.TZ;
   signal?.throwIfAborted();
-  const describe = await waitForCatalog(import('./v5-dan5-catalog.js?v=20261231j')
+  const describe = await waitForCatalog(import('./v5-dan5-catalog.js?v=20270101b')
     .then(module => module.loadDan5Describer()).catch(() => null), signal);
   let last = -Infinity, lookup, batch = [], queue = [];
   async function tick() {

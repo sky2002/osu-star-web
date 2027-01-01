@@ -584,7 +584,7 @@ def verify_backfill(ctx, server, client):
             expected = page.evaluate("""async ([{profile, plays}, params]) => {
                 const {exampleRating} = await import('./js/v5/example.js');
                 const {predictAccuracy} = await import('./js/v5/personal-predictor.js');
-                const {convertV1G2c, expectedGapG2c} = await import('./js/v5/rates.js?v=20261231j');
+                const {convertV1G2c, expectedGapG2c} = await import('./js/v5/rates.js?v=20270101b');
                 const residuals = plays.map(({play:p}) => p.ratioV1 - p.ratioApp -
                     expectedGapG2c(p.ratioV1, p, 'lazer')).sort((a,b) => a-b);
                 const map = {rating:exampleRating(1), rate:1, od:8};

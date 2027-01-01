@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {registerHooks} from 'node:module';
-import {openProfileStore, playsSummary} from '../docs/js/v5/profile-store.js';
+// Exercise the same memory store and change bus as the current UI.
+import {openProfileStore, playsSummary} from '../docs/js/v5/profile-store.js?v=20270101b';
 import {fitProfile, needsSolverUpgrade, normalizeParams, SOLVER_VERSION} from '../docs/js/v5/personal-predictor.js';
 import {setup} from '../docs/js/v5/ui.js';
 import {offsetProfile, restoreProfile, saveCalibration} from '../docs/tizhi/js/v5-calibration.js';
@@ -411,7 +412,7 @@ test('mixed cache with the 3d888d7 store disables automatic upgrades and unchang
   let importerRequested = false;
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (context.parentURL === ui.href && specifier === './profile-store.js') {
+      if (context.parentURL === ui.href && specifier.split('?')[0] === './profile-store.js') {
         return {url:'v5-old:/docs/js/v5/profile-store.js', shortCircuit:true};
       }
       if (context.parentURL === ui.href && specifier.split('?')[0].endsWith('/v5-import.js')) importerRequested = true;

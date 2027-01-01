@@ -1,8 +1,8 @@
 // Pure osu!mania 4K PP math, empirical gap_sqrt ScoreV1 <-> 320-acc conversion,
 // offline calibration, pp-index.json.gz validation/loading, and fast local filter/sort engine (DOM-free).
 import { ladderLabel, ladderStar, logSlope, reverseNote, yOf } from './acc-ladder.js';
-import { GAP_SQRT_COEFFS, gapCoeffsFor, gapSqrtRaw } from './v5/rates.js?v=20261231j';
-import { fetchCatalogBytes } from './v5/catalog-retry.js?v=20261231j';
+import { GAP_SQRT_COEFFS, gapCoeffsFor, gapSqrtRaw } from './v5/rates.js?v=20270101b';
+import { fetchCatalogBytes } from './v5/catalog-retry.js?v=20270101b';
 import {
   ALLOWED_MODEL_VERSIONS,
   catalogBase,

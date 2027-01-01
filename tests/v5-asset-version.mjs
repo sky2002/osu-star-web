@@ -113,11 +113,11 @@ test('The catalog manifest pin covers the exact shipped bytes', () => {
 });
 
 test('The chart, Dan references, journal and PP scoring modules share the release stamp', () => {
-  assert.equal(stamp, '?v=20261231j');
+  assert.equal(stamp, '?v=20270101b');
   for (const [file, ...dependencies] of [
     ['js/v5/app.js', './model/dan-references-v5.json', './rates.js', './acc-curve.js', './chart-retry.js',
       './retry-predictor.js', './plots.js', './manual.js', './pack-nav.js', './ui.js', './catalog-retry.js'],
-    ['js/v5/ui.js', './worker-client.js', '../../tizhi/js/v5-import.js'],
+    ['js/v5/ui.js', './worker-client.js', './profile-store.js', '../../tizhi/js/v5-import.js'],
     ['js/v5/pack-nav.js', './ui.js'],
     ['js/v5/catalog.js', './catalog-retry.js'],
     ['js/v5/acc-curve.js', './rates.js'],
@@ -125,7 +125,9 @@ test('The chart, Dan references, journal and PP scoring modules share the releas
     ['js/v5/plots.js', './rates.js', './ui.js'],
     ['js/v5/manual.js', './rates.js', './ui.js', '../../tizhi/js/v5-import.js'],
     ['js/v5/worker-client.js', './worker.js'],
-    ['js/v5/worker.js', './worker-files.js', './catalog.js', './catalog-retry.js'],
+    ['js/v5/worker.js', './worker-files.js', './catalog.js', './catalog-retry.js', './legacy.js', './spark.js'],
+    ['js/v5/legacy.js', './spark.js'],
+    ['js/v5/spark.js', './model/weights_v5_spark_fp32.bin'],
     ['js/v5/worker-files.js', '../../tizhi/js/v5-dan5-catalog.js'],
     ['js/pp-math.js', './v5/rates.js', './v5/catalog-retry.js'],
     ['tizhi/js/v5-app.js', './v5-journal.js', './v5-unranked-panel.js', './v5-folders.js', './v5-import.js', '../../js/v5/ui.js'],
@@ -155,6 +157,7 @@ test('The chart, Dan references, journal and PP scoring modules share the releas
   ]) {
     const urls = [...read(file).matchAll(/['"](\.\.?\/[^'"\s]+)['"]/g)].map(match => match[1]);
     for (const dependency of dependencies) {
+      assert.ok(statSync(new URL(dependency, new URL(file,docs))).isFile(), file + ' → ' + dependency);
       const refs = urls.filter(url => url.split('?')[0] === dependency);
       assert.ok(refs.length, file + ' → ' + dependency);
       for (const ref of refs) assert.equal(ref, dependency + stamp, file + ' → ' + ref);
@@ -179,8 +182,9 @@ test('PP without optional filters still renders navigation and posts the first N
   assert.equal(options.target, 4.5);
 });
 
-test('chart without retry or dual controls still starts the V5 worker and shows the example', async t => {
+test('chart without retry, dual or Spark controls still starts the V5 worker and shows the example', async t => {
   const {get, workers} = stubPage(t, 'index.html', ['use-retry', 'retry-option', 'retry-note', 'dual', 'dual-result',
+    'spark-mode', 'spark-info', 'spark-full', 'dan-note',
     'acc-peak', 'acc-current', 'acc-lazer', 'acc-stable', 'acc-help', 'acc-jack', 'method', 'dan-group', 'dan-help']);
   await import(new URL('js/v5/app.js' + stamp, docs));
   assert.match(get('header').innerHTML, /<nav\b/);

@@ -1,7 +1,7 @@
-import {V5WorkerClient} from '../../js/v5/worker-client.js?v=20261231j';
-import {waitForCatalog} from '../../js/v5/catalog-retry.js?v=20261231j';
-import {catalogIndex, needsDan5Scan} from './v5-chart-flags.js?v=20261231j';
-import {refreshHistory, rejudgeScanned} from './v5-import.js?v=20261231j';
+import {V5WorkerClient} from '../../js/v5/worker-client.js?v=20270101b';
+import {waitForCatalog} from '../../js/v5/catalog-retry.js?v=20270101b';
+import {catalogIndex, needsDan5Scan} from './v5-chart-flags.js?v=20270101b';
+import {refreshHistory, rejudgeScanned} from './v5-import.js?v=20270101b';
 
 const noop = () => {};
 const sha = /^[a-f\d]{64}$/i;
@@ -25,18 +25,18 @@ async function scan(source, options) {
   if (typeof Worker === 'undefined' ||
       (source.kind === 'directory' && !(globalThis.FileSystemDirectoryHandle &&
         source instanceof FileSystemDirectoryHandle))) {
-    const {scanDirectory} = await import('./v5-unranked-scan.js?v=20261231j');
+    const {scanDirectory} = await import('./v5-unranked-scan.js?v=20270101b');
     return scanDirectory(source, {...options, forModel:true});
   }
   let parts;
   if (source.kind !== 'directory') {
-    const {fileParts} = await import('./v5-unranked-scan.js?v=20261231j');
+    const {fileParts} = await import('./v5-unranked-scan.js?v=20270101b');
     parts = fileParts(source, targets, async () => {
       await new Promise(resolve => setTimeout(resolve, 0));
       await checkpoint();
     });
   }
-  const worker = new Worker(new URL('./v5-unranked-worker.js?v=20261231j', import.meta.url), {type:'module'});
+  const worker = new Worker(new URL('./v5-unranked-worker.js?v=20270101b', import.meta.url), {type:'module'});
   let abort, consuming;
   try {
     await new Promise((resolve, reject) => {

@@ -1,5 +1,5 @@
-import { $, createChartSearch, el, notice } from './ui.js?v=20261231j';
-import { rateBounds, selectableRates } from './rates.js?v=20261231j';
+import { $, createChartSearch, el, notice } from './ui.js?v=20270101b';
+import { rateBounds, selectableRates } from './rates.js?v=20270101b';
 
 export function wireManual(context, getSelection) {
   const box = $('entries'), dialog = $('manual-dialog');
@@ -106,11 +106,11 @@ export function wireManual(context, getSelection) {
         }
         const chart = options.get(id);
         const speed = row.querySelector('.speed input').valueAsNumber;
-        const features = chart === selected && speed === rate && rating
+        const features = chart === selected && speed === rate && rating && !rating.isSpark
           ? rating : await context.client.infer(id,speed,{scope:'manual',catalog:chart.source === 'catalog'});
         rows.push({acc, rate:speed, md5:chart.md5, title:chart.title, version:chart.version, rating:features});
       }
-      const {addManualPlays} = await import('../../tizhi/js/v5-import.js?v=20261231j');
+      const {addManualPlays} = await import('../../tizhi/js/v5-import.js?v=20270101b');
       if (!dialog.open) return;
       const result = await addManualPlays(rows,context);
       await context.refresh();

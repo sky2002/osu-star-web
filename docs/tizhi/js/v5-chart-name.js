@@ -1,4 +1,4 @@
-import {el} from '../../js/v5/ui.js?v=20261231j';
+import {el} from '../../js/v5/ui.js?v=20270101b';
 
 // Both strings can come straight from an untrusted .osu file.
 export function chartName(tag, {title, version}) {

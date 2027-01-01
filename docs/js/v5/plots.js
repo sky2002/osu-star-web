@@ -1,5 +1,5 @@
-import { rateBounds, selectRate } from './rates.js?v=20261231j';
-import { starTier } from './ui.js?v=20261231j';
+import { rateBounds, selectRate } from './rates.js?v=20270101b';
+import { starTier } from './ui.js?v=20270101b';
 
 // The two SVGs keep their axes, paths and cursors between Worker messages.
 const H = 158, left = 33, right = 21, top = 36, base = H - 25;
@@ -98,6 +98,7 @@ function plot(id, title, color) {
       'aria-label': label || title, 'aria-disabled': !!label });
     if (label) {
       anchors.replaceChildren();
+      context.textContent = reading.textContent = '';
       for (const key of ['min', 'max', 'now', 'text']) svg.removeAttribute('aria-value' + key);
       fill.removeAttribute('d');
       line.removeAttribute('d');
@@ -212,6 +213,7 @@ function ratePlot(onRate) {
         .sort((a, b) => a.rate - b.rate);
       rate = speed;
       star = Number.isFinite(current) ? current : points.find(row => row.rate === rate)?.star_pub;
+      if (!points.length && star == null) p.message('等待当前谱面的倍速数据');
       schedule();
     },
   };
@@ -221,7 +223,7 @@ function segmentPlot() {
   const p = plot('segments', '局部星数，方向键逐段查看', violet);
   p.host.style.cssText = 'overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--muted) transparent';
   const plus = el('in'), minus = el('out');
-  let rows = [], peak = 0, active = 0, selected = 0, zoom = 1, width, from, span;
+  let rows = [], peak = 0, active = 0, selected = 0, zoom = 1, width, from, span, empty;
   const x = s => left + (s - from) / span * (width - left - right);
   const center = row => x((row.start + row.end) / 2);
   const peakColor = () => 'var(--' + starTier(rows[peak].star_pub) + ')';
@@ -245,7 +247,7 @@ function segmentPlot() {
     if (width <= left + right) return;
     if (!rows.length) {
       p.frame(width, 0, []);
-      p.message('目录谱不含局部曲线，拖入原谱即可查看');
+      p.message(empty ?? '目录谱不含局部曲线，拖入原谱即可查看');
       return;
     }
     p.message('');
@@ -317,7 +319,8 @@ function segmentPlot() {
 
   return {
     host: p.host, resize: draw,
-    update(data, example) {
+    update(data, example, message) {
+      empty = message;
       const windows = (data ?? []).filter(Boolean).map(row => ({
         start: row.start ?? row.start_ms / 1000, end: row.end ?? row.end_ms / 1000,
         star_pub: row.star_pub, hardest: row.hardest, sparse: row.sparse,
@@ -342,7 +345,7 @@ function segmentPlot() {
         star.textContent = stars(rows[peak].star_pub);
         el('hard').append('最难段落 ' + duration(rows[peak]) + ' ', star);
       }
-      el('slice-note').textContent = !rows.length ? '拖入原谱后，这里会画出整首歌的难度起伏，并标出最难的 10 秒。'
+      el('slice-note').textContent = !rows.length ? (empty ? '' : '拖入原谱后，这里会画出整首歌的难度起伏，并标出最难的 10 秒。')
         : (example ? '示例按每 10 秒分段展示' : '每段按 10 秒算') + ' · 点 + 放大后可左右拖动';
       draw();
     },

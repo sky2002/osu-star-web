@@ -1,27 +1,35 @@
-import { $, createChartSearch, el, icon, notice, pickFiles, setup, signed, download, starTier, paintBar } from './ui.js?v=20261231j';
+import { $, createChartSearch, el, icon, notice, pickFiles, setup, signed, download, starTier, paintBar } from './ui.js?v=20270101b';
 import { exampleBytes, exampleCurve, exampleRating } from './example.js';
 import { estimateDan } from './dan-scale.js';
 import { JACK_DESCRIPTION, impactLabel, impactReason, predictAccuracy, profileAtPeak, publicLevel } from './personal-predictor.js';
-import { createPlots } from './plots.js?v=20261231j';
-import { createAccCurve } from './acc-curve.js?v=20261231j';
-import { lazerAccuracy, localLazerDeltaU, missingRates, rateBounds, selectableRates, selectRate } from './rates.js?v=20261231j';
+import { createPlots } from './plots.js?v=20270101b';
+import { createAccCurve } from './acc-curve.js?v=20270101b';
+import { lazerAccuracy, localLazerDeltaU, missingRates, rateBounds, selectableRates, selectRate } from './rates.js?v=20270101b';
 import { droppedRecords, fileRecords } from '../app-import.js';
-import { createPackNav } from './pack-nav.js?v=20261231j';
-import { buildRetryIndex, formatRetryAge, loadRetryModel } from './retry-predictor.js?v=20261231j';
-import { createChartRetry, retryDisplay } from './chart-retry.js?v=20261231j';
-import { withCatalogRetry } from './catalog-retry.js?v=20261231j';
+import { createPackNav } from './pack-nav.js?v=20270101b';
+import { buildRetryIndex, formatRetryAge, loadRetryModel } from './retry-predictor.js?v=20270101b';
+import { createChartRetry, retryDisplay } from './chart-retry.js?v=20270101b';
+import { withCatalogRetry } from './catalog-retry.js?v=20270101b';
 
 let refs;
 function references() {
   return refs ??= withCatalogRetry(async signal => {
-    const response = await fetch(new URL('./model/dan-references-v5.json?v=20261231j', import.meta.url), {signal});
+    const response = await fetch(new URL('./model/dan-references-v5.json?v=20270101b', import.meta.url), {signal});
     if (!response.ok) throw Error('段位参考表没下载成功');
     const data = await response.json();
     if (!data?.groups?.some(group => group?.entries?.length)) throw Error('段位参考表内容不完整');
     return data;
   }, {timeoutMs:8000}).catch(() => { refs = null; return null; });
 }
-references();
+const sparkInput = $('spark-mode');
+let sparkMode = false;
+try { sparkMode = !!sparkInput && localStorage.getItem('v5-spark-mode') === '1'; } catch { /* Session only. */ }
+if (sparkInput) {
+  sparkInput.checked = sparkMode;
+  sparkInput.disabled = true;
+}
+const sparkChart = () => sparkMode && selected?.source !== 'catalog';
+if (!sparkMode) references();
 let account, selected, rating, display, charts = [], rate = 1, loading = 0, generation = 0;
 let usePeak = false, useLazer = false, predict, localDeltaU, linkedRatio;
 let retryIndex, retryLookup, retryLoad, retryModel = null;
@@ -34,6 +42,7 @@ const plots = createPlots({onRate:(value, direction) => setRate(value,false,dire
 const accCurve = createAccCurve($('acc-curve-panel'));
 let curveOptions;
 const context = await setup({
+  deferCatalog:sparkMode,
   onState(state) {
     account = state;
     retryIndex = buildRetryIndex(account.plays);
@@ -56,6 +65,7 @@ const context = await setup({
   },
 });
 const {client, store} = context;
+client.setSparkMode(sparkMode);
 nav = createPackNav(client, selectChart);
 updatePredictions();
 
@@ -104,7 +114,7 @@ function refreshRetry() {
 
 function estimatePack() {
   const retry = retryInput?.checked ? retryLookup : null;
-  nav?.setEstimate(predict ? (total, chart) => {
+  nav?.setEstimate(predict && !sparkMode ? (total, chart) => {
     const mu = predict(total).acc;
     const v1 = retry?.(mu, chart.md5, 1)?.acc ?? mu;
     return useLazer ? lazerAccuracy(v1, {od:chart.od, rate:1, rating:total}, localDeltaU).acc : v1;
@@ -136,22 +146,44 @@ function currentMap() {
 
 function personal() {
   const map = currentMap();
-  accCurve.update({...curveOptions, ...map});
+  $('acc-curve-panel')?.toggleAttribute('hidden', sparkChart());
+  accCurve.update({...curveOptions, ...map, rating:sparkChart() ? null : rating});
   renderPersonal(map);
 }
 
 function renderPersonal(map) {
-  const active = Boolean(predict);
-  $('cold').hidden = active;
+  const spark = sparkChart(), active = !spark && Boolean(predict);
+  for (const section of ['acc','dan']) {
+    const help = $(section + '-help');
+    if (!help) continue;
+    help.hidden = spark;
+    if (spark) {
+      $(section + '-info').hidden = true;
+      help.setAttribute('aria-expanded','false');
+    }
+  }
+  if ($('method')) $('method').disabled = spark;
+  $('spark-info')?.toggleAttribute('hidden', !spark);
+  $('cold').hidden = active || spark;
   $('edit').hidden = !active;
   $('personal').hidden = !active;
   if (retryNote) retryNote.hidden = true;
+  if (!active || !rating) {
+    $('prediction').textContent = '—';
+    $('warnings').textContent = $('gap').textContent = $('confidence').textContent = '';
+    $('confidence').title = $('gap').title = '';
+    $('effects').hidden = true;
+    $('impacts').replaceChildren();
+    $('net-stars').textContent = $('net-acc').textContent = '';
+    for (const id of ['retry-last','retry-base','retry-range']) $(id)?.replaceChildren();
+  }
   // The PP page can preview a target level even without a local profile.
   // Keep that estimate separate from the user's own chart predictions.
   const preview = $('pp-preview');
   if (!active) {
     if (preview) {
-      preview.hidden = !rating || !useLazer || linkedRatio?.v1 == null;
+      preview.hidden = spark || !rating || !useLazer || linkedRatio?.v1 == null;
+      if (preview.hidden) preview.textContent = '';
       if (!preview.hidden) {
         const value = lazerAccuracy(linkedRatio.v1, map, map.deltaU).acc;
         preview.textContent = 'PP 试看 · ' + (linkedRatio.upper ? '发挥上沿' : '常态') + ' · lazer 305 ' + percent(value);
@@ -159,12 +191,8 @@ function renderPersonal(map) {
     }
     return;
   }
-  $('effects').hidden = !rating?.v || !account.hasAxes;
-  if (!rating) {
-    $('prediction').textContent = '—';
-    $('warnings').textContent = $('gap').textContent = $('confidence').textContent = '';
-    return;
-  }
+  if (!rating) return;
+  $('effects').hidden = !rating.v || !account.hasAxes;
   const result = predict(rating);
   const {deltaU} = map;
   const repeat = retryInput?.checked && retryLookup?.(result.acc, selected?.md5, rate);
@@ -233,7 +261,19 @@ function renderPersonal(map) {
 }
 
 async function dan() {
+  const spark = sparkChart();
+  $('dan-group')?.toggleAttribute('hidden',spark);
+  $('dan-note')?.toggleAttribute('hidden',spark);
+  $('dan').classList.toggle('muted',spark);
+  if (spark) {
+    $('dan').textContent = 'V5 Spark（测试版）不估算段位，切回 V5 完整版即可查看。';
+    return;
+  }
+  $('dan').textContent = '';
+  if (!rating) return;
+  const rev = generation;
   const scale = await references();
+  if (rev !== generation || sparkChart()) return;
   const value = estimateDan(rating,scale,$('dan-group')?.value ?? 'reform');
   $('dan').textContent = value?.label ?? (!scale ? '段位参考表没下载成功，请联网后刷新页面。' : '这张谱暂无段位估算');
 }
@@ -242,7 +282,9 @@ function draw() {
 }
 function showReadings() {
   // CAB compares the two outputs of one s17 pass, even when the card shows a dual mean.
-  $('raw-context').textContent = (rating?.interpolated ? '示例插值' : 's17 原始读数') + ' · ' + rate.toFixed(2) + '×';
+  const source = sparkChart() ? 'V5 Spark（测试版）' : selected.source === 'catalog'
+    ? 'V5 目录查表 · s17 原始读数' : rating?.interpolated ? '示例插值' : 's17 原始读数';
+  $('raw-context').textContent = source + ' · ' + rate.toFixed(2) + '×';
   $('raw-star').textContent = rating?.star_pub ?? '—';
   $('raw-dan').textContent = rating?.z_dan_pub ?? '—';
   $('copy-readings').disabled = !Number.isFinite(rating?.star_pub) || !Number.isFinite(rating?.z_dan_pub);
@@ -257,13 +299,18 @@ function show(single, publicResult = single) {
   if (paused) $('curve-note').textContent = '已暂停 · 保留已算的 ' + points.size + ' 个倍速';
   $('star').textContent = display ? display.star_pub.toFixed(2) : '—';
   document.querySelector('.public').dataset.tier = starTier(display?.star_pub);
-  $('model').textContent = !display ? '等待计算' : display.mode === 'dual' ? '双底模均值'
+  $('model').textContent = !display ? '等待计算' : display.isSpark ? '极速省流 · 14.4 KiB 权重 · 本地实算'
+    : display.mode === 'dual' ? '双底模均值'
     : display.sliced ? (display.interpolated ? '示例估算' : '示例谱面')
     : selected.source === 'catalog' ? '离线目录' : '本地实算';
   draw();
-  plots.segments(rating?.segments, Boolean(rating?.sliced));
+  plots.segments(rating?.segments, Boolean(rating?.sliced), rating ? undefined : '暂无局部数据');
   personal();
   dan();
+  if (single?.isSpark && pendingSparkCurve === series) {
+    pendingSparkCurve = null;
+    startCurve(series);
+  }
 }
 
 const defaultDual = dualResult?.textContent;
@@ -272,7 +319,7 @@ async function infer(rev) {
   try {
     // The bundled sample already has measured s17 outputs at 0.05× intervals.
     // Keep the first visit and catalog searches independent of the WASM download.
-    if (chart.example && !dualInput?.checked) {
+    if (chart.example && !sparkMode && !dualInput?.checked) {
       const sample = exampleRating(speed);
       if (!sample.interpolated) return show({...sample,sliced:true});
     }
@@ -280,18 +327,18 @@ async function infer(rev) {
     const single = hit || await (item ? pack.read(item, speed)
       : client.infer(chart.chartId, speed, {detail:true,catalog:chart.source === 'catalog'}));
     if (rev !== generation) return;
-    if (!single.segments?.length && chart.example) {
+    if (!single.isSpark && !single.segments?.length && chart.example) {
       single.segments = exampleRating(speed).segments;
       single.sliced = true;
     }
     const dualHit = item && dualInput?.checked && pack.cached(item, speed, true);
     if (!dualHit) show(single);
-    if (!hit && chart.md5 && single.v) {
+    if (!single.isSpark && !hit && chart.md5 && single.v) {
       const {segments, ...total} = single;
       const {n_obj,n_ln,title,version} = chart;
       store.putRating(chart.md5, speed, {...total,n_obj,n_ln,title,version}).catch(() => notice('此读数未能写入本机缓存。',true));
     }
-    if (!dualInput?.checked) return;
+    if (single.isSpark || !dualInput?.checked) return;
     if (!dualHit && dualResult) dualResult.textContent = '正在跑第二套模型…';
     const dual = dualHit || await (item ? pack.read(item, speed, true) : client.infer(chart.chartId,speed,{dual:true}));
     if (rev !== generation) return;
@@ -303,7 +350,7 @@ async function infer(rev) {
       dualInput.checked = false;
       if (item) item.dual = false;
       if (dualResult) dualResult.textContent = '复核未完成，继续使用主模型。' + err.message;
-    } else if (chart.example) {
+    } else if (chart.example && !sparkMode) {
       const sample = exampleRating(speed);
       show({...sample,sliced:true});
       notice(err.message,true);
@@ -311,7 +358,8 @@ async function infer(rev) {
       show(null);
       $('model').textContent = '未能计算';
       notice(err.message,true);
-      if (err.code === 'V5_CATALOG') {
+      if (pendingSparkCurve === series) $('curve-note').textContent = '当前谱面暂时无法生成曲线';
+      if (err.code === 'V5_CATALOG' || (sparkChart() && err.code === 'V5_ASSET')) {
         const retry = el('button', '重试这个倍速', 'text');
         retry.id = 'rate-retry';
         retry.type = 'button';
@@ -336,11 +384,10 @@ function setRate(next, immediate = false, direction = 0) {
   if ($('rate-retry')) notice();
   clearTimeout(debounce);
   client.cancel('infer');
-  client.cancel('legacy');
+  resetComparison();
   const fromCatalog = selected.source === 'catalog';
-  $('compare').disabled = fromCatalog;
-  $('comparison').textContent = fromCatalog ? '对比旧模型需要拖入原谱。' : '点「加载并对比」后才会下载对应旧模型。';
-  if (dualResult) dualResult.textContent = fromCatalog ? '目录谱不支持双模型复核，拖入原谱后可开启。' : defaultDual;
+  if (dualResult) dualResult.textContent = sparkMode ? '双模型复核仅适用于 V5 完整版。'
+    : fromCatalog ? '目录谱不支持双模型复核，拖入原谱后可开启。' : defaultDual;
   rate = speed;
   if (linkedRatio && linkedRatio.rate !== rate) linkedRatio = undefined;
   if (packItem) {
@@ -369,6 +416,9 @@ function setRate(next, immediate = false, direction = 0) {
   if (packItem && nav.pack.cached(packItem, rate)) return void infer(rev);
   rating = display = null;
   showReadings();
+  plots.segments(null,false,'等待当前谱面的局部数据');
+  personal();
+  dan();
   $('star').textContent = points.get(rate)?.star_pub.toFixed(2) ?? '…';
   document.querySelector('.public').dataset.tier = starTier(points.get(rate)?.star_pub);
   $('model').textContent = '正在计算…';
@@ -378,7 +428,7 @@ function setRate(next, immediate = false, direction = 0) {
   else debounce = setTimeout(() => infer(rev), 70);
 }
 
-let series = 0, paused = false;
+let series = 0, paused = false, pendingSparkCurve = null;
 function stopCurve() {
   series++;
   paused = true;
@@ -427,7 +477,7 @@ async function stream() {
 async function selectChart(chart, initialRate = 1, ratio) {
   // A running series belongs to the outgoing chart. Keep its completed
   // points and resume action without starting the entire series on return.
-  if (packItem?.loaded) {
+  if (packItem?.loaded && pendingSparkCurve !== series) {
     packItem.curveState = {paused, resume:$('stream').onclick === stopCurve, note:$('curve-note').textContent,
       hidden:$('stream').hidden, label:$('stream').textContent};
   }
@@ -440,6 +490,8 @@ async function selectChart(chart, initialRate = 1, ratio) {
   points = packItem?.points ?? new Map();
   rating = display = null;
   selected = chart = packItem?.chart ?? chart;
+  document.querySelector('.public-label').textContent = sparkChart() ? 'V5 Spark 谱面星数（测试版）'
+    : chart.source === 'catalog' ? 'V5 目录星数（查表免下载）' : 'V5 谱面星数';
   // A PP offset and its residuals belong to just this selection and speed.
   linkedRatio = ratio && {rate:initialRate, peak:usePeak, ...ratio};
   $('source').textContent = chart.example ? '示例谱面' : chart.source === 'catalog' ? '离线目录' : '本地谱面';
@@ -450,15 +502,15 @@ async function selectChart(chart, initialRate = 1, ratio) {
   $('stream').textContent = saved?.label ?? '生成曲线';
   $('stream').onclick = stream;
   $('curve-note').textContent = saved?.note ?? '读取倍速曲线…';
-  const known = chart.example ? exampleCurve() : chart.curve;
+  const known = sparkChart() ? [] : chart.example ? exampleCurve() : chart.curve;
   if (known) for (const row of known) points.set(row.rate,row);
   if (chart.source === 'catalog') chart.available = selectableRates(known);
   const bounds = rateBounds(chart.available);
   for (const input of [$('rate'),$('rate-num')]) Object.assign(input,bounds);
   $('compare').disabled = chart.source === 'catalog';
   if (dualInput) {
-    dualInput.checked = packItem?.dual ?? false;
-    dualInput.disabled = $('compare').disabled;
+    dualInput.checked = !sparkMode && !!packItem?.dual;
+    dualInput.disabled = sparkMode || $('compare').disabled;
   }
   notice(chart.source === 'catalog' && chart.notes === 0
     ? '目录中这张谱的物件数为 0。请核对所选难度，或导入原谱重新计算。' : '');
@@ -472,7 +524,16 @@ async function selectChart(chart, initialRate = 1, ratio) {
   if (packItem) packItem.loaded = true;
   for (const row of values) if (!points.has(row.rate)) points.set(row.rate,row);
   draw();
-  if (!values.length && chart.source !== 'catalog') return startCurve(rev);
+  if (!values.length && chart.source !== 'catalog') {
+    // A bad map or weight file must not trigger another download or a whole
+    // curve of failed requests. A successful foreground retry starts it too.
+    if (sparkChart() && !rating) {
+      pendingSparkCurve = rev;
+      $('curve-note').textContent = '等待 Spark 星数…';
+      return;
+    }
+    return startCurve(rev);
+  }
   $('curve-note').textContent = (chart.example ? '示例自带 ' : '离线目录 · ') + values.length + ' 个倍速 · 点曲线可直接调速';
   const missing = missingRates(points);
   if (chart.source === 'catalog') {
@@ -508,7 +569,7 @@ async function openPack(files) {
     nav.open(rows);
     selectChart(rows[0]);
     if (skipped) notice(`已导入 ${rows.length} 张，跳过 ${skipped} 张。${issues[0] || ''}`);
-    if (account.pending || account.plays.some(p=>p.source!=='manual' && !p.rating?.v)) context.history([],true);
+    if (!sparkMode && (account.pending || account.plays.some(p=>p.source!=='manual' && !p.rating?.v))) context.history([],true);
   } catch (err) {
     if (rev === loading && err.name !== 'AbortError') {
       notice(err.message,true);
@@ -553,19 +614,56 @@ document.addEventListener('keydown', e => {
   }
 });
 
+let comparison = 0;
+function resetComparison() {
+  comparison++;
+  client.cancel('legacy');
+  const unavailable = !selected || selected.source === 'catalog';
+  const extra = sparkMode && $('legacy').value !== 'v5-spark';
+  $('compare').disabled = unavailable;
+  $('compare').textContent = extra ? '下载旧模型并对比' : '加载并对比';
+  $('comparison').textContent = unavailable ? '模型对比需要拖入原谱。' : extra
+    ? '对比旧模型会额外下载该模型和 WASM。主卡仍使用 V5 Spark。'
+    : sparkMode ? '可修改 OD 对比 Spark 星数。' : '点「加载并对比」后才会下载所选模型。';
+}
+function switchMode(enabled) {
+  if (!sparkInput || enabled === sparkMode) return;
+  sparkMode = sparkInput.checked = enabled;
+  try { localStorage.setItem('v5-spark-mode', enabled ? '1' : '0'); } catch { /* Session only. */ }
+  client.setSparkMode(enabled);
+  if (enabled) $('legacy').value = 'v5-spark';
+  nav.resetRatings();
+  estimatePack();
+  if (!selected) return;
+  if (selected.source === 'catalog') return setRate(rate,true);
+  packItem = undefined;
+  void selectChart(selected,rate);
+}
+if (sparkInput) sparkInput.disabled = false;
+if (sparkMode) $('legacy').value = 'v5-spark';
+sparkInput?.addEventListener('change', () => switchMode(sparkInput.checked));
+$('spark-full')?.addEventListener('click', () => switchMode(false));
+$('legacy').addEventListener('change',resetComparison);
+$('od').addEventListener('input',resetComparison);
+
 $('compare').onclick = async () => {
-  if (!$('od').reportValidity()) return;
+  if (!selected || selected.source === 'catalog' || !$('od').reportValidity()) return;
+  const rev = ++comparison;
   const model = $('legacy').value, od = $('od').value === '' ? null : $('od').valueAsNumber;
-  const output = $('comparison');
+  const output = $('comparison'), label = model === 'v5-spark' ? 'V5 Spark（测试版）' : model;
   $('compare').disabled = true;
-  output.textContent = '加载 ' + model + ' 并计算…';
+  output.textContent = '加载 ' + label + ' 并计算…';
   try {
-    const result = await client.legacy(selected.chartId,rate,{model,od});
+    const result = await client.legacy(selected.chartId,rate,{model,od,allowDownload:true});
+    if (rev !== comparison) return;
     const items = result.items.map(x=> x.label + ' ' + (x.display ? x.star.toFixed(2)+'★' : '—'));
-    output.textContent = [model + ' · ' + rate.toFixed(2) + '× · OD ' + (od ?? selected.od ?? '原谱') + '　' + result.star.toFixed(3) + '★',
+    output.textContent = [label + ' · ' + rate.toFixed(2) + '× · OD ' + (od ?? selected.od ?? '原谱') + '　' + result.star.toFixed(3) + '★',
       items.join('　'),...result.warnings].filter(Boolean).join('\n');
-  } catch (err) { if (err.name !== 'AbortError') output.textContent = err.message; }
-  finally { $('compare').disabled = selected.source === 'catalog'; }
+  } catch (err) {
+    if (rev === comparison && err.name !== 'AbortError') output.textContent = err.message;
+  } finally {
+    if (rev === comparison) $('compare').disabled = selected.source === 'catalog';
+  }
 };
 $('copy-readings').onclick = async () => {
   const readings = $('raw-readings'), rev = generation;
@@ -624,7 +722,7 @@ try {
 // Load the manual form only when requested.
 async function openManual() {
   try {
-    const {wireManual} = await import('./manual.js?v=20261231j');
+    const {wireManual} = await import('./manual.js?v=20270101b');
     if ($('manual').onclick !== openManual) return;
     wireManual(context, () => ({charts,selected,rate,rating}));
     $('manual').click();
@@ -649,11 +747,13 @@ function followLink() {
   if ($('linked-retry')) notice();
   if (location.hash === '#manual') return $('manual').click();
   const hash = location.hash, query = new URLSearchParams(hash.slice(1));
-  const bid = query.get('b'), rev = series;
+  // An automatically started Spark curve can advance series while the link
+  // is still loading. Only a new selection, rate or import supersedes it.
+  const bid = query.get('b'), rev = generation, batch = loading;
   if (!/^[1-9]\d{0,9}$/.test(bid)) return;
   const lazer = query.get('client') === 'lazer';
   const owner = account, ratio = lazer ? takeCurveRatio() : undefined;
-  const current = () => rev === series && hash === location.hash;
+  const current = () => rev === generation && batch === loading && hash === location.hash;
   // Retrying this link reuses its one-shot PP preview for the original account.
   async function openLink() {
     if (!current()) return;

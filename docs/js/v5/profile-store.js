@@ -9,6 +9,11 @@ const buses = new Map();
 const SLOT = '__v5ProfileSlot';
 const digest = v => v == null ? null : JSON.stringify(v);
 
+function checkRating(rating) {
+  if (rating?.isSpark || rating?.mode === 'spark' || rating?.model === 'v5-spark')
+    throw Error('V5 Spark 读数不能写入 V5 缓存或个人档案。');
+}
+
 const ascending = (a, b) => a - b;
 
 // IndexedDB and the memory store can return the same plays in different orders.
@@ -390,6 +395,7 @@ export async function openProfileStore(options = {}) {
   }
   async function saveSnapshot({player, accounts, replace = false, plays = [], profile, expect, fitPlaysDigest}) {
     guard();
+    for (const play of plays) checkRating(play.rating);
     if (profile !== undefined) bus.profileEpoch++;
     const owner = player?.trim();
     const changes = plays.map(play => [
@@ -419,6 +425,7 @@ export async function openProfileStore(options = {}) {
   async function putRatings(entries) {
     guard();
     await backend.write(entries.map(({md5, rate, rating}) => {
+      checkRating(rating);
       const key = ratingKey(modelVersion, md5, rate);
       const local = s17 && rating?.screened && rating.source === 'unranked';
       return ['ratings', local ? localKey(key) : key, rating];

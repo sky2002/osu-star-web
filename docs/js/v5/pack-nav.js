@@ -1,4 +1,4 @@
-import { $, el, notice, starTier } from './ui.js?v=20261231j';
+import { $, el, notice, starTier } from './ui.js?v=20270101b';
 
 const normalize = text => text.normalize('NFKC').toLowerCase();
 const packName = path => path.replace(/\.osz$/i, '');
@@ -210,6 +210,10 @@ export function createPackNav(client, select) {
       button.dataset.star = item.star;
       button.dataset.tier = starTier(item.star);
       option.text = label + '　' + item.star.toFixed(2) + '★';
+    } else if (button.dataset.star != null) {
+      delete button.dataset.star;
+      delete button.dataset.tier;
+      option.text = label;
     }
     stars.textContent = known ? '★ ' + item.star.toFixed(2) : pending ? '计算中'
       : item.error ? '点击重试' : pack.running ? '点此优先' : '点此算星';
@@ -300,6 +304,20 @@ export function createPackNav(client, select) {
     });
   }
 
+  // Keep the same list, filters and selected speeds. Outstanding requests
+  // still point to the old Pack and cannot repopulate the new model's rows.
+  function resetRatings() {
+    if (!pack) return;
+    pack.stop();
+    pack.change = null;
+    const old = pack.items;
+    pack = new Pack(old.map(item => item.chart), client);
+    for (const item of pack.items) item.rate = old[item.index].rate;
+    pack.change = changed;
+    active = active && pack.items[active.index];
+    changed();
+  }
+
   function activate(chart) {
     if (!pack) return;
     if (active) rows[active.index].button.setAttribute('aria-pressed','false');
@@ -365,5 +383,5 @@ export function createPackNav(client, select) {
       page(delta);
     }
   });
-  return {open, activate, setEstimate, get pack() { return pack; }};
+  return {open, activate, setEstimate, resetRatings, get pack() { return pack; }};
 }

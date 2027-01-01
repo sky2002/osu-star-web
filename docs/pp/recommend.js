@@ -1,12 +1,12 @@
 import {
   hitCountForClient, loadPpIndex, maniaPp, modReliableFromFlags, PP_MOD_RATE, PP_MODS,
-} from '../js/pp-math.js?v=20261231j';
-import {createV5Catalog} from '../js/v5/catalog.js?v=20261231j';
-import {catalogError, withCatalogRetry} from '../js/v5/catalog-retry.js?v=20261231j';
+} from '../js/pp-math.js?v=20270101b';
+import {createV5Catalog} from '../js/v5/catalog.js?v=20270101b';
+import {catalogError, withCatalogRetry} from '../js/v5/catalog-retry.js?v=20270101b';
 import {createPriorScorer, evaluateM1, normalizeParams, predictAccuracy} from '../js/v5/personal-predictor.js';
-import {predictFromLastAcc} from '../js/v5/retry-predictor.js?v=20261231j';
+import {predictFromLastAcc} from '../js/v5/retry-predictor.js?v=20270101b';
 import {invertM1} from '../tizhi/js/v5-dan5-engine.js';
-import {convertV1, loadRatioS1, playedKey} from './ratio.js?v=20261231j';
+import {convertV1, loadRatioS1, playedKey} from './ratio.js?v=20270101b';
 
 export const PAGE_SIZE = 30;
 const MIN_V1 = .88;

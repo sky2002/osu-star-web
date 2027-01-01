@@ -1,5 +1,5 @@
 import { DEFAULT_PARAMS, evaluateM1, predictAccuracy, publicLevel } from './personal-predictor.js';
-import { lazerAccuracy } from './rates.js?v=20261231j';
+import { lazerAccuracy } from './rates.js?v=20270101b';
 
 // replay-spread-r1: median within-player single-play standard deviation, in public stars.
 const spread = .28;
@@ -214,6 +214,13 @@ export function createAccCurve(panel) {
     options = next;
     curve = current = null;
     width = 0;
+    if (!next.rating) {
+      body.hidden = true;
+      empty.hidden = false;
+      for (const node of [chart,cursor,pins,levelText,publicText,personalText,pin,band,mode]) node.replaceChildren();
+      for (const key of ['min','max','now','text']) svg.removeAttribute('aria-value' + key);
+      return;
+    }
     draw();
   }};
 }

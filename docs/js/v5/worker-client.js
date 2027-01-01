@@ -3,7 +3,7 @@ const cancelled = () => new DOMException('计算已取消', 'AbortError');
 
 // Even a cached client should start the worker for the current page's entry.
 function workerUrl() {
-  const url = new URL('./worker.js?v=20261231j', import.meta.url);
+  const url = new URL('./worker.js?v=20270101b', import.meta.url);
   const entry = globalThis.document?.querySelector?.('script[type="module"][src]')?.src;
   const version = entry && new URL(entry).searchParams.get('v');
   if (version) url.searchParams.set('v', version);
@@ -22,6 +22,7 @@ function seriesLimit() {
 }
 
 export class V5WorkerClient {
+  #spark = false;
   #worker;
   #failure;
   #next = 0;
@@ -104,18 +105,31 @@ export class V5WorkerClient {
     return this.#request('import', { files: Array.from(files), replace }, scope, onProgress);
   }
 
+  // Only the rating page opts in. Manual and history jobs must never receive
+  // a Spark result or silently start the full engine behind the switch.
+  setSparkMode(enabled) {
+    if (this.#spark === enabled) return;
+    this.#spark = enabled;
+    for (const scope of ['infer','curve','batch','legacy','manual','history']) this.cancel(scope);
+    this.#worker?.postMessage({op:'sparkMode', enabled});
+  }
+
   infer(chartId, rate = 1, { detail = false, dual = false, catalog = false, scope = 'infer' } = {}) {
-    return this.#request('infer', { chartId, rate, detail, dual, catalog }, scope);
+    const spark = this.#spark && !catalog;
+    if (spark && (scope === 'history' || scope === 'manual' || dual)) {
+      return Promise.reject(Object.assign(Error('请切回 V5 完整版后再计算本地成绩或双模型复核。'), {code:'V5_ASSET'}));
+    }
+    return this.#request('infer', { chartId, rate, detail, dual, catalog, spark }, scope);
   }
 
   batch(chartIds, rate = 1, { onPoint, scope = 'batch' } = {}) {
     const parallelism = chartIds?.length >= 2 ? seriesLimit() : 0;
-    return this.#request('batch', { chartIds, rate, parallelism, stream: !!onPoint }, scope, onPoint);
+    return this.#request('batch', { chartIds, rate, parallelism, spark:this.#spark, stream: !!onPoint }, scope, onPoint);
   }
 
   curve(chartId, rates, { onPoint, scope = 'curve' } = {}) {
     const parallelism = rates?.length <= 1 ? 0 : seriesLimit();
-    return this.#request('curve', { chartId, rates, parallelism, stream: !!onPoint }, scope, onPoint);
+    return this.#request('curve', { chartId, rates, parallelism, spark:this.#spark, stream: !!onPoint }, scope, onPoint);
   }
 
   search(query, { catalog = false, withCurve = false, limit, offset, throwOnFailure = false, scope = 'search' } = {}) {
@@ -134,7 +148,9 @@ export class V5WorkerClient {
     return this.#request('lookup', { rows, throwOnFailure }, scope);
   }
 
-  legacy(chartId, rate = 1, { model, od, scope = 'legacy' } = {}) {
+  legacy(chartId, rate = 1, { model, od, scope = 'legacy', allowDownload = false } = {}) {
+    if (this.#spark && model !== 'v5-spark' && !allowDownload)
+      return Promise.reject(Error('请明确选择下载旧模型，或切回 V5 完整版。'));
     return this.#request('legacy', { chartId, rate, model, od }, scope);
   }
 

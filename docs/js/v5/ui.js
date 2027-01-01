@@ -1,6 +1,6 @@
 import { paintSky } from './skyline.js';
-import { V5WorkerClient } from './worker-client.js?v=20261231j';
-import { openProfileStore } from './profile-store.js';
+import { V5WorkerClient } from './worker-client.js?v=20270101b';
+import { openProfileStore } from './profile-store.js?v=20270101b';
 import { AXES, DEFAULT_PARAMS, needsSolverUpgrade, normalizeParams, SOLVER_VERSION } from './personal-predictor.js';
 import { fetchCachedBytes } from './wasm-loader.js';
 
@@ -307,7 +307,7 @@ async function calibration() {
   return {params:DEFAULT_PARAMS, key:'future-plugin-r1'};
 }
 
-export async function setup({journal = false, pp = false, onState, onDrop, getCharts, onCharts}) {
+export async function setup({journal = false, pp = false, deferCatalog = false, onState, onDrop, getCharts, onCharts}) {
   shell(journal, pp);
   let client;
   const warning = $('catalog-warning'), retryButton = $('catalog-retry');
@@ -355,7 +355,7 @@ export async function setup({journal = false, pp = false, onState, onDrop, getCh
   }
   if (!pp && typeof Worker !== 'undefined') {
     if (retryButton) retryButton.onclick = preload;
-    void preload();
+    if (!deferCatalog) void preload();
   }
   const {params, key} = await calibration();
   const store = await openProfileStore({modelVersion:'s17-da70da5a/' + key});
@@ -385,13 +385,13 @@ export async function setup({journal = false, pp = false, onState, onDrop, getCh
     // Older previews could fit imported plays without an object count. Check
     // their cached counts locally before displaying or exporting that fit.
     if ((rev === 1 || upgrade) && plays.some(p => p.source !== 'manual' && p.rating && !p.verifiedTotal)) {
-      const {refreshHistory} = await import('../../tizhi/js/v5-import.js?v=20261231j');
+      const {refreshHistory} = await import('../../tizhi/js/v5-import.js?v=20270101b');
       await refreshHistory({store, params, verifyCounts:true});
       return rev === revision ? refresh() : latestRefresh;
     }
     if (upgrade && plays.some(p => p.rating)) {
       try {
-        const {upgradeProfile} = await import('../../tizhi/js/v5-import.js?v=20261231j');
+        const {upgradeProfile} = await import('../../tizhi/js/v5-import.js?v=20270101b');
         const updated = await upgradeProfile({store, params});
         if (rev !== revision) return latestRefresh;
         if (updated) return refresh();
@@ -420,7 +420,7 @@ export async function setup({journal = false, pp = false, onState, onDrop, getCh
     busy = true;
     notice('正在本地读取成绩…');
     try {
-      const api = await import('../../tizhi/js/v5-import.js?v=20261231j');
+      const api = await import('../../tizhi/js/v5-import.js?v=20270101b');
       const options = {...context, charts:getCharts?.() ?? []};
       const outcome = await (retry ? api.refreshHistory(options) : api.importHistory(files, options));
       if (outcome.importedCharts?.length) onCharts?.(outcome.importedCharts);

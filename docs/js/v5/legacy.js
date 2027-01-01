@@ -1,8 +1,5 @@
 // This entire module is imported only by the worker's explicit legacy request.
 // Keep the old models' stars, six readings and OD overrides out of V5 ratings.
-import { createEngine } from '../engine.js';
-import { RATE_MIN, RATE_MAX } from '../reader.js';
-import { CNN_RATES } from '../new-star.js';
 import { fetchCachedBytes } from './wasm-loader.js';
 
 const base = new URL('../../', import.meta.url);
@@ -41,7 +38,7 @@ let engine;
 function getEngine() {
   // createEngine is inert until one of the model-specific methods is called.
   // In particular, native v4 needs neither ORT nor the P1h feature tables.
-  return engine ??= createEngine({
+  return engine ??= import('../engine.js').then(({createEngine}) => createEngine({
     loadBytes,
     loadJson: async file => JSON.parse(new TextDecoder().decode(await loadBytes(file))),
     loadRuntime: () => loadBytes('vendor/ort/ort-wasm-simd-threaded.wasm'),
@@ -50,7 +47,7 @@ function getEngine() {
       ort.env.wasm.wasmPaths = new URL('vendor/ort/', base).href;
       return ort;
     },
-  }).catch(error => { engine = null; throw error; });
+  })).catch(error => { engine = null; throw error; });
 }
 
 async function run(engine, bytes, model, options) {
@@ -66,22 +63,33 @@ async function run(engine, bytes, model, options) {
 
 /** Returns only the small, displayable comparison. od=null means file OD. */
 export async function inferLegacy(bytes, rate = 1, { model = 'v4', od = null, isCancelled } = {}) {
+  const abort = () => new DOMException('模型对比已取消。', 'AbortError');
+  if (isCancelled?.()) throw abort();
+  if (model === 'v5-spark') {
+    const {inferSpark} = await import('./spark.js?v=20270101b');
+    if (isCancelled?.()) throw abort();
+    const {star_pub} = await inferSpark(bytes, rate, {odOverride:od, detail:false});
+    if (isCancelled?.()) throw abort();
+    return {model, rate, od, star:star_pub, items:[], warnings:[]};
+  }
   model = models.get(String(model).toLowerCase());
-  if (!model) throw new RangeError('请选择 v4、v3、P1h 或 CNN36。');
+  if (!model) throw new RangeError('请选择 V5 Spark、v4、v3、P1h 或 CNN36。');
+  const { RATE_MIN, RATE_MAX } = await import('../reader.js');
   if (!Number.isFinite(rate) || rate < RATE_MIN || rate > RATE_MAX) {
     throw new RangeError('旧模型支持 0.50–2.00×，请调整倍速后再对比。');
   }
   if (od !== null && (!Number.isFinite(od) || od < 0 || od > 10)) {
     throw new RangeError('自定义 OD 须在 0–10 之间。');
   }
-  if (model === 'CNN36' && (od !== null || !CNN_RATES.includes(rate))) {
+  if (model === 'CNN36' && (od !== null || !(await import('../new-star.js')).CNN_RATES.includes(rate))) {
     throw new RangeError('CNN36 仅支持谱面原 OD 下的 1.00× 或 1.50×。');
   }
-  const abort = () => new DOMException('旧模型对比已取消。', 'AbortError');
-  if (isCancelled?.()) throw abort();
   let result;
   try {
-    result = await run(await getEngine(), bytes, model, { rate, odOverride: od, isCancelled });
+    if (isCancelled?.()) throw abort();
+    const engine = await getEngine();
+    if (isCancelled?.()) throw abort();
+    result = await run(engine, bytes, model, { rate, odOverride: od, isCancelled });
   } catch (error) {
     if (error.name === 'CancelledError' || isCancelled?.()) throw abort();
     throw error;
